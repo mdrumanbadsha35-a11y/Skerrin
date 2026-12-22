@@ -579,19 +579,19 @@ impl App {
     pub fn new(
         cfg: Config,
         config_text: String,
+        dev: RenderDevice,
         tx: EventSender,
         rx: Receiver<AppEvent>,
         started_at: std::time::Instant,
     ) -> Result<Self> {
         let hwnd = tx.hwnd();
         let t_dev = std::time::Instant::now();
-        let dev = RenderDevice::new()?;
         let mut visual = IslandVisual::new(&dev, hwnd)?;
         visual.content_from_island();
         visual.enable_glass_shell();
         visual.set_theme(cfg.active_theme())?;
         log::debug(&format!(
-            "startup: render device ready at {} ms (+{} ms)",
+            "startup: island window ready at {} ms (+{} ms)",
             started_at.elapsed().as_millis(),
             t_dev.elapsed().as_millis()
         ));

@@ -105,7 +105,8 @@ fn finalize_exit(
     }
 }
 
-/// How often, and how far apart, the desktop is looked for at sign-in.
+/// How often, and how far apart, the desktop and then its taskbar are looked
+/// for at sign-in.
 const DESKTOP_LOOKS: u32 = 600;
 const DESKTOP_WAIT: std::time::Duration = std::time::Duration::from_millis(25);
 
@@ -174,12 +175,15 @@ fn run() -> Result<()> {
         }
 
         // So early there may be no desktop yet to draw on.
-        for _ in 0..DESKTOP_LOOKS {
-            if !signing_in || !GetShellWindow().is_invalid() {
-                break;
+        let wait_for = |there: &dyn Fn() -> bool| {
+            for _ in 0..DESKTOP_LOOKS {
+                if !signing_in || there() {
+                    break;
+                }
+                std::thread::sleep(DESKTOP_WAIT);
             }
-            std::thread::sleep(DESKTOP_WAIT);
-        }
+        };
+        wait_for(&|| !GetShellWindow().is_invalid());
 
         // A run that ended without restoring Windows' taskbar left a marker.
         // With the dock on, it takes over the taskbar as it is, still hidden.
@@ -189,12 +193,18 @@ fn run() -> Result<()> {
         store::come_back_after_updates();
         let _queue = ui_thread()?;
 
+        // Ready before the wait below, so that costs no time of its own.
+        let dev = render::device::RenderDevice::new()?;
+        // A window made while Explorer is still building the desktop never gets
+        // the glass: Windows paints it black for as long as it lives. The dock,
+        // which waits for Explorer's taskbar, always had it.
+        wait_for(&|| taskbar::explorer::explorer_main_tray().is_some());
         let hwnd = window::overlay::create()?;
         let (tx, rx) = events::EventSender::new(hwnd);
         if let Some(e) = cfg_err {
             log::debug(&e.to_string());
         }
-        let app = app::App::new(cfg, config_text, tx, rx, started)?;
+        let app = app::App::new(cfg, config_text, dev, tx, rx, started)?;
         window::overlay::attach(hwnd, Box::new(app));
         log::debug(&format!("startup: entering message loop at {} ms", started.elapsed().as_millis()));
         if settings {

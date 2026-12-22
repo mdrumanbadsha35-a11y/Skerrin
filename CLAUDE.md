@@ -246,8 +246,11 @@ administrator for one's own account. Windows works off the Run entries one
 after another and late, and once waited 30 seconds for another program before
 ours. (#109 was declined for
 needing an administrator; it doesn't.) The Run entry is only the fallback, and "off" in Task Manager is kept to.
-Started this early (`--at-sign-in`), the app waits for Explorer's window, and the
-dock for its taskbar (`sync_taskbar_at_start`).
+Started this early (`--at-sign-in`), the app waits for Explorer's window and then
+its taskbar before it makes the island's window (`main.rs`), and the dock waits
+for that taskbar too (`sync_taskbar_at_start`). A window made while Explorer still
+builds the desktop never gets the glass: it stays black, whatever brush or
+attribute it is given later.
 
 **Which graphics chip**: the one the main screen hangs on (`screens_adapter` in
 `render/device.rs`). On a laptop that is the frugal one; on a PC with a graphics
