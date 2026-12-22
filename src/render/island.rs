@@ -217,6 +217,8 @@ pub struct IslandVisual {
     /// The next shape goes with its content at once (see
     /// `snap_content_next_shape`).
     snap_content: bool,
+    /// How much slower than usual the shape last moved, or will next.
+    ease: f32,
     /// The island's size as last set.
     shape_size: Vector2,
     /// Monotonic counter incremented on every `set_shape` call so stale
@@ -540,6 +542,7 @@ impl IslandVisual {
             content_from_island: false,
             content_after: None,
             snap_content: false,
+            ease: 1.0,
             shape_size: Vector2 { x: 0.0, y: 0.0 },
             anim_gen: 0,
             pace: 1.0,
@@ -552,6 +555,16 @@ impl IslandVisual {
     /// draw from the window's corner.
     pub fn content_from_island(&mut self) {
         self.content_from_island = true;
+    }
+
+    /// How much slower than usual the shape moves from now on.
+    pub fn set_ease(&mut self, ease: f32) {
+        self.ease = ease;
+    }
+
+    /// The pace its shape moves at.
+    pub fn shape_pace(&self) -> f32 {
+        self.pace * self.ease
     }
 
     /// The next `set_shape` moves the content to its new place at once, even
@@ -722,11 +735,12 @@ impl IslandVisual {
     /// With `animate`, the compositor springs to the new values and
     /// `WM_APP_ANIM_DONE` is posted when it settles.
     pub fn set_shape(&mut self, size: Vector2, offset: Vector2, radius: f32, hang: Option<Edge>, shoulder: f32, animate: bool) -> Result<()> {
+        let pace = self.shape_pace();
         let r = Vector2 { x: radius, y: radius };
         let off3 = Vector3 { x: offset.x, y: offset.y, z: 0.0 };
         let (geo_off, geo_size) = body_clip(hang, size, radius, shoulder);
         let sh = if hang.is_some() { shoulder } else { 0.0 };
-        self.shoulders.set_size(hang.unwrap_or(Edge::Top), sh, animate, self.pace)?;
+        self.shoulders.set_size(hang.unwrap_or(Edge::Top), sh, animate, pace)?;
         let growing = size.x * size.y >= self.shape_size.x * self.shape_size.y;
         let snap = std::mem::take(&mut self.snap_content);
         if self.content_from_island {
@@ -756,11 +770,11 @@ impl IslandVisual {
         }
 
         let batch = c.CreateScopedBatch(CompositionBatchTypes::Animation)?;
-        self.island.StartAnimation(&HSTRING::from("Size"), &shape_spring2(c, self.pace, growing, size)?)?;
-        self.island.StartAnimation(&HSTRING::from("Offset"), &shape_spring3(c, self.pace, growing, off3)?)?;
-        self.geometry.StartAnimation(&HSTRING::from("Size"), &shape_spring2(c, self.pace, growing, geo_size)?)?;
-        self.geometry.StartAnimation(&HSTRING::from("Offset"), &shape_spring2(c, self.pace, growing, geo_off)?)?;
-        self.geometry.StartAnimation(&HSTRING::from("CornerRadius"), &shape_spring2(c, self.pace, growing, r)?)?;
+        self.island.StartAnimation(&HSTRING::from("Size"), &shape_spring2(c, pace, growing, size)?)?;
+        self.island.StartAnimation(&HSTRING::from("Offset"), &shape_spring3(c, pace, growing, off3)?)?;
+        self.geometry.StartAnimation(&HSTRING::from("Size"), &shape_spring2(c, pace, growing, geo_size)?)?;
+        self.geometry.StartAnimation(&HSTRING::from("Offset"), &shape_spring2(c, pace, growing, geo_off)?)?;
+        self.geometry.StartAnimation(&HSTRING::from("CornerRadius"), &shape_spring2(c, pace, growing, r)?)?;
         batch.End()?;
 
         let hwnd = self.hwnd;
@@ -1193,8 +1207,18 @@ impl IslandVisual {
         let off = c.CreateVector3KeyFrameAnimation()?;
         off.InsertKeyFrame(0.0, Vector3 { x: 0.0, y: dy_dip * scale, z: 0.0 })?;
         off.InsertKeyFrameWithEasingFunction(1.0, Vector3::default(), &ease)?;
-        off.SetDuration(TimeSpan { duration: ((165.0 * self.pace) as i64).max(1) * 10_000 })?;
+        off.SetDuration(TimeSpan { duration: ((165.0 * self.shape_pace()) as i64).max(1) * 10_000 })?;
         self.content_motion.SetOffset(Vector3::default())?;
+        self.content_motion.StartAnimation(&HSTRING::from("Offset"), &off)
+    }
+
+    /// Lets the content drift away by `dy_dip` as it fades out;
+    /// `reset_content_motion` puts it back.
+    pub fn animate_content_leave(&self, dy_dip: f32, scale: f32, ms: i64) -> Result<()> {
+        let c = &self.dev_compositor;
+        let off = c.CreateVector3KeyFrameAnimation()?;
+        off.InsertKeyFrameWithEasingFunction(1.0, Vector3 { x: 0.0, y: dy_dip * scale, z: 0.0 }, &ease_exit(c)?)?;
+        off.SetDuration(TimeSpan { duration: ((ms as f32 * self.pace) as i64).max(1) * 10_000 })?;
         self.content_motion.StartAnimation(&HSTRING::from("Offset"), &off)
     }
 
@@ -1379,6 +1403,125 @@ mod tests {
     }
 
     const RED: Rgba = Rgba(255, 0, 0, 255);
+
+    /// A small piece of clear glass, made as the island's window or the dock's.
+    fn pane(dev: &RenderDevice, x: i32, layered: bool) -> (HWND, IslandVisual) {
+        let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | if layered { WS_EX_LAYERED } else { Default::default() };
+        unsafe {
+            let hwnd = CreateWindowExW(ex, w!("Static"), w!("Islet test"), WS_POPUP, x, 205, 40, 40, None, None, None, None).unwrap();
+            if layered {
+                SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA).unwrap();
+            }
+            let on = windows::core::BOOL(1);
+            windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, windows::Win32::Graphics::Dwm::DWMWA_USE_HOSTBACKDROPBRUSH, (&on as *const windows::core::BOOL).cast(), 4).ok().unwrap();
+            let mut v = IslandVisual::new(dev, hwnd).unwrap();
+            v.set_theme(&Theme { backdrop: Backdrop::Glass, tint: Rgba(0, 0, 0, 0), ..Theme::default() }).unwrap();
+            v.set_shape(Vector2 { x: 40.0, y: 40.0 }, Vector2 { x: 0.0, y: 0.0 }, 0.0, None, 0.0, false).unwrap();
+            SetWindowPos(hwnd, Some(HWND_TOPMOST), x, 205, 40, 40, SWP_SHOWWINDOW | SWP_NOACTIVATE).unwrap();
+            (hwnd, v)
+        }
+    }
+
+    /// For a task at sign-in: which windows get the glass, by when they were
+    /// made (0: black), and what gives it to those without. Writes `glass.txt`
+    /// next to itself. Only a sign-in within seconds of Windows' start shows it.
+    #[test]
+    #[ignore = "for a real sign-in; shows small windows for a while"]
+    fn live_glass_by_the_moment_it_was_made() {
+        use std::fmt::Write;
+        use windows::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop};
+        let from = Instant::now();
+        let file = std::env::current_exe().unwrap().with_file_name("glass.txt");
+        let mut log = format!("started {}\n", chrono::Local::now().format("%H:%M:%S%.3f"));
+        let _queue = crate::ui_thread().unwrap();
+        let dev = RenderDevice::new().unwrap();
+        writeln!(log, "device at {} ms, Windows up for {} ms", from.elapsed().as_millis(), unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }).unwrap();
+        let state = || unsafe {
+            let ours = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS).map(|d| CloseDesktop(d)).is_ok();
+            let bar = crate::taskbar::explorer::explorer_main_tray().is_some();
+            (!GetShellWindow().is_invalid(), bar, ours, crate::render::transparency_enabled())
+        };
+        let (mut last, mut panes) = (None, Vec::new());
+        let mut seen_at = None;
+        let mut next = Duration::ZERO;
+        while from.elapsed() < Duration::from_secs(40) && seen_at.is_none_or(|t: Instant| t.elapsed() < Duration::from_secs(4)) {
+            let now = state();
+            if last != Some(now) {
+                writeln!(log, "{} ms: (desktop, taskbar, sign-in screen gone, transparency) {now:?}", from.elapsed().as_millis()).unwrap();
+                last = Some(now);
+            }
+            if now.2 && seen_at.is_none() {
+                seen_at = Some(Instant::now());
+            }
+            if from.elapsed() >= next && panes.len() < 34 {
+                next = from.elapsed() + Duration::from_millis(if panes.len() < 16 { 80 } else { 250 });
+                let k = panes.len() as i32;
+                let (h, v) = pane(&dev, 100 + k * 45, k % 2 == 1);
+                panes.push((from.elapsed().as_millis(), h, v));
+            }
+            wait(10);
+        }
+        // Something white beneath them all.
+        let back = unsafe { CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("Static"), w!("Islet test"), WS_POPUP, 90, 195, 1560, 60, None, None, None, None).unwrap() };
+        let mut white = IslandVisual::new(&dev, back).unwrap();
+        white.set_theme(&solid(Rgba(255, 255, 255, 255))).unwrap();
+        white.set_shape(Vector2 { x: 1560.0, y: 60.0 }, Vector2 { x: 0.0, y: 0.0 }, 0.0, None, 0.0, false).unwrap();
+        unsafe {
+            SetWindowPos(back, Some(HWND_TOPMOST), 90, 195, 1560, 60, SWP_SHOWWINDOW | SWP_NOACTIVATE).unwrap();
+            for (_, h, _) in &panes {
+                SetWindowPos(*h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap();
+            }
+        }
+        let lit = |k: usize| {
+            wait(300);
+            let x = 100 + k as i32 * 45 + 20;
+            crate::tools::capture::grab(RectI { left: x, top: 225, right: x + 1, bottom: 226 }).unwrap().px[0]
+        };
+        wait(700);
+        let mut black = Vec::new();
+        for k in 0..panes.len() {
+            let c = lit(k);
+            writeln!(log, "made at {} ms, {}: {c}", panes[k].0, if k % 2 == 1 { "layered" } else { "plain" }).unwrap();
+            if c < 8 {
+                black.push(k);
+            }
+        }
+        let clear = Theme { backdrop: Backdrop::Glass, tint: Rgba(0, 0, 0, 0), ..Theme::default() };
+        let full = Vector2 { x: 40.0, y: 40.0 };
+        // Each cure in turn on the same window, until one works.
+        for k in black.into_iter().take(5) {
+            for cure in ["new glass visual", "new target", "new window"] {
+                let h = panes[k].1;
+                match cure {
+                    "new glass visual" => {
+                        let g = dev.compositor.CreateSpriteVisual().unwrap();
+                        g.SetSize(full).unwrap();
+                        g.SetBrush(&dev.compositor.CreateHostBackdropBrush().unwrap()).unwrap();
+                        panes[k].2.root.Children().unwrap().InsertAtTop(&g).unwrap();
+                    }
+                    "new target" => {
+                        drop(std::mem::replace(&mut panes[k].2, IslandVisual::beneath(&dev, h).unwrap()));
+                        panes[k].2 = IslandVisual::new(&dev, h).unwrap();
+                        panes[k].2.set_theme(&clear).unwrap();
+                        panes[k].2.set_shape(full, Vector2 { x: 0.0, y: 0.0 }, 0.0, None, 0.0, false).unwrap();
+                    }
+                    _ => {
+                        unsafe {
+                            let _ = DestroyWindow(h);
+                        }
+                        (panes[k].1, panes[k].2) = pane(&dev, 100 + k as i32 * 45, k % 2 == 1);
+                    }
+                }
+                let c = lit(k);
+                writeln!(log, "black one of {} ms, {cure}: {c}", panes[k].0).unwrap();
+                if c >= 8 {
+                    break;
+                }
+            }
+        }
+        writeln!(log, "done").unwrap();
+        std::fs::write(file, log).unwrap();
+    }
 
     #[test]
     #[ignore = "shows a window and reads its pixels"]

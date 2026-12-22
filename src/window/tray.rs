@@ -115,8 +115,8 @@ impl Tray {
 
     /// Shows the menu at the cursor and returns the chosen command.
     /// `taskbar`: our bar is replacing Windows' (offers to undo that);
-    /// `update`: one can be installed.
-    pub fn show_menu(&self, paused: bool, taskbar: bool, update: bool, dark: bool) -> Option<TrayCommand> {
+    /// `update`: one can be installed. `over`: a window of ours that is shown.
+    pub fn show_menu(&self, over: HWND, paused: bool, taskbar: bool, update: bool, dark: bool) -> Option<TrayCommand> {
         theme_menus(dark);
         unsafe {
             let menu = CreatePopupMenu().ok()?;
@@ -131,14 +131,14 @@ impl Tray {
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             // Required so the menu closes when clicking elsewhere (documented quirk).
-            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetForegroundWindow(over);
             let cmd = TrackPopupMenu(
                 menu,
                 TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
                 pt.x,
                 pt.y,
                 None,
-                self.hwnd,
+                over,
                 None,
             );
             let _ = DestroyMenu(menu);

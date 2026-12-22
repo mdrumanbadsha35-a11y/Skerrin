@@ -8,11 +8,12 @@ use std::cell::Cell;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, IDC_ARROW, LoadCursorW,
     DestroyWindow, ENDSESSION_CLOSEAPP, EndMenu, MA_NOACTIVATE, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_MOUSEACTIVATE, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_EX_LAYERED, WS_EX_TRANSPARENT,
-    GWL_EXSTYLE, LWA_ALPHA, SetLayeredWindowAttributes,
+    GWL_EXSTYLE, LWA_ALPHA, SetLayeredWindowAttributes, WM_DISPLAYCHANGE, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -29,6 +30,8 @@ thread_local! {
     static PENDING_DRAIN: Cell<bool> = const { Cell::new(false) };
     /// Asked to quit while busy: destroying the window frees the `App`.
     static PENDING_QUIT: Cell<bool> = const { Cell::new(false) };
+    /// The app's own window. Only its end is the app's.
+    static MAIN: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
 
 pub fn create() -> Result<HWND> {
@@ -78,8 +81,38 @@ pub fn create() -> Result<HWND> {
 /// the process; it is reclaimed in `WM_DESTROY`.
 pub fn attach(hwnd: HWND, app: Box<App>) {
     unsafe {
+        MAIN.set(hwnd);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(app) as isize);
     }
+}
+
+/// `face` shows the island from now on: what happens to it goes to the app of
+/// `main` too.
+pub fn attach_face(main: HWND, face: HWND) {
+    unsafe {
+        SetWindowLongPtrW(face, GWLP_USERDATA, GetWindowLongPtrW(main, GWLP_USERDATA));
+    }
+}
+
+/// Ends such a window; nothing of its end reaches the app.
+pub fn destroy_face(face: HWND) {
+    unsafe {
+        SetWindowLongPtrW(face, GWLP_USERDATA, 0);
+        let _ = DestroyWindow(face);
+    }
+}
+
+/// Whether the desktop is what the screen shows, not Windows' sign-in screen,
+/// which has a desktop of its own that isn't ours to open.
+pub fn desktop_shows() -> bool {
+    unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS).map(|d| CloseDesktop(d)).is_ok() }
+}
+
+/// What Windows tells every window: the app hears it from its own already.
+fn told_to_all(msg: u32) -> bool {
+    /// Messages registered by name, such as "TaskbarCreated".
+    const REGISTERED: u32 = 0xC000;
+    matches!(msg, WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_POWERBROADCAST | WM_QUERYENDSESSION | WM_ENDSESSION) || msg >= REGISTERED
 }
 
 /// Windows is about to replace or remove the app and will end it next. This
@@ -111,6 +144,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     unsafe {
         let app = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
 
+        let main = MAIN.get();
+        let is_face = !main.is_invalid() && hwnd != main;
+        if is_face && (msg == WM_DESTROY || told_to_all(msg)) {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
         if msg == WM_DESTROY {
             // Gives back any room Windows kept for the island (#28).
             crate::taskbar::appbar::remove(hwnd);
@@ -128,7 +166,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         match plan_close_action(msg, wparam, lparam, BUSY.get()) {
             CloseAction::Ignore => {}
             CloseAction::DestroyNow => {
-                let _ = DestroyWindow(hwnd);
+                let _ = DestroyWindow(if is_face { main } else { hwnd });
                 return LRESULT(0);
             }
             CloseAction::DeferQuit => {
@@ -164,7 +202,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 BUSY.set(false);
                 if PENDING_QUIT.replace(false) {
-                    let _ = DestroyWindow(hwnd);
+                    let _ = DestroyWindow(if is_face { main } else { hwnd });
                     return handled.unwrap_or_default();
                 }
                 if let Some(r) = handled {
@@ -178,6 +216,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
+}
+
+pub fn is_click_through(hwnd: HWND) -> bool {
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0 }
 }
 
 /// Lets mouse input pass through the window to whatever is underneath
@@ -196,6 +238,13 @@ pub fn set_click_through(hwnd: HWND, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_islands_new_window_passes_on_only_what_is_meant_for_it() {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_LBUTTONDOWN, WM_MOUSEMOVE};
+        assert!([WM_SETTINGCHANGE, WM_DISPLAYCHANGE, WM_ENDSESSION, 0xC123].into_iter().all(told_to_all), "the app would do it twice");
+        assert!(![WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_CHAR, WM_APP_QUIT].into_iter().any(told_to_all));
+    }
 
     #[test]
     fn an_uninstall_closes_the_app_but_signing_out_does_not() {

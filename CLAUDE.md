@@ -77,6 +77,10 @@ all, and put aside as `.bad` when it can't be read. Text is typed into a
 old page can leave while the new one comes in. A tab that fills the island isn't
 on them.
 
+**Popups.** Messages (`SizeClass::Popup`) unfold and fold away at half the open
+island's speed (`MESSAGE_EASE` in `app.rs`), with their words coming down and
+going up; levels such as the volume stay quick.
+
 **Music** (`music/`). Everything comes from Windows' media controls, so a
 browser's tab is a player like any other; there is nothing special for YouTube.
 What is redrawn while it moves (the wave, a new line of lyrics) is drawn with the
@@ -246,11 +250,17 @@ administrator for one's own account. Windows works off the Run entries one
 after another and late, and once waited 30 seconds for another program before
 ours. (#109 was declined for
 needing an administrator; it doesn't.) The Run entry is only the fallback, and "off" in Task Manager is kept to.
-Started this early (`--at-sign-in`), the app waits for Explorer's window and then
-its taskbar before it makes the island's window (`main.rs`), and the dock waits
-for that taskbar too (`sync_taskbar_at_start`). A window made while Explorer still
-builds the desktop never gets the glass: it stays black, whatever brush or
-attribute it is given later.
+Started this early (`--at-sign-in`), the app waits for Explorer's window, and the
+dock for its taskbar (`sync_taskbar_at_start`).
+
+**The black island.** Signed in within seconds of Windows' start, a window made in
+the first half second never gets the glass: it stays black as long as it lives.
+New brushes, a new visual tree or a new target in it change nothing, only a new
+window does (measured with `live_glass_by_the_moment_it_was_made`). So at
+sign-in the island isn't shown until it has moved to a new window, 1.5 seconds
+after the start and mostly still behind the sign-in screen, and it moves once
+more when that has gone (`renew_window`, `next_move` in `app.rs`). `App::face` is the window it is seen and used in; `App::hwnd` stays the
+app's own, for messages and timers, and hidden from then on. Use the right one.
 
 **Which graphics chip**: the one the main screen hangs on (`screens_adapter` in
 `render/device.rs`). On a laptop that is the frugal one; on a PC with a graphics

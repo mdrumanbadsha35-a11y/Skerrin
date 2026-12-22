@@ -124,6 +124,32 @@ const TIMER_STARTUP: usize = 20;
 /// Looks for Explorer's taskbar at sign-in, before the dock comes.
 const TIMER_DOCK: usize = 21;
 const DOCK_LOOK_MS: u32 = 50;
+/// Looks for the end of the sign-in screen, until it has come.
+const TIMER_FACE: usize = 22;
+const FACE_LOOK_MS: u32 = 50;
+/// When a window is sure to get the glass. Measured: those made up to 0.7
+/// seconds after the start didn't, later ones all did, seen or not.
+const FACE_GOOD_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Which new windows the island has had since signing in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moves {
+    None,
+    /// One made while Windows' sign-in screen still covers it, so that it is
+    /// there, with its glass, when that goes.
+    First,
+    /// One made since, in case the first was too early on this PC.
+    Last,
+}
+
+fn next_move(now: Moves, desktop_shows: bool, running: std::time::Duration) -> Moves {
+    match (now, desktop_shows, running >= FACE_GOOD_AFTER) {
+        (_, true, true) => Moves::Last,
+        // Signed in to a desktop that was ready: shown now, renewed later.
+        (Moves::None, true, false) | (Moves::None, false, true) => Moves::First,
+        _ => now,
+    }
+}
 const DOCK_WAIT_MOST: std::time::Duration = std::time::Duration::from_secs(60);
 const STARTUP_STAGE_DELAY_MS: u32 = 16;
 /// The pointer moving over a scrolling tab wakes its bar this often at most (ms).
@@ -165,6 +191,16 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const WHEEL_NOTCH: i32 = 120;
 /// Content fades: out fast when closing, in once the shape has mostly grown.
 const FADE_OUT_MS: i64 = 70;
+/// A message (a notification, a reminder) unfolds and folds away at its own,
+/// calmer pace: it comes by itself, so nobody waits for it, and at the pace of
+/// the open island it was over before the eye got there. Levels stay quick.
+const MESSAGE_EASE: f32 = 2.0;
+const MESSAGE_IN_MS: i64 = 260;
+const MESSAGE_IN_DELAY_MS: i64 = 90;
+const MESSAGE_OUT_MS: i64 = 130;
+/// How far its words come down, and go up again (DIP).
+const MESSAGE_IN_DIP: f32 = -9.0;
+const MESSAGE_OUT_DIP: f32 = -6.0;
 const FADE_IN_MS: i64 = 140;
 const FADE_IN_DELAY_MS: i64 = 35;
 
@@ -302,6 +338,13 @@ pub struct App {
     startup_stage: StartupStage,
     /// Prevents redundant `taskbar::sync` if `apply_config` ran before Stage A.
     taskbar_synced: bool,
+    /// The window the island is seen and used in: the app's own (`hwnd`), or
+    /// the one that took its place after signing in (`renew_window`).
+    face: HWND,
+    /// How far that has got: until its first new window, the island isn't shown.
+    moves: Moves,
+    /// The popup whose words are on the island.
+    popup_shown: Option<PopupKind>,
     /// Windows lets us read notifications.
     reads_notifications: bool,
     /// Process start timestamp for lightweight `log::debug` startup timing diagnostics.
@@ -331,6 +374,13 @@ fn shape_of(island: &crate::config::IslandCfg, size: SizeClass, scale: f32) -> (
     let hang = island.shape == crate::config::Shape::Hanging || size == SizeClass::Slim;
     let edge = hang.then_some(crate::render::shoulder::Edge::Top);
     (corner_radius(island, size, scale), edge, crate::layout::shoulder_dip(island, size) * scale)
+}
+
+/// How much slower than usual the island goes from one size to another.
+fn ease_between(from: SizeClass, to: SizeClass) -> f32 {
+    // Opened by hand, it always answers at once.
+    let message = to == SizeClass::Popup || (from == SizeClass::Popup && to != SizeClass::Expanded);
+    if message { MESSAGE_EASE } else { 1.0 }
 }
 
 /// Whether the island brings its window in front of other topmost windows
@@ -575,23 +625,30 @@ fn read_config_text() -> String {
     std::fs::read_to_string(config::config_path()).unwrap_or_default()
 }
 
+/// What the island's window shows, still empty.
+fn island_visual(dev: &RenderDevice, hwnd: HWND) -> Result<IslandVisual> {
+    let mut visual = IslandVisual::new(dev, hwnd)?;
+    visual.content_from_island();
+    visual.enable_glass_shell();
+    Ok(visual)
+}
+
 impl App {
     pub fn new(
         cfg: Config,
         config_text: String,
-        dev: RenderDevice,
         tx: EventSender,
         rx: Receiver<AppEvent>,
+        signing_in: bool,
         started_at: std::time::Instant,
     ) -> Result<Self> {
         let hwnd = tx.hwnd();
         let t_dev = std::time::Instant::now();
-        let mut visual = IslandVisual::new(&dev, hwnd)?;
-        visual.content_from_island();
-        visual.enable_glass_shell();
+        let dev = RenderDevice::new()?;
+        let mut visual = island_visual(&dev, hwnd)?;
         visual.set_theme(cfg.active_theme())?;
         log::debug(&format!(
-            "startup: island window ready at {} ms (+{} ms)",
+            "startup: render device ready at {} ms (+{} ms)",
             started_at.elapsed().as_millis(),
             t_dev.elapsed().as_millis()
         ));
@@ -700,6 +757,9 @@ impl App {
             taskbar_created,
             startup_stage: StartupStage::PendingCore,
             taskbar_synced: false,
+            face: hwnd,
+            moves: if signing_in { Moves::None } else { Moves::Last },
+            popup_shown: None,
             reads_notifications: false,
             started_at,
         };
@@ -719,7 +779,69 @@ impl App {
             t_frame.elapsed().as_millis()
         ));
         app.schedule_startup_stage();
+        if signing_in {
+            unsafe {
+                SetTimer(Some(hwnd), TIMER_FACE, FACE_LOOK_MS, None);
+            }
+        }
         Ok(app)
+    }
+
+    /// Gives the island a new window after signing in. In the first moments
+    /// after Windows has started, a window never gets the glass: it stays black
+    /// as long as it lives, whatever is put into it later. The app's own stays,
+    /// hidden, for messages and timers; so many hang on it.
+    fn renew_window(&mut self) {
+        let next = next_move(self.moves, overlay::desktop_shows(), self.started_at.elapsed());
+        if next == self.moves || self.size == SizeClass::Expanded {
+            return;
+        }
+        let before = std::mem::replace(&mut self.moves, next);
+        if next == Moves::Last {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd()), TIMER_FACE);
+            }
+        }
+        if let Err(e) = self.move_to_new_window() {
+            log::debug(&format!("new island window failed after {before:?}: {e}"));
+            // Better the old one than none.
+            self.apply_visibility();
+        }
+    }
+
+    fn move_to_new_window(&mut self) -> Result<()> {
+        let face = overlay::create()?;
+        let visual = match island_visual(&self.dev, face) {
+            Ok(v) => v,
+            Err(e) => {
+                overlay::destroy_face(face);
+                return Err(e);
+            }
+        };
+        overlay::set_click_through(face, overlay::is_click_through(self.face));
+        overlay::attach_face(self.hwnd(), face);
+        let before = std::mem::replace(&mut self.face, face);
+        let old = std::mem::replace(&mut self.visual, visual);
+        self.set_island_theme();
+        self.resize_content()?;
+        // Not where it is yet, so `place` moves it.
+        self.window_rect = RectI::default();
+        self.place(self.size, false)?;
+        self.redraw();
+        self.apply_visibility();
+        self.update_bars();
+        crate::shelf::drop::accept(face, self.tx.clone());
+        unsafe {
+            // On screen before the old one goes.
+            let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+            let _ = ShowWindow(before, SW_HIDE);
+        }
+        drop(old);
+        if before != self.hwnd() {
+            crate::shelf::drop::refuse(before);
+            overlay::destroy_face(before);
+        }
+        Ok(())
     }
 
     /// Arms the low-priority one-shot startup timer so the message loop commits
@@ -749,7 +871,7 @@ impl App {
                 // Re-evaluate foreground hook now that `taskbar::enabled()` reflects synced state.
                 self.update_foreground_watch();
                 popup::osd::watch();
-                crate::shelf::drop::accept(self.hwnd(), self.tx.clone());
+                crate::shelf::drop::accept(self.face, self.tx.clone());
                 if let Err(e) = crate::clipboard::watch::listen(self.hwnd()) {
                     log::debug(&format!("clipboard listener failed: {e}"));
                 }
@@ -1071,9 +1193,11 @@ impl App {
         // A notification can be clicked to open its app; the rest let
         // clicks through to what is under them.
         let clickable = app_of_popup(current).is_some();
+        let another = current.is_some() && current != self.popup_shown.as_ref();
+        self.popup_shown = current.cloned();
         let showing = current.map(PopupKind::size);
         if self.size != SizeClass::Expanded {
-            overlay::set_click_through(self.hwnd(), !clickable);
+            overlay::set_click_through(self.face, !clickable);
         }
         let Some(size) = showing else {
             unsafe {
@@ -1101,12 +1225,20 @@ impl App {
             }
             self.redraw();
             if anim {
-                let _ = self.visual.animate_content_enter(-3.5, self.monitor.scale, true);
-                let _ = self.visual.fade_content(1.0, FADE_IN_MS, FADE_IN_DELAY_MS);
+                let message = size == SizeClass::Popup;
+                let (dy, ms, delay) = if message { (MESSAGE_IN_DIP, MESSAGE_IN_MS, MESSAGE_IN_DELAY_MS) } else { (-3.5, FADE_IN_MS, FADE_IN_DELAY_MS) };
+                let _ = self.visual.animate_content_enter(dy, self.monitor.scale, true);
+                let _ = self.visual.fade_content(1.0, ms, delay);
             } else {
                 let _ = self.visual.reset_content_motion();
                 let _ = self.visual.set_content_opacity(1.0);
             }
+        } else if another && size == SizeClass::Popup && self.anim_on() {
+            // The next message in the same place: its words come in anew.
+            let _ = self.visual.set_content_opacity(0.0);
+            self.redraw();
+            let _ = self.visual.animate_content_enter(MESSAGE_IN_DIP, self.monitor.scale, true);
+            let _ = self.visual.fade_content(1.0, MESSAGE_IN_MS, 0);
         } else {
             self.redraw();
         }
@@ -1124,8 +1256,14 @@ impl App {
 
     /// Back to the closed island from a popup.
     fn close_popup(&mut self) {
+        self.popup_shown = None;
         if self.anim_on() {
-            let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
+            if self.size == SizeClass::Popup {
+                let _ = self.visual.animate_content_leave(MESSAGE_OUT_DIP, self.monitor.scale, MESSAGE_OUT_MS);
+                let _ = self.visual.fade_content(0.0, MESSAGE_OUT_MS, 0);
+            } else {
+                let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
+            }
         }
         self.activate_pending_title_preview(true);
         if let Err(e) = self.place(self.rest_size(), true) {
@@ -1387,6 +1525,7 @@ impl App {
         let tsize = Vector2 { x: target.width() as f32, y: target.height() as f32 };
         let frame = frame_rect(area, scale, island);
         let moved = self.window_rect != frame;
+        self.visual.set_ease(ease_between(self.size, size));
         if moved {
             self.move_window(frame)?;
         } else if comes_to_front(size, crate::monitors::game_holds_screen()) {
@@ -1435,13 +1574,13 @@ impl App {
     /// In front of other topmost windows, where it is.
     fn come_to_front(&self) {
         unsafe {
-            let _ = SetWindowPos(self.hwnd(), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let _ = SetWindowPos(self.face, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 
     fn move_window(&mut self, r: RectI) -> Result<()> {
         unsafe {
-            SetWindowPos(self.hwnd(), Some(HWND_TOPMOST), r.left, r.top, r.width(), r.height(), SWP_NOACTIVATE)?;
+            SetWindowPos(self.face, Some(HWND_TOPMOST), r.left, r.top, r.width(), r.height(), SWP_NOACTIVATE)?;
         }
         self.window_rect = r;
         Ok(())
@@ -1465,7 +1604,7 @@ impl App {
         }
         let seq = self.visual.anim_gen();
         self.pending_reveal = Some(seq);
-        let delay = ((REVEAL_DELAY_MS as f32 * self.visual.pace()).round() as u32).max(1);
+        let delay = ((REVEAL_DELAY_MS as f32 * self.visual.shape_pace()).round() as u32).max(1);
         unsafe {
             SetTimer(Some(self.hwnd()), TIMER_REVEAL, delay, None);
         }
@@ -2000,7 +2139,7 @@ impl App {
         self.press = None;
         self.touch = None;
         unsafe {
-            SetCapture(self.hwnd());
+            SetCapture(self.face);
         }
         true
     }
@@ -2107,7 +2246,7 @@ impl App {
 
     /// Gives an event to every panel; redraws if any of them changed.
     fn route_to_panels(&mut self, e: &AppEvent) {
-        let hwnd = self.tx.hwnd();
+        let hwnd = self.face;
         let before = self.panels.iter().find_map(|p| p.live()).map(|l| l.color);
         let mut changed = false;
         for p in self.panels.iter_mut() {
@@ -2146,7 +2285,7 @@ impl App {
             let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP);
         }
         let anim = self.anim_on();
-        overlay::set_click_through(self.hwnd(), false);
+        overlay::set_click_through(self.face, false);
         let _ = self.visual.set_content_opacity(0.0);
         let _ = self.visual.reset_panel_motion();
         let _ = self.visual.set_bars_fading(None, anim);
@@ -2174,7 +2313,7 @@ impl App {
         if self.size != SizeClass::Expanded {
             return;
         }
-        overlay::set_click_through(self.hwnd(), true);
+        overlay::set_click_through(self.face, true);
         self.dwell.block_until_leave();
         self.end_tab_drag();
         self.cancel_hover_tab();
@@ -2216,7 +2355,7 @@ impl App {
 
     /// Runs `f` on the active panel with a context.
     fn with_active<R>(&mut self, f: impl FnOnce(&mut dyn Panel, &mut Ctx) -> R) -> R {
-        let hwnd = self.tx.hwnd();
+        let hwnd = self.face;
         let mut ctx = Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd, dev: &self.dev };
         f(self.panels[self.active].as_mut(), &mut ctx)
     }
@@ -2735,7 +2874,7 @@ impl App {
         self.update_volume_keys();
         let _ = self.visual.set_visible(show);
         unsafe {
-            let _ = ShowWindow(self.hwnd(), if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            let _ = ShowWindow(self.face, if show && self.moves != Moves::None { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
         let follow = self.cfg.current.general.follow == FollowMode::Follow;
         self.set_polling(polls(show, self.paused, self.presence, follow, self.monitor_count));
@@ -2963,7 +3102,7 @@ impl App {
 
     /// The tray icon's menu, at the cursor.
     fn show_app_menu(&mut self) {
-        if let Some(cmd) = self.tray.show_menu(self.paused, taskbar::enabled(), matches!(update::status(), Status::Ready(_)), crate::window::tray::wants_dark_menu(self.cfg.current.active_theme())) {
+        if let Some(cmd) = self.tray.show_menu(self.face, self.paused, taskbar::enabled(), matches!(update::status(), Status::Ready(_)), crate::window::tray::wants_dark_menu(self.cfg.current.active_theme())) {
             self.run_tray(cmd);
         }
     }
@@ -2975,7 +3114,7 @@ impl App {
         let mut tme = TRACKMOUSEEVENT {
             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
             dwFlags: TME_LEAVE,
-            hwndTrack: self.hwnd(),
+            hwndTrack: self.face,
             dwHoverTime: 0,
         };
         self.tracking_leave = unsafe { TrackMouseEvent(&mut tme).is_ok() };
@@ -3081,6 +3220,10 @@ impl App {
                 self.run_startup_stage();
                 Some(LRESULT(0))
             }
+            WM_TIMER if wparam.0 == TIMER_FACE => {
+                self.renew_window();
+                Some(LRESULT(0))
+            }
             WM_TIMER if wparam.0 == TIMER_DOCK => {
                 if !self.taskbar_synced {
                     self.sync_taskbar_at_start();
@@ -3158,14 +3301,14 @@ impl App {
                         self.touch = None;
                         self.redraw_tabs();
                         unsafe {
-                            SetCapture(self.hwnd());
+                            SetCapture(self.face);
                         }
                         return Some(LRESULT(0));
                     }
                 }
                 if let Some(h) = hit_test(&self.hits, x, y).filter(|h| h.drag).cloned() {
                     unsafe {
-                        SetCapture(self.hwnd());
+                        SetCapture(self.face);
                     }
                     self.dragging = Some((h.rect, h.action.clone()));
                     self.drag_to(x, false);
@@ -3173,7 +3316,7 @@ impl App {
                 self.press = hit_test(&self.hits, x, y).and_then(|h| drag_out(&h.action)).map(|a| (x, y, a));
                 if self.dragging.is_none() && self.size == SizeClass::Expanded && self.with_active(|p, ctx| p.on_press(x, y, ctx)) {
                     unsafe {
-                        SetCapture(self.hwnd());
+                        SetCapture(self.face);
                     }
                     self.pressed_in = true;
                     self.redraw();
@@ -3184,7 +3327,7 @@ impl App {
                     self.press = None;
                     self.touch = Some(TouchDrag::new(x, y, y < TAB_ROW_HEIGHT));
                     unsafe {
-                        SetCapture(self.hwnd());
+                        SetCapture(self.face);
                     }
                 }
                 Some(LRESULT(0))
@@ -3259,7 +3402,7 @@ impl App {
             // the composition is typed into the field as it changes.
             WM_IME_SETCONTEXT => {
                 let lp = LPARAM(lparam.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize));
-                Some(unsafe { DefWindowProcW(self.hwnd(), msg, wparam, lp) })
+                Some(unsafe { DefWindowProcW(self.face, msg, wparam, lp) })
             }
             WM_IME_STARTCOMPOSITION if self.size == SizeClass::Expanded => {
                 self.ime_typed.clear();
@@ -3268,13 +3411,13 @@ impl App {
             WM_IME_COMPOSITION if self.size == SizeClass::Expanded => {
                 let flags = lparam.0 as u32;
                 if flags & GCS_RESULTSTR.0 != 0 {
-                    let done = ime_string(self.hwnd(), GCS_RESULTSTR);
+                    let done = ime_string(self.face, GCS_RESULTSTR);
                     self.ime_retype(&done);
                     self.ime_typed.clear();
                 }
                 if flags & GCS_COMPSTR.0 != 0 || flags & GCS_RESULTSTR.0 == 0 {
                     // Nothing named: the composition was taken back.
-                    let now = if flags & GCS_COMPSTR.0 != 0 { ime_string(self.hwnd(), GCS_COMPSTR) } else { String::new() };
+                    let now = if flags & GCS_COMPSTR.0 != 0 { ime_string(self.face, GCS_COMPSTR) } else { String::new() };
                     self.ime_retype(&now);
                 }
                 Some(LRESULT(0))
@@ -3574,7 +3717,7 @@ impl App {
                     unsafe {
                         let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP);
                     }
-                    overlay::set_click_through(self.hwnd(), true);
+                    overlay::set_click_through(self.face, true);
                     // The app is coming: the island doesn't open under the pointer.
                     self.dwell.block_until_leave();
                     self.close_popup();
@@ -3710,6 +3853,10 @@ impl Drop for App {
         self.startup_stage.cancel();
         unsafe {
             let _ = KillTimer(Some(self.hwnd()), TIMER_STARTUP);
+        }
+        if self.face != self.hwnd() {
+            crate::shelf::drop::refuse(self.face);
+            overlay::destroy_face(self.face);
         }
         taskbar::shutdown();
         tools::convert::end();
@@ -4056,6 +4203,27 @@ fn music_colour(live: Option<crate::config::Rgba>, on: bool, size: SizeClass) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_island_has_a_good_window_before_the_sign_in_screen_goes() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(next_move(Moves::None, false, ms(500)), Moves::None, "such a window would be black");
+        assert_eq!(next_move(Moves::None, false, ms(1500)), Moves::First);
+        assert_eq!(next_move(Moves::First, false, ms(9000)), Moves::First, "not one after another");
+        assert_eq!(next_move(Moves::First, true, ms(4000)), Moves::Last);
+        assert_eq!(next_move(Moves::None, true, ms(300)), Moves::First, "never waits to be seen");
+        assert_eq!(next_move(Moves::First, true, ms(300)), Moves::First);
+        assert_eq!(next_move(Moves::Last, true, ms(9000)), Moves::Last);
+    }
+
+    #[test]
+    fn a_message_takes_its_time_and_the_open_island_doesnt() {
+        assert_eq!(ease_between(SizeClass::Idle, SizeClass::Popup), MESSAGE_EASE);
+        assert_eq!(ease_between(SizeClass::Popup, SizeClass::Music), MESSAGE_EASE);
+        for (from, to) in [(SizeClass::Popup, SizeClass::Expanded), (SizeClass::Idle, SizeClass::Level), (SizeClass::Expanded, SizeClass::Idle)] {
+            assert_eq!(ease_between(from, to), 1.0);
+        }
+    }
 
     #[test]
     fn a_fullscreen_hidden_island_still_follows_the_cursor() {

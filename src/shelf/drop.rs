@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use windows::Win32::Foundation::{HWND, POINTL};
 use windows::Win32::System::Com::IDataObject;
-use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop};
+use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::core::{Ref, Result, implement};
 
@@ -108,6 +108,11 @@ pub fn accept(hwnd: HWND, tx: EventSender) {
     if let Err(e) = unsafe { RegisterDragDrop(hwnd, &target) } {
         log::debug(&format!("island: no drops: {e}"));
     }
+}
+
+/// Before such a window ends.
+pub fn refuse(hwnd: HWND) {
+    let _ = unsafe { RevokeDragDrop(hwnd) };
 }
 
 #[cfg(test)]
