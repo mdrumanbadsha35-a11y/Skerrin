@@ -1,6 +1,6 @@
 [package]
 name = "islet"
-version = "1.3.0"
+version = "1.4.0"
 authors = ["mdrumanbadsha35-a11y, Rover1218"]
 description = "A light Dynamic-Island-style notch and dock for Windows 11"
 license = "MIT"

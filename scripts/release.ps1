@@ -41,7 +41,16 @@ try {
     $new = ([regex]'(?m)^version = "[^"]*"').Replace($toml, "version = `"$Version`"", 1)
     if ($new -ne $toml) { [IO.File]::WriteAllText("$root\Cargo.toml", $new) }
     Step 'Tests' { cargo test --quiet }
-    Step 'Build' { cargo build --release }
+    # The program names the source files it came from, and with them the builder's
+    # user name. These flags take the place of those in .cargo\config.toml, so
+    # the static C runtime is here again.
+    $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+    $rustup = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+    $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static', "--remap-path-prefix=$cargo=cargo", "--remap-path-prefix=$rustup=rustup",
+        "--remap-path-prefix=$root=islet") -join [char]0x1f
+    try { Step 'Build' { cargo build --release } } finally { Remove-Item Env:CARGO_ENCODED_RUSTFLAGS }
+    $inside = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$root\target\release\islet.exe"))
+    if ($inside.IndexOf("\Users\$env:USERNAME\", [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw 'The program names your user folder' }
 
     $dist = Join-Path $root 'dist'
     New-Item -ItemType Directory -Force $dist | Out-Null

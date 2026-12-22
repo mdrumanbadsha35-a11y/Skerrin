@@ -289,7 +289,7 @@ is installed only on a click.
    on a PC without it: that would make a different key.
 3. `scripts\release.ps1 -Version X.Y.Z -Notes "..." -Publish` (with `-Gh <path>`
    if the GitHub CLI isn't on `PATH`). It sets the version in `Cargo.toml`,
-   tests, builds, signs, commits, tags, pushes, and creates the release with
+   tests, builds (without the builder's folders in the exe), signs, commits, tags, pushes, and creates the release with
    both files. Without `-Publish` it only fills `dist\`.
 4. If it stops after the tag was pushed, create the release by hand with the
    files in `dist\`:
@@ -482,7 +482,7 @@ Since then, work follows GitHub issues: each fix is its own commit naming the
 issue, the issue is closed with "coming in the next update", and releases
 gather several days of fixes.
 
-Islet has no release yet. PixelPerch's last one was 1.3.0 (2026-12-16). New in it, and where it is:
+Islet's first release: 1.4.0 (2026-12-22), from PixelPerch 1.3.0. New in that one, and where it is:
 
 - **Opacity** (`[island] opacity`, 20 to 100): `Theme::with_opacity`. One the
   user chose skips the minimum `render::glass_tint` keeps when there is no blur.
