@@ -78,5 +78,7 @@ try {
     # Both files at once: "latest" must never have one without the other.
     $text = Join-Path $dist 'notes.md'
     [IO.File]::WriteAllText($text, $(if ($Notes) { $Notes } else { "Islet $Version" }))
-    Step 'Release' { & $Gh release create "v$Version" $setup $zip $offer --title "Islet $Version" --notes-file $text --latest }
+    # Named, or gh may take the repository this one came from (a second remote).
+    $repo = (git remote get-url origin) -replace '\.git$', ''
+    Step 'Release' { & $Gh release create "v$Version" --repo $repo $setup $zip $offer --title "Islet $Version" --notes-file $text --latest }
 } finally { Pop-Location }
