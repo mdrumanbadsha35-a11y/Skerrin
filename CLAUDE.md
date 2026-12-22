@@ -377,6 +377,17 @@ it.
 - **Also declined:** progress bars on dock icons (#13), an app drawer, our own
   Start or Search, one switch to hide all Windows banners (#24), and anything
   built on undocumented Windows parts that break with updates.
+- **Notifications in full** (`notifications/detail.rs`): a click fills the island
+  with one and all others of its sender, a second click within Windows'
+  double-click time opens the app. The first click opens at once, so the second
+  lands on the page (`on_press`). Windows gives an app no buttons of others'
+  notifications, so `answer.rs` reads the one opened from Windows' own store
+  (`wpndatabase.db`, read only, with `winsqlite3.dll`). That file is
+  undocumented; the owner asked for answers knowing this rule, and without it
+  the page simply has no buttons. Answers go back the documented way, through
+  the app's `INotificationActivationCallback`; an app that names none gets no
+  line to answer in. Pictures come from this PC only, never from the web.
+  Never send an answer to a real person when trying things.
 - **Windows' banners** are only hidden as they come (`popups/banners.rs`,
   `only_here`), never switched off in Windows, and only while the island shows
   the same ones. A banner's window has no height when it appears, so it is hidden

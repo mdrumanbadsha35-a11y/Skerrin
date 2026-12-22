@@ -89,6 +89,14 @@ impl Listener {
         let _ = self.cmd.send(Cmd::Dismiss(id));
     }
 
+    /// `dismiss` for another thread, once.
+    pub fn dismisser(&self) -> impl FnOnce(u32) + Send + 'static {
+        let cmd = self.cmd.clone();
+        move |id| {
+            let _ = cmd.send(Cmd::Dismiss(id));
+        }
+    }
+
     pub fn dismiss_all(&self) {
         let _ = self.cmd.send(Cmd::DismissAll);
     }

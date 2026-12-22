@@ -746,3 +746,7 @@ Notifications are off in Windows	Bildirimler Windows'ta kapalı
 Apps send none until you turn them on there	Orada açana kadar uygulamalar bildirim göndermez
 Open Windows Settings	Windows Ayarları'nı aç
 Listening…	Dinleniyor…
+Sending…	Gönderiliyor…
+Sent	Gönderildi
+Write a reply	Yanıt yazın
+{} didn't respond	{} yanıt vermedi

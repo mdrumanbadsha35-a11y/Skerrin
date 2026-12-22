@@ -31,8 +31,9 @@ pub enum PopupKind {
     Timer { minutes: u32 },
     /// A reminder from the Calendar tab.
     Reminder { what: String, when: String },
-    /// `aumid`: the app it came from, opened by a click (empty: unknown).
-    Notification { app: String, title: String, aumid: String },
+    /// `aumid`: the app it came from (empty: unknown); `id`: Windows' number
+    /// for it, to open it by a click.
+    Notification { id: u32, app: String, title: String, aumid: String },
     /// Something the Tools tab has done (or couldn't do).
     Note { glyph: char, title: String, detail: String },
 }

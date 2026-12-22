@@ -746,3 +746,7 @@ Notifications are off in Windows	As notificações estão desativadas no Windows
 Apps send none until you turn them on there	Os apps não enviam nenhuma até você ativá-las lá
 Open Windows Settings	Abrir Configurações do Windows
 Listening…	Ouvindo…
+Sending…	Enviando…
+Sent	Enviada
+Write a reply	Escreva uma resposta
+{} didn't respond	{} não respondeu

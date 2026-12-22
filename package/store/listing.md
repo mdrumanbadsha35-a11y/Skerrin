@@ -141,7 +141,7 @@ No account or sign-in is needed.
 
 Starting: after launch there is a small pill at the top centre of the screen, and an icon in the notification area. Point at the pill to open the island. Right-click the icon for Settings and Quit.
 
-Notifications: the Notifications tab shows the ones Windows holds. Windows may ask for access. If it is refused, everything else still works. Switching the tab off in Settings, Tabs, ends the reading.
+Notifications: the Notifications tab shows the ones Windows holds. A click shows one in full; where its app takes answers, a reply is handed to that app through Windows (INotificationActivationCallback). Windows may ask for access. If it is refused, everything else still works. Switching the tab off in Settings, Tabs, ends the reading.
 
 Dock: OFF by default. To test it, open Settings, Taskbar, and switch it on. The Windows taskbar is hidden while the dock is on. To get it back, switch the dock off there, or right-click the icon in the notification area, or quit or uninstall the app. A small helper process of the app also brings the taskbar back if the app ends unexpectedly. No Windows files are changed.
 

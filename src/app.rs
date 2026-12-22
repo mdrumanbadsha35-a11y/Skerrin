@@ -33,6 +33,7 @@ use crate::log;
 use crate::monitors::{self, MonitorInfo};
 
 use crate::music::panel::MusicPanel;
+use crate::notifications::panel::NotifAction;
 use crate::panels::{Ctx, Panel, PanelId, panel_order};
 use crate::popups::sources::{self, AudioWatch, BluetoothWatch, WifiWatch};
 use crate::popups::volume_keys::{self, VolumeKeys};
@@ -587,10 +588,10 @@ fn tab_on_open(popup: Option<&PopupKind>, ids: &[PanelId], active: usize) -> usi
     }
 }
 
-/// The app a click on `popup` opens: a notification's, when known.
-fn app_of_popup(popup: Option<&PopupKind>) -> Option<&str> {
+/// The notification a click on `popup` opens.
+fn notification_of(popup: Option<&PopupKind>) -> Option<u32> {
     match popup {
-        Some(PopupKind::Notification { aumid, .. }) if !aumid.is_empty() => Some(aumid),
+        Some(PopupKind::Notification { id, .. }) => Some(*id),
         _ => None,
     }
 }
@@ -1192,7 +1193,7 @@ impl App {
         let current = self.popups.current(now);
         // A notification can be clicked to open its app; the rest let
         // clicks through to what is under them.
-        let clickable = app_of_popup(current).is_some();
+        let clickable = notification_of(current).is_some();
         let another = current.is_some() && current != self.popup_shown.as_ref();
         self.popup_shown = current.cloned();
         let showing = current.map(PopupKind::size);
@@ -1695,6 +1696,7 @@ impl App {
         let sh = crate::layout::shoulder_dip(&self.cfg.current.island, SizeClass::Expanded);
         let full = RectF { x: sh, y: 0.0, w: cw - 2.0 * sh, h: ch };
         let marker = self.tab_slide.frame(std::time::Instant::now());
+        let news = self.tabs_with_news();
         let order: Vec<PanelId> = self.panels.iter().map(|p| p.id()).collect();
         let active = self.active;
         let pressed = self.pressed_tab();
@@ -1703,7 +1705,7 @@ impl App {
         let mut tab_shapes = Vec::new();
         let res = draw_on(self.visual.content_surface(), &self.dev.dwrite, &self.text, &theme, self.monitor.scale, |p| {
             p.keep_shapes();
-            draw_tabs_with_press(p, full, &order, order[active], marker, pressed, &mut tab_hits);
+            draw_tabs_with_press(p, full, &order, order[active], marker, pressed, &news, &mut tab_hits);
             if update_ready {
                 draw_update(p, full, order.len(), &mut tab_hits);
             }
@@ -1785,6 +1787,7 @@ impl App {
         let pressed = self.pressed_tab();
         let update_ready = size == SizeClass::Expanded && matches!(update::status(), Status::Ready(_));
         let marker = self.tab_slide.frame(std::time::Instant::now());
+        let news = self.tabs_with_news();
         let order: Vec<PanelId> = if size == SizeClass::Expanded {
             self.panels.iter().map(|p| p.id()).collect()
         } else {
@@ -1821,7 +1824,7 @@ impl App {
             let mut area = RectF::default();
             let tab_res = draw_on(self.visual.content_surface(), &self.dev.dwrite, &self.text, &theme, s, |p| {
                 p.keep_shapes();
-                area = draw_tabs_with_press(p, full, &order, order[active], marker, pressed, &mut tab_hits);
+                area = draw_tabs_with_press(p, full, &order, order[active], marker, pressed, &news, &mut tab_hits);
                 if update_ready {
                     draw_update(p, full, order.len(), &mut tab_hits);
                 }
@@ -1885,7 +1888,7 @@ impl App {
                 }
                 SizeClass::Expanded => {
                     p.keep_shapes();
-                    let area = draw_tabs_with_press(p, full, &order, order[active], marker, pressed, &mut hits);
+                    let area = draw_tabs_with_press(p, full, &order, order[active], marker, pressed, &news, &mut hits);
                     if update_ready {
                         draw_update(p, full, order.len(), &mut hits);
                     }
@@ -2411,6 +2414,18 @@ impl App {
         }
     }
 
+    fn tabs_with_news(&self) -> Vec<PanelId> {
+        self.panels.iter().filter(|p| p.has_news()).map(|p| p.id()).collect()
+    }
+
+    /// A tab that begins or stops filling the island has another scroll place.
+    fn after_fill(&mut self, was_full: bool) {
+        if self.panels[self.active].full_island() != was_full {
+            self.glide = Default::default();
+            self.glide_drawn = 0.0;
+        }
+    }
+
     fn select_tab(&mut self, id: PanelId) {
         self.cancel_hover_tab();
         let Some(idx) = self.panels.iter().position(|p| p.id() == id) else { return };
@@ -2531,7 +2546,9 @@ impl App {
     }
 
     fn panel_action(&mut self, a: &Action) {
+        let was_full = self.panels[self.active].full_island();
         if self.with_active(|p, ctx| p.on_action(a, ctx)) {
+            self.after_fill(was_full);
             self.redraw();
         }
         self.glide_request();
@@ -2604,7 +2621,12 @@ impl App {
                 false
             }
             #[allow(unreachable_patterns)]
-            a => self.with_active(|p, ctx| p.on_action(a, ctx)),
+            a => {
+                let was_full = self.panels[self.active].full_island();
+                let redraw = self.with_active(|p, ctx| p.on_action(a, ctx));
+                self.after_fill(was_full);
+                redraw
+            }
         };
         if redraw {
             self.redraw();
@@ -2704,6 +2726,7 @@ impl App {
             | AppEvent::ScreenTimeLoaded
             | AppEvent::ClipboardChanged
             | AppEvent::ClipboardLoaded(_)
+            | AppEvent::Notif(_)
             | AppEvent::Controls(_) => self.route_to_panels(&e),
             AppEvent::NotificationAccess(ok) => {
                 self.reads_notifications = ok;
@@ -3473,10 +3496,7 @@ impl App {
                 let key = VIRTUAL_KEY(wparam.0 as u16);
                 let was_full = self.panels[self.active].full_island();
                 if self.with_active(|p, ctx| p.on_key(key, ctx)) {
-                    if self.panels[self.active].full_island() != was_full {
-                        self.glide = Default::default();
-                        self.glide_drawn = 0.0;
-                    }
+                    self.after_fill(was_full);
                     self.redraw();
                 }
                 Some(LRESULT(0))
@@ -3710,17 +3730,11 @@ impl App {
                 Some(LRESULT(1))
             }
             WM_LBUTTONUP if self.size.is_popup() => {
-                if let Some(id) = app_of_popup(self.popups.current(Self::now_ms())).map(str::to_owned) {
-                    // Checked and opened as a shell item, never as a command line.
-                    crate::taskbar::pins::launch_app(&id);
-                    self.waiting.extend(self.popups.clear());
-                    unsafe {
-                        let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP);
+                if let Some(id) = notification_of(self.popups.current(Self::now_ms())) {
+                    // Opening the island ends the popup.
+                    if self.show_tab(PanelId::Notifications) {
+                        self.panel_action(&Action::Notif(NotifAction::Show(id)));
                     }
-                    overlay::set_click_through(self.face, true);
-                    // The app is coming: the island doesn't open under the pointer.
-                    self.dwell.block_until_leave();
-                    self.close_popup();
                 }
                 Some(LRESULT(0))
             }
@@ -3782,7 +3796,9 @@ impl App {
                     return Some(LRESULT(0));
                 }
                 if std::mem::take(&mut self.pressed_in) {
+                    let was_full = self.panels[self.active].full_island();
                     let redraw = self.with_active(|p, ctx| p.on_press_end(true, ctx));
+                    self.after_fill(was_full);
                     unsafe {
                         let _ = ReleaseCapture();
                     }
@@ -3809,10 +3825,7 @@ impl App {
                     if let Some(hit) = hit_test(&self.hits, x, y).cloned() {
                         let was_full = self.panels[self.active].full_island();
                         if self.with_active(|p, ctx| p.on_right_click(&hit.action, ctx)) {
-                            if self.panels[self.active].full_island() != was_full {
-                                self.glide = Default::default();
-                                self.glide_drawn = 0.0;
-                            }
+                            self.after_fill(was_full);
                             self.redraw();
                             return Some(LRESULT(0));
                         }
@@ -4328,7 +4341,7 @@ mod tests {
     }
 
     fn notice(aumid: &str) -> PopupKind {
-        PopupKind::Notification { app: "App".into(), title: "Hi".into(), aumid: aumid.into() }
+        PopupKind::Notification { id: 7, app: "App".into(), title: "Hi".into(), aumid: aumid.into() }
     }
 
     #[test]
@@ -4341,11 +4354,10 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_a_notification_opens_the_app_it_came_from() {
-        assert_eq!(app_of_popup(Some(&notice("com.squirrel.Discord.Discord"))), Some("com.squirrel.Discord.Discord"));
-        assert_eq!(app_of_popup(Some(&notice(""))), None, "nothing known to open");
-        assert_eq!(app_of_popup(Some(&PopupKind::Error("x".into()))), None);
-        assert_eq!(app_of_popup(None), None);
+    fn a_click_on_a_notification_opens_that_one() {
+        assert_eq!(notification_of(Some(&notice(""))), Some(7), "whether its app is known or not");
+        assert_eq!(notification_of(Some(&PopupKind::Error("x".into()))), None);
+        assert_eq!(notification_of(None), None);
     }
 
     #[test]

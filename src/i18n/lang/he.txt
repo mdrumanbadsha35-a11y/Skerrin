@@ -747,3 +747,7 @@ Notifications are off in Windows	ההתראות כבויות ב-Windows
 Apps send none until you turn them on there	אפליקציות לא ישלחו התראות עד שתופעלנה שם
 Open Windows Settings	פתיחת הגדרות Windows
 Listening…	מאזין…
+Sending…	שולח…
+Sent	נשלח
+Write a reply	כתיבת תשובה
+{} didn't respond	אין תגובה מ-{}

@@ -746,3 +746,7 @@ Notifications are off in Windows	Windows で通知がオフになっています
 Apps send none until you turn them on there	そこでオンにするまで、アプリからは何も届きません
 Open Windows Settings	Windows の設定を開く
 Listening…	聞き取り中…
+Sending…	送信中…
+Sent	送信済み
+Write a reply	返信を入力
+{} didn't respond	{}が応答しませんでした

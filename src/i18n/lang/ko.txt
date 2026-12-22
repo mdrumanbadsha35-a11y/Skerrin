@@ -746,3 +746,7 @@ Notifications are off in Windows	Windows에서 알림이 꺼져 있습니다
 Apps send none until you turn them on there	거기서 켤 때까지 앱이 알림을 보내지 않습니다
 Open Windows Settings	Windows 설정 열기
 Listening…	듣는 중…
+Sending…	보내는 중…
+Sent	보냄
+Write a reply	답장 쓰기
+{} didn't respond	{}이(가) 응답하지 않았습니다

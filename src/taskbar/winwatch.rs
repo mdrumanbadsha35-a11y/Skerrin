@@ -29,7 +29,7 @@ use crate::layout::RectI;
 use crate::taskmgr::sys::exe_path;
 
 /// `PKEY_AppUserModel_ID` (propkey.h), the app a window belongs to.
-pub(super) const PKEY_APP_USER_MODEL_ID: PROPERTYKEY =
+pub(crate) const PKEY_APP_USER_MODEL_ID: PROPERTYKEY =
     PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
 
 thread_local! {

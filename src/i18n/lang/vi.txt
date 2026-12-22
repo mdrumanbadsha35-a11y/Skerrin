@@ -746,3 +746,7 @@ Notifications are off in Windows	Thông báo đang tắt trong Windows
 Apps send none until you turn them on there	Ứng dụng không gửi thông báo nào cho đến khi bạn bật ở đó
 Open Windows Settings	Mở Cài đặt Windows
 Listening…	Đang nghe…
+Sending…	Đang gửi…
+Sent	Đã gửi
+Write a reply	Viết câu trả lời
+{} didn't respond	{} không phản hồi

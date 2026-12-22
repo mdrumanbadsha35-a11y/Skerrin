@@ -481,6 +481,8 @@ Search results
 Search the web for “{}”
 Second screen only
 Secured
+Sending…
+Sent
 Set up
 Setting up
 Settings
@@ -696,6 +698,7 @@ With more than one screen
 Without it, right-click the island for Settings and Quit
 Without it, the strip lights up only under the pointer
 Working on it…
+Write a reply
 Write something down…
 W{}
 Yesterday
@@ -715,6 +718,7 @@ under 1 min
 {} a day
 {} bytes
 {} days ago
+{} didn't respond
 {} documents
 {} done
 {} events

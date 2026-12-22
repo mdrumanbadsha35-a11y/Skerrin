@@ -1,0 +1,264 @@
+//! What a notification has besides its words: the app's own buttons, a field to
+//! answer in, pictures. Read from the XML the app gave Windows.
+
+use windows::Data::Xml::Dom::{IXmlNode, XmlDocument};
+use windows::core::HSTRING;
+
+/// Longer ones are no notification (Windows takes 5 KB from an app).
+const MOST_CHARS: usize = 64 * 1024;
+
+/// How a click gets back to the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum By {
+    /// Windows calls the app.
+    #[default]
+    App,
+    /// A link is opened.
+    Link,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Button {
+    pub label: String,
+    pub args: String,
+    pub by: By,
+}
+
+/// A line to write an answer in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    id: String,
+    /// The app's own hint, in its language; may be empty.
+    pub hint: String,
+    /// What its button tells the app.
+    send: Button,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Toast {
+    /// What a click on the notification itself tells the app.
+    pub launch: String,
+    pub by: By,
+    pub field: Option<Field>,
+    /// The other buttons.
+    pub buttons: Vec<Button>,
+    /// The other inputs as they stand: an app gets them all with any button.
+    rest: Vec<(String, String)>,
+    /// Who it is from (a contact's picture), and a picture in the message.
+    pub face: Option<String>,
+    pub picture: Option<String>,
+}
+
+impl Toast {
+    /// What sending `text` gives the app: the button's words and the inputs.
+    pub fn answer(&self, text: &str) -> Option<(Button, Vec<(String, String)>)> {
+        let f = self.field.as_ref()?;
+        Some((f.send.clone(), std::iter::once((f.id.clone(), text.to_string())).chain(self.rest.clone()).collect()))
+    }
+
+    /// The inputs for a button that isn't the answer's.
+    pub fn inputs(&self) -> Vec<(String, String)> {
+        self.field.iter().map(|f| (f.id.clone(), String::new())).chain(self.rest.clone()).collect()
+    }
+}
+
+/// `xml` as a document, without its first line: that names the encoding the
+/// file had, which a string no longer has.
+pub fn document(xml: &str) -> Option<XmlDocument> {
+    let xml = xml.trim_start_matches('\u{feff}').trim_start();
+    let body = if xml.starts_with("<?xml") { &xml[xml.find("?>")? + 2..] } else { xml };
+    let doc = XmlDocument::new().ok()?;
+    doc.LoadXml(&HSTRING::from(body)).ok()?;
+    Some(doc)
+}
+
+/// The attribute `name` of `n`; empty when it has none.
+pub fn attr(n: &IXmlNode, name: &str) -> String {
+    let found = n.Attributes().and_then(|a| a.GetNamedItem(&HSTRING::from(name))).and_then(|a| a.InnerText());
+    found.map(|s| s.to_string_lossy()).unwrap_or_default()
+}
+
+fn nodes(doc: &XmlDocument, path: &str) -> Vec<IXmlNode> {
+    doc.SelectNodes(&HSTRING::from(path)).map(|l| l.into_iter().collect()).unwrap_or_default()
+}
+
+fn by(n: &IXmlNode) -> By {
+    if attr(n, "activationType").eq_ignore_ascii_case("protocol") { By::Link } else { By::App }
+}
+
+pub fn read(xml: &str) -> Option<Toast> {
+    if xml.len() > MOST_CHARS {
+        return None;
+    }
+    let doc = document(xml)?;
+    let root = nodes(&doc, "/toast").into_iter().next()?;
+    let mut t = Toast { launch: attr(&root, "launch"), by: by(&root), ..Toast::default() };
+
+    let mut line = None;
+    for n in nodes(&doc, "/toast/actions/input") {
+        let id = attr(&n, "id");
+        if attr(&n, "type").eq_ignore_ascii_case("selection") {
+            let first = || n.SelectSingleNode(&HSTRING::from("selection")).map(|s| attr(&s, "id")).unwrap_or_default();
+            let chosen = Some(attr(&n, "defaultInput")).filter(|d| !d.is_empty()).unwrap_or_else(first);
+            t.rest.push((id, chosen));
+        } else if line.is_none() {
+            line = Some((id, attr(&n, "placeHolderContent")));
+        } else {
+            t.rest.push((id, attr(&n, "defaultInput")));
+        }
+    }
+    let mut send = None;
+    for n in nodes(&doc, "/toast/actions/action") {
+        // Windows' own (snooze, dismiss) mean something on its banner only.
+        let theirs = attr(&n, "activationType").eq_ignore_ascii_case("system") || attr(&n, "placement").eq_ignore_ascii_case("contextMenu");
+        if theirs {
+            continue;
+        }
+        let label = Some(attr(&n, "content")).filter(|c| !c.trim().is_empty()).unwrap_or_else(|| attr(&n, "hint-toolTip"));
+        let b = Button { label: label.trim().to_string(), args: attr(&n, "arguments"), by: by(&n) };
+        let of = attr(&n, "hint-inputId");
+        if send.is_none() && b.by == By::App && line.as_ref().is_some_and(|(id, _)| !of.is_empty() && of == *id) {
+            send = Some(b);
+        } else if !b.label.is_empty() && !b.label.starts_with("ms-resource:") {
+            t.buttons.push(b);
+        }
+    }
+    // An app that doesn't say which button sends means the first.
+    if line.is_some() && send.is_none() {
+        send = t.buttons.iter().position(|b| b.by == By::App).map(|i| t.buttons.remove(i));
+    }
+    t.field = line.zip(send).map(|((id, hint), send)| Field { id, hint, send });
+
+    for n in nodes(&doc, "/toast/visual/binding//image") {
+        let (src, place) = (attr(&n, "src"), attr(&n, "placement"));
+        let into = if place.eq_ignore_ascii_case("appLogoOverride") { &mut t.face } else { &mut t.picture };
+        if !src.is_empty() && into.is_none() {
+            *into = Some(src);
+        }
+    }
+    Some(t)
+}
+
+/// A one-time code in a message (sign-in codes): 4 to 8 digits, perhaps in two
+/// halves, and only when the message speaks of a code. Years and prices don't.
+pub fn code_in(text: &str) -> Option<String> {
+    const WORDS: [&str; 22] = [
+        "code", "otp", "passcode", "pin", "verif", "kod", "código", "codigo", "cód", "mã", "код", "验证码", "驗證碼", "認証", "コード", "인증", "코드", "קוד", "कोड", "ओटीपी",
+        "কোড", "ওটিপি",
+    ];
+    let low = text.to_lowercase();
+    if !WORDS.iter().any(|w| low.contains(w)) {
+        return None;
+    }
+    let c: Vec<char> = text.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    let mut i = 0;
+    while i < c.len() {
+        if !digit(i) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut code = String::new();
+        while digit(i) || (matches!(c.get(i), Some(' ' | '-')) && code.len() == 3 && (i + 1..i + 4).all(digit) && !digit(i + 4)) {
+            if digit(i) {
+                code.push(c[i]);
+            }
+            i += 1;
+        }
+        // Part of a word, a price, a date or a phone number.
+        let joined = |at: Option<&char>| at.is_some_and(|x| x.is_ascii_alphanumeric() || matches!(x, '+' | '/' | '$' | '€' | '£'));
+        let goes_on = matches!(c.get(i), Some('.' | ',' | ':' | '-')) && digit(i + 1);
+        let came = start > 1 && matches!(c[start - 1], '.' | ',' | ':' | '-') && digit(start - 2);
+        if (4..=8).contains(&code.len()) && !goes_on && !came && !joined(start.checked_sub(1).and_then(|b| c.get(b))) && !joined(c.get(i)) {
+            return Some(code);
+        }
+    }
+    None
+}
+
+/// The first web address in a message.
+pub fn link_in(text: &str) -> Option<String> {
+    let word = text.split_whitespace().find(|w| w.starts_with("https://") || w.starts_with("http://"))?;
+    let end = word.trim_end_matches(['.', ',', ')', '!', '?', ';', ':', '"', '\'', '>', '…']);
+    host(end).is_some().then(|| end.to_string())
+}
+
+/// Where a web address goes, to say so before it is opened.
+pub fn host(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let all = rest.split(['/', '?', '#', '\\']).next()?;
+    // What comes before an @ is a name, made to look like the place.
+    let host = all.rsplit('@').next()?;
+    (host.contains('.') && !host.contains(char::is_control)).then_some(host)
+}
+
+/// Whether an app's link may be opened: a page or another app's, never a file
+/// or a place in Windows' shell.
+pub fn may_open(link: &str) -> bool {
+    let Some((scheme, _)) = link.split_once(':') else { return false };
+    let sound = scheme.len() > 1 && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    let never = ["file", "shell", "javascript", "vbscript", "data", "ms-msdt", "search-ms", "search"];
+    sound && !never.iter().any(|n| scheme.eq_ignore_ascii_case(n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHAT: &str = r#"<?xml version="1.0" encoding="utf-8"?><toast launch="chat=7&amp;open=1"><visual><binding template="ToastGeneric"><text>Anna</text><text>Lunch?</text><image placement="appLogoOverride" src="C:\Pictures\anna.png"/><image src="C:\Pictures\menu.png"/></binding></visual><actions><input id="words" type="text" placeHolderContent="Type a message"/><input id="when" type="selection" defaultInput="15"><selection id="5" content="5"/><selection id="15" content="15"/></input><action content="Send" arguments="reply=7" hint-inputId="words" activationType="background"/><action content="Like" arguments="like=7"/><action content="Page" arguments="https://example.com" activationType="protocol"/><action activationType="system" arguments="dismiss" content=""/><action placement="contextMenu" content="Mute" arguments="mute"/></actions></toast>"#;
+
+    #[test]
+    fn a_chats_answer_goes_back_with_its_own_button_and_every_input() {
+        let t = read(CHAT).unwrap();
+        assert_eq!((t.launch.as_str(), t.by), ("chat=7&open=1", By::App));
+        assert_eq!(t.field.as_ref().unwrap().hint, "Type a message");
+        let (button, inputs) = t.answer("At one").unwrap();
+        assert_eq!(button.args, "reply=7");
+        assert_eq!(inputs, [("words".into(), "At one".into()), ("when".into(), "15".into())]);
+        assert_eq!(t.buttons.iter().map(|b| (b.label.as_str(), b.by)).collect::<Vec<_>>(), [("Like", By::App), ("Page", By::Link)], "not Windows' own");
+        assert_eq!((t.face.as_deref(), t.picture.as_deref()), (Some(r"C:\Pictures\anna.png"), Some(r"C:\Pictures\menu.png")));
+    }
+
+    #[test]
+    fn a_field_without_a_button_of_its_own_uses_the_first() {
+        let t = read(r#"<toast><visual/><actions><input id="a" type="text"/><action content="OK" arguments="ok"/></actions></toast>"#).unwrap();
+        assert_eq!(t.answer("x").unwrap().0.args, "ok");
+        assert!(t.buttons.is_empty());
+    }
+
+    #[test]
+    fn a_plain_one_has_nothing_to_answer_and_nonsense_is_no_notification() {
+        let t = read("<toast><visual><binding template='ToastGeneric'><text>Hi</text></binding></visual></toast>").unwrap();
+        assert_eq!(t, Toast::default());
+        assert!(t.answer("x").is_none());
+        assert_eq!(read("<toast"), None);
+        assert_eq!(read(""), None);
+    }
+
+    #[test]
+    fn a_sign_in_code_is_found_but_no_year_price_or_number() {
+        assert_eq!(code_in("Your code is 481920.").as_deref(), Some("481920"));
+        assert_eq!(code_in("481 920 is your verification code").as_deref(), Some("481920"));
+        assert_eq!(code_in("G-48192 is your code"), Some("48192".into()));
+        assert_eq!(code_in("您的验证码是4821,请勿告诉他人").as_deref(), Some("4821"));
+        assert_eq!(code_in("See you in 2027"), None, "speaks of no code");
+        assert_eq!(code_in("Code of conduct: 1.2500 or $4000, +491234567"), None);
+    }
+
+    #[test]
+    fn a_link_is_named_by_where_it_really_goes() {
+        assert_eq!(link_in("Look: https://example.com/a?b=1.").as_deref(), Some("https://example.com/a?b=1"));
+        assert_eq!(link_in("no link"), None);
+        assert_eq!(host("https://bank.com@evil.example/x"), Some("evil.example"));
+        assert_eq!(host("https://nowhere"), None);
+    }
+
+    #[test]
+    fn an_apps_link_opens_pages_and_apps_but_no_files() {
+        assert!(may_open("https://example.com") && may_open("whatsapp:chat"));
+        for bad in ["file:///C:/a.exe", r"C:\a.exe", "shell:startup", "notes", ":x", "FILE://x"] {
+            assert!(!may_open(bad), "{bad}");
+        }
+    }
+}

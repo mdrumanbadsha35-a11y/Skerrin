@@ -746,3 +746,7 @@ Notifications are off in Windows	Windows 中的通知已关闭
 Apps send none until you turn them on there	在那里打开之前，应用不会发送通知
 Open Windows Settings	打开 Windows 设置
 Listening…	正在聆听…
+Sending…	正在发送…
+Sent	已发送
+Write a reply	写回复
+{} didn't respond	{} 没有响应

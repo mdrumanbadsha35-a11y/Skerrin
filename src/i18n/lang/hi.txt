@@ -746,3 +746,7 @@ Notifications are off in Windows	Windows में सूचनाएँ बं�
 Apps send none until you turn them on there	वहाँ चालू करने तक ऐप्स कोई सूचना नहीं भेजते
 Open Windows Settings	Windows सेटिंग्स खोलें
 Listening…	सुन रहा है…
+Sending…	भेजा जा रहा है…
+Sent	भेज दिया गया
+Write a reply	जवाब लिखें
+{} didn't respond	{} ने कोई प्रतिक्रिया नहीं दी

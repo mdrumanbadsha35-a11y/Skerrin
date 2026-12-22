@@ -746,3 +746,7 @@ Notifications are off in Windows	Уведомления отключены в Wi
 Apps send none until you turn them on there	Приложения не присылают их, пока вы не включите их там
 Open Windows Settings	Открыть параметры Windows
 Listening…	Слушаю…
+Sending…	Отправка…
+Sent	Отправлено
+Write a reply	Напишите ответ
+{} didn't respond	{} не отвечает

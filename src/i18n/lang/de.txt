@@ -746,3 +746,7 @@ Notifications are off in Windows	Benachrichtigungen sind in Windows aus
 Apps send none until you turn them on there	Apps senden keine, bis du sie dort einschaltest
 Open Windows Settings	Windows-Einstellungen öffnen
 Listening…	Hört zu …
+Sending…	Wird gesendet…
+Sent	Gesendet
+Write a reply	Antwort schreiben
+{} didn't respond	{} hat nicht reagiert

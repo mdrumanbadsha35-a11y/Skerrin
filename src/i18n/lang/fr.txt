@@ -746,3 +746,7 @@ Notifications are off in Windows	Les notifications sont désactivées dans Windo
 Apps send none until you turn them on there	Les applis n'en envoient aucune tant qu'elles y sont désactivées
 Open Windows Settings	Ouvrir les paramètres Windows
 Listening…	À l'écoute…
+Sending…	Envoi…
+Sent	Envoyé
+Write a reply	Écrire une réponse
+{} didn't respond	{} n'a pas répondu

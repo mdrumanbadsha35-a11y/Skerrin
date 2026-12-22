@@ -1,5 +1,6 @@
 //! The Notifications tab: what Windows' notification centre holds, grouped
-//! by app. Click opens the app, × dismisses (in Windows too).
+//! by app. Click shows one in full (`detail`), a double click opens the app,
+//! × dismisses (in Windows too).
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,14 +8,17 @@ use super::windows_settings::{self, Allowed};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyState, VIRTUAL_KEY, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_UP};
 
+use super::answer::{self, News};
+use super::detail::{self, Copied, Detail, Going, Sender, sender};
 use super::listener::{Listener, has_package_identity};
 use super::store::{NotifItem, NotifStore, is_muted, muted_with, muted_without};
 use super::swipe::{Lift, Swipe};
 use crate::clipboard::panel::relative_time;
 use crate::config::Rgba;
 use crate::events::AppEvent;
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::layout::RectF;
 use crate::panels::{Ctx, Panel, PanelId, StripIndicator};
 use crate::popups::PopupKind;
@@ -38,25 +42,42 @@ const TEXT_END: f32 = 14.0;
 const AGES_MS: u32 = 30_000;
 const ARMED_MS: u32 = 500;
 const GAP: f32 = 6.0;
+/// The second click of two may land this far from the first.
+const DOUBLE_DIP: f32 = 5.0;
 const WHEEL_STEP: f32 = 48.0;
 const CLEAR_CONFIRM_MS: u64 = 3000;
-const DANGER: Rgba = Rgba(0xFF, 0x45, 0x3A, 0xFF);
+pub const DANGER: Rgba = Rgba(0xFF, 0x45, 0x3A, 0xFF);
 const GLYPH_BELL: char = '\u{EA8F}';
 const GLYPH_CLOSE: char = '\u{E711}';
 const GLYPH_DOT: char = '\u{E91F}';
-const GLYPH_MUTE: char = '\u{E7ED}';
+pub const GLYPH_MUTE: char = '\u{E7ED}';
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NotifAction {
     /// Windows' own page about them.
     Settings,
-    Open(u32),
+    /// All of it, over the whole island.
+    Show(u32),
     Dismiss(u32),
     DismissAll,
     /// Never pop up this item's app again, or do so again.
     Mute(u32),
     /// Get the identity Windows asks for.
     SetUp,
+    /// In the one shown: back to the list, and its words, which do nothing.
+    Back,
+    Words,
+    /// To the next one, or the one before.
+    Step(i32),
+    CopyText,
+    CopyCode,
+    MuteShown,
+    DismissShown,
+    OpenApp,
+    OpenLink,
+    /// The app's own button with this number.
+    Press(usize),
+    Send,
 }
 
 /// Where the panel stands with Windows.
@@ -98,8 +119,34 @@ fn shown_part(r: RectF, view: RectF) -> Option<RectF> {
 }
 
 /// What a card says first: its title, or the app's name when it has none.
-fn headline(i: &NotifItem) -> &str {
-    if i.title.is_empty() { &i.app } else { &i.title }
+pub fn headline<'a>(title: &'a str, app: &'a str) -> &'a str {
+    if title.is_empty() { app } else { title }
+}
+
+/// Where a step of `by` goes from place `at` of `n`, round at the ends. From
+/// one no longer in the list, to the first.
+fn step(at: Option<usize>, n: usize, by: i32) -> Option<usize> {
+    if n == 0 {
+        return None;
+    }
+    Some(at.map_or(0, |i| (i as i32 + by).rem_euclid(n as i32) as usize))
+}
+
+/// What was given to an app: the answer `text`, or one of its buttons.
+struct Sent {
+    /// The notification it was for, and all it deals with.
+    id: u32,
+    ids: Vec<u32>,
+    who: Sender,
+    app: String,
+    text: Option<String>,
+}
+
+/// Whether a press at `now` is the second of a double click on what was
+/// clicked at `first` (place, time); without a place, anywhere counts.
+fn is_double(first: (Option<(f32, f32)>, u64), now: ((f32, f32), u64), within: u64) -> bool {
+    let near = first.0.is_none_or(|(x, y)| (x - now.0.0).abs() <= DOUBLE_DIP && (y - now.0.1).abs() <= DOUBLE_DIP);
+    near && now.1.saturating_sub(first.1) <= within
 }
 
 /// The small count on the closed island; none while all are read.
@@ -143,7 +190,7 @@ fn card_height(id: u32, tall: &HashSet<u32>) -> f32 {
 /// The sending app's picture in a notification's row (DIP).
 const APP_ICON: f32 = 28.0;
 /// Shown until the app's picture is ready, or when it has none.
-const GLYPH_NOTE: char = '\u{EA8F}';
+pub const GLYPH_NOTE: char = '\u{EA8F}';
 
 /// The one button under a message.
 fn draw_button(p: &mut Painter, area: RectF, label: &str, does: NotifAction, hits: &mut Vec<HitRegion>) {
@@ -178,6 +225,18 @@ pub struct NotifPanel {
     swipe: Option<Swipe>,
     /// The cards in view as last drawn, to find the one pressed.
     cards: Vec<Card>,
+    /// The one shown in full.
+    detail: Option<Detail>,
+    /// Answers and buttons their apps haven't taken yet.
+    sent: Vec<Sent>,
+    /// Answers begun and not sent, until the app ends.
+    drafts: HashMap<Sender, String>,
+    /// What was just clicked, where and when: a second click opens its app.
+    clicked: Option<(u32, Option<(f32, f32)>, u64)>,
+    /// That second click is being pressed.
+    opening: Option<u32>,
+    /// Where the button went down last.
+    pressed_at: (f32, f32),
 }
 
 impl NotifPanel {
@@ -201,6 +260,12 @@ impl NotifPanel {
             popups: Vec::new(),
             swipe: None,
             cards: Vec::new(),
+            detail: None,
+            sent: Vec::new(),
+            drafts: HashMap::new(),
+            clicked: None,
+            opening: None,
+            pressed_at: (0.0, 0.0),
         }
     }
 
@@ -216,7 +281,7 @@ impl NotifPanel {
         let known: HashSet<u32> = self.store.items.iter().map(|i| i.id).collect();
         let fresh = new_popups(&known, items, &ctx.cfg.notifications.muted_apps, self.primed, &|i| banners.contains(&i.id));
         if ctx.cfg.popups.notifications {
-            self.popups.extend(fresh.iter().map(|i| PopupKind::Notification { app: i.app.clone(), title: i.title.clone(), aumid: i.aumid.clone() }));
+            self.popups.extend(fresh.iter().map(|i| PopupKind::Notification { id: i.id, app: i.app.clone(), title: i.title.clone(), aumid: i.aumid.clone() }));
         }
         let ids: HashSet<u32> = items.iter().map(|i| i.id).collect();
         let fresh: Vec<u32> = fresh.iter().map(|i| i.id).collect();
@@ -227,25 +292,198 @@ impl NotifPanel {
             self.store.upsert(i.clone());
         }
         self.primed = true;
-    }
-
-    /// Opens the app that sent `id`, which is then read: it leaves the list,
-    /// as in Windows' notification centre (#73).
-    fn open(&mut self, id: u32) {
-        if let Some(i) = self.store.items.iter().find(|i| i.id == id) {
-            // Checked and opened as a shell item, never as an
-            // explorer.exe command line.
-            if !i.aumid.is_empty() {
-                crate::taskbar::pins::launch_app(&i.aumid);
+        if let Some(d) = self.detail.as_mut().filter(|d| !d.is_closing()) {
+            let more: Vec<&NotifItem> = self.store.items.iter().filter(|i| sender(i) == d.sender).collect();
+            // Another message is answered now: its buttons are its own.
+            if d.follow(&more) {
+                self.look(ctx);
             }
         }
-        self.dismiss(id);
     }
 
-    fn dismiss(&mut self, id: u32) {
+    /// Asks what the shown one has besides its words.
+    fn look(&self, ctx: &Ctx) {
+        if let Some(d) = &self.detail
+            && let Some(id) = d.newest()
+            && !d.sender.0.is_empty()
+        {
+            answer::look(id, d.sender.0.clone(), ctx.tx.clone());
+        }
+    }
+
+    /// Shows notification `id` in full, with the others of its sender.
+    fn show(&mut self, id: u32, ctx: &Ctx) -> bool {
+        let Some(who) = self.store.items.iter().find(|i| i.id == id).map(sender) else { return false };
+        let all: Vec<&NotifItem> = self.store.items.iter().filter(|i| sender(i) == who).collect();
+        let Some(mut d) = Detail::new(&all) else { return false };
+        let was_open = self.detail.as_ref().is_some_and(|d| !d.is_closing());
+        self.keep_draft();
+        if was_open {
+            d = d.already_open();
+        }
+        if let Some(begun) = self.drafts.remove(&who) {
+            d.reply.set(&begun);
+        }
+        // For Escape and the arrows too, and to write at once.
+        d.reply.keys.focus(ctx.hwnd);
+        self.detail = Some(d);
+        self.look(ctx);
+        true
+    }
+
+    /// What was begun is there again when this sender's is opened next.
+    fn keep_draft(&mut self) {
+        if let Some(d) = &mut self.detail {
+            let text = d.reply.text();
+            if !text.trim().is_empty() {
+                self.drafts.insert(d.sender.clone(), text.to_string());
+            }
+            d.reply.keys.release();
+        }
+    }
+
+    fn back(&mut self) {
+        self.keep_draft();
+        if let Some(d) = &mut self.detail {
+            d.close();
+        }
+    }
+
+    /// The newest of each sender, in the list's order.
+    fn senders(&self) -> Vec<(Sender, u32)> {
+        let mut out: Vec<(Sender, u32)> = Vec::new();
+        for i in self.store.grouped().into_iter().flat_map(|(_, v)| v) {
+            let who = sender(i);
+            if !out.iter().any(|(w, _)| *w == who) {
+                out.push((who, i.id));
+            }
+        }
+        out
+    }
+
+    fn go(&mut self, by: i32, ctx: &Ctx) -> bool {
+        let Some(d) = &self.detail else { return false };
+        let all = self.senders();
+        let at = all.iter().position(|(w, _)| *w == d.sender);
+        step(at, all.len(), by).filter(|to| Some(*to) != at).is_some_and(|to| self.show(all[to].1, ctx))
+    }
+
+    /// Opens the app that sent `id`, there where it is about, and it is read:
+    /// it leaves the list, as in Windows' notification centre (#73).
+    fn open_app(&mut self, id: u32, ctx: &Ctx) {
+        let known = self.store.items.iter().find(|i| i.id == id).map(|i| i.aumid.clone());
+        let aumid = known.or_else(|| self.detail.as_ref().map(|d| d.sender.0.clone())).unwrap_or_default();
+        if aumid.is_empty() {
+            return;
+        }
+        // Windows forgets its words with the notification: only then.
+        let done = self.listener.as_ref().map(Listener::dismisser);
+        answer::open(id, aumid, move || {
+            if let Some(d) = done {
+                d(id);
+            }
+        });
+        self.forget(id);
+        ctx.tx.send(AppEvent::CloseIsland);
+    }
+
+    fn send(&mut self, ctx: &Ctx) -> bool {
+        let Some(d) = self.detail.as_mut().filter(|d| d.going != Going::Sending && !d.is_closing()) else { return false };
+        let text = d.reply.text().trim().to_string();
+        let (Some(id), Some((button, inputs))) = (d.newest(), d.toast.as_ref().and_then(|t| t.answer(&text))) else { return false };
+        if text.is_empty() {
+            return false;
+        }
+        self.sent.push(Sent { id, who: d.sender.clone(), app: d.app.clone(), text: Some(text.clone()), ids: d.ids() });
+        d.said_ours(&text, now_unix_ms());
+        answer::press(id, d.sender.0.clone(), button, inputs, ctx.tx.clone());
+        true
+    }
+
+    /// The app took what was sent for notification `id`, or didn't.
+    fn told(&mut self, id: u32, ok: bool) -> bool {
+        let Some(at) = self.sent.iter().position(|s| s.id == id) else { return false };
+        let sent = self.sent.remove(at);
+        let shown = self.detail.as_mut().filter(|d| !d.is_closing() && d.sender == sent.who);
+        let is_shown = shown.is_some();
+        if let Some(d) = shown {
+            d.told(ok);
+        }
+        if ok {
+            // Read and dealt with, as after Windows' own banner. An answer stays
+            // to be seen until one goes back.
+            sent.ids.into_iter().for_each(|id| self.dismiss(id));
+            if is_shown && sent.text.is_none() {
+                self.back();
+            }
+        } else if !is_shown {
+            // Left in the meantime: say so, and keep the words for next time.
+            self.popups.push(PopupKind::Error(trf("{} didn't respond", &[&sent.app])));
+            if let Some(text) = sent.text {
+                self.drafts.entry(sent.who).or_insert(text);
+            }
+        }
+        true
+    }
+
+    fn press(&mut self, n: usize, ctx: &Ctx) -> bool {
+        let Some(d) = self.detail.as_mut().filter(|d| d.going != Going::Sending) else { return false };
+        let Some(t) = &d.toast else { return false };
+        let (Some(id), Some(b)) = (d.newest(), t.buttons.get(n).cloned()) else { return false };
+        d.going = Going::Nothing;
+        self.sent.push(Sent { id, who: d.sender.clone(), app: d.app.clone(), text: None, ids: vec![id] });
+        answer::press(id, d.sender.0.clone(), b, t.inputs(), ctx.tx.clone());
+        true
+    }
+
+    fn copy(&mut self, what: Copied, ctx: &Ctx) -> bool {
+        let Some(d) = &mut self.detail else { return false };
+        let Some(text) = (if what == Copied::Code { d.code() } else { Some(d.words()) }) else { return false };
+        match crate::clipboard::watch::write(ctx.hwnd, crate::clipboard::watch::Payload::Text(&text.replace('\n', "\r\n"))) {
+            Ok(()) => d.copied = Some((what, tick_ms())),
+            Err(e) => crate::log::debug(&format!("copying a notification failed: {e}")),
+        }
+        true
+    }
+
+    fn dismiss_shown(&mut self, ctx: &Ctx) -> bool {
+        let Some(d) = &self.detail else { return false };
+        let (who, ids) = (d.sender.clone(), d.ids());
+        let next = {
+            let all = self.senders();
+            let at = all.iter().position(|(w, _)| *w == who);
+            step(at, all.len(), 1).filter(|to| Some(*to) != at).map(|to| all[to].1)
+        };
+        ids.into_iter().for_each(|id| self.dismiss(id));
+        if let Some(d) = &mut self.detail {
+            d.reply.set("");
+        }
+        self.drafts.remove(&who);
+        if !next.is_some_and(|id| self.show(id, ctx)) {
+            self.back();
+        }
+        true
+    }
+
+    fn mute(&mut self, app: &str) -> bool {
+        let list = if is_muted(app, &self.muted) { muted_without(&self.muted, app) } else { muted_with(&self.muted, app) };
+        if let Err(e) = crate::settings::edit::save_key("notifications", "muted_apps", &crate::settings::edit::toml_array(&list)) {
+            crate::log::debug(&format!("mute failed: {e}"));
+            return false;
+        }
+        self.muted = list;
+        true
+    }
+
+    /// Out of our list; Windows' own is told by the caller.
+    fn forget(&mut self, id: u32) {
         self.store.remove(id);
         self.gone.insert(id);
         self.unread.remove(&id);
+    }
+
+    fn dismiss(&mut self, id: u32) {
+        self.forget(id);
         if let Some(l) = &self.listener {
             l.dismiss(id);
         }
@@ -313,7 +551,7 @@ impl NotifPanel {
             None => r,
         };
         p.round_rect(r, 12.0, Rgba(theme.text.0, theme.text.1, theme.text.2, 0x12));
-        hits.push(HitRegion { rect: r, action: Action::Notif(NotifAction::Open(it.id)), drag: false });
+        hits.push(HitRegion { rect: r, action: Action::Notif(NotifAction::Show(it.id)), drag: false });
         // The app's own picture says who sent it (#24).
         let pic = RectF { x: r.x + 12.0, y: r.y + (r.h - APP_ICON) / 2.0, w: APP_ICON, h: APP_ICON };
         match crate::ui::app_icons::get(&it.aumid) {
@@ -329,7 +567,7 @@ impl NotifPanel {
         let at = RectF { x: mute.x - 6.0 - aw, y: r.y + 8.0, w: aw, h: 18.0 };
         p.text(&ago, at, &age);
         let title = TextStyle { size: 12.5, weight: 700, color: theme.text, ..TextStyle::default() };
-        p.text(headline(it), RectF { x, y: r.y + 8.0, w: at.x - 10.0 - x, h: 18.0 }, &title);
+        p.text(headline(&it.title, &it.app), RectF { x, y: r.y + 8.0, w: at.x - 10.0 - x, h: 18.0 }, &title);
         let h = if r.h > ITEM_H { BODY_TWO_H } else { BODY_H };
         if let Some(l) = p.fitted(&it.body, r.x + r.w - TEXT_END - x, h, &body_style(theme.subtext)) {
             p.draw_lines(&l, x, r.y + 28.0, theme.subtext);
@@ -362,11 +600,38 @@ impl Panel for NotifPanel {
         self.is_open = false;
         self.clear_armed = None;
         self.swipe = None;
+        self.keep_draft();
+        self.detail = None;
+        (self.clicked, self.opening) = (None, None);
+    }
+
+    fn has_news(&self) -> bool {
+        !self.unread.is_empty()
+    }
+
+    fn full_island(&self) -> bool {
+        self.detail.as_ref().is_some_and(|d| !d.is_gone())
+    }
+
+    /// While an answer is being written.
+    fn holds_open(&self) -> bool {
+        self.detail.as_ref().is_some_and(|d| d.reply.keys.has_keyboard() && !d.reply.text().is_empty())
     }
 
     fn draw(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) {
         // Only what this drawing shows can be pressed.
         self.cards.clear();
+        if self.detail.as_ref().is_some_and(Detail::is_gone) {
+            self.detail = None;
+        }
+        if self.detail.is_some() {
+            let more = self.senders().len() > 1;
+            if let Some(d) = &mut self.detail {
+                let quiet = is_muted(&d.app, &self.muted);
+                d.draw(p, area, now_unix_ms(), tick_ms(), more, quiet, hits);
+            }
+            return;
+        }
         match self.access {
             Access::NoIdentity => {
                 self.draw_message(p, RectF { h: area.h - 40.0, ..area }, tr("Notifications need your permission"), tr("Windows asks once; Islet then restarts"));
@@ -418,7 +683,7 @@ impl Panel for NotifPanel {
         // Only the part in view takes clicks: a card scrolled halfway out lies
         // under "Clear all", which opened its app instead.
         hits.retain_mut(|h| {
-            if !matches!(h.action, Action::Notif(NotifAction::Open(_) | NotifAction::Dismiss(_) | NotifAction::Mute(_))) {
+            if !matches!(h.action, Action::Notif(NotifAction::Show(_) | NotifAction::Dismiss(_) | NotifAction::Mute(_))) {
                 return true;
             }
             let part = shown_part(h.rect, list);
@@ -430,17 +695,38 @@ impl Panel for NotifPanel {
     fn on_action(&mut self, a: &Action, ctx: &mut Ctx) -> bool {
         let Action::Notif(a) = a else { return false };
         match *a {
-            NotifAction::Open(id) => self.open(id),
+            NotifAction::Show(id) => {
+                self.clicked = Some((id, None, tick_ms()));
+                return self.show(id, ctx);
+            }
             NotifAction::Dismiss(id) => self.dismiss(id),
             NotifAction::Mute(id) => {
                 let Some(app) = self.store.items.iter().find(|i| i.id == id).map(|i| i.app.clone()) else { return false };
-                let list = if is_muted(&app, &self.muted) { muted_without(&self.muted, &app) } else { muted_with(&self.muted, &app) };
-                if let Err(e) = crate::settings::edit::save_key("notifications", "muted_apps", &crate::settings::edit::toml_array(&list)) {
-                    crate::log::debug(&format!("mute failed: {e}"));
-                    return false;
-                }
-                self.muted = list;
+                return self.mute(&app);
             }
+            NotifAction::MuteShown => {
+                let Some(app) = self.detail.as_ref().map(|d| d.app.clone()) else { return false };
+                return self.mute(&app);
+            }
+            NotifAction::Words => return false,
+            NotifAction::Back => self.back(),
+            NotifAction::Step(by) => return self.go(by, ctx),
+            NotifAction::CopyText => return self.copy(Copied::Text, ctx),
+            NotifAction::CopyCode => return self.copy(Copied::Code, ctx),
+            NotifAction::DismissShown => return self.dismiss_shown(ctx),
+            NotifAction::OpenApp => {
+                if let Some(id) = self.detail.as_ref().and_then(Detail::newest) {
+                    self.open_app(id, ctx);
+                }
+            }
+            NotifAction::OpenLink => {
+                if let Some(link) = self.detail.as_ref().and_then(Detail::link) {
+                    crate::controls::system::open(&link);
+                    ctx.tx.send(AppEvent::CloseIsland);
+                }
+            }
+            NotifAction::Press(n) => return self.press(n, ctx),
+            NotifAction::Send => return self.send(ctx),
             NotifAction::Settings => {
                 crate::controls::system::open(if self.access == Access::Denied { "ms-settings:privacy-notifications" } else { "ms-settings:notifications" });
                 ctx.tx.send(AppEvent::CloseIsland);
@@ -470,6 +756,40 @@ impl Panel for NotifPanel {
         true
     }
 
+    fn on_right_click(&mut self, _a: &Action, _ctx: &mut Ctx) -> bool {
+        let shown = self.detail.as_ref().is_some_and(|d| !d.is_closing());
+        if shown {
+            self.back();
+        }
+        shown
+    }
+
+    fn on_char(&mut self, c: char, ctx: &mut Ctx) -> bool {
+        let Some(d) = self.detail.as_mut().filter(|d| !d.is_closing() && d.can_answer() && d.reply.keys.active()) else { return false };
+        match c {
+            '\u{1b}' => false,
+            // Shift and Enter begin a new line, as in every chat.
+            '\r' if unsafe { GetKeyState(VK_SHIFT.0.into()) } >= 0 => self.send(ctx),
+            _ => {
+                d.reply.on_char(c, ctx.hwnd);
+                true
+            }
+        }
+    }
+
+    fn on_key(&mut self, key: VIRTUAL_KEY, ctx: &mut Ctx) -> bool {
+        let Some(d) = self.detail.as_mut().filter(|d| !d.is_closing()) else { return false };
+        match key {
+            VK_ESCAPE => {
+                self.back();
+                true
+            }
+            VK_LEFT | VK_UP if d.reply.text().is_empty() => self.go(-1, ctx),
+            VK_RIGHT | VK_DOWN if d.reply.text().is_empty() => self.go(1, ctx),
+            _ => d.can_answer() && d.reply.on_key(key),
+        }
+    }
+
     fn on_event(&mut self, e: &AppEvent, ctx: &mut Ctx) -> bool {
         match e {
             AppEvent::NotificationAccess(ok) => {
@@ -485,6 +805,7 @@ impl Panel for NotifPanel {
                 self.take_list(items, ctx);
                 true
             }
+            AppEvent::Notif(News::Told { id, ok }) => self.told(*id, *ok),
             AppEvent::BannerCame => {
                 if let Some(l) = &self.listener {
                     l.refresh();
@@ -496,6 +817,10 @@ impl Panel for NotifPanel {
     }
 
     fn tick_ms(&self) -> Option<u32> {
+        if let Some(d) = &self.detail {
+            // Also the frame after the last, in which the list is back.
+            return if d.moves() || d.is_closing() { Some(8) } else { Some(if d.copied.is_some() { ARMED_MS } else { AGES_MS }) };
+        }
         if self.clear_armed.is_some_and(|t| tick_ms().saturating_sub(t) <= CLEAR_CONFIRM_MS + u64::from(ARMED_MS)) {
             Some(ARMED_MS)
         } else {
@@ -508,10 +833,17 @@ impl Panel for NotifPanel {
     }
 
     fn set_scroll(&mut self, v: f32) {
-        self.scroll = v;
+        match &mut self.detail {
+            Some(d) => d.scroll = v,
+            None => self.scroll = v,
+        }
     }
 
     fn on_wheel(&mut self, delta: i32) -> bool {
+        if let Some(d) = &mut self.detail {
+            d.scroll -= delta as f32 / 120.0 * detail::WHEEL_STEP;
+            return true;
+        }
         self.scroll -= delta as f32 / 120.0 * WHEEL_STEP;
         true
     }
@@ -527,12 +859,33 @@ impl Panel for NotifPanel {
     }
 
     /// A press on a card, not on its buttons, may become a swipe (#73).
-    fn on_press(&mut self, x: f32, y: f32, _ctx: &mut Ctx) -> bool {
+    fn on_press(&mut self, x: f32, y: f32, ctx: &mut Ctx) -> bool {
+        self.pressed_at = (x, y);
+        if let Some(d) = &mut self.detail {
+            // The first click has opened it already, so a double click ends here.
+            let within = u64::from(unsafe { GetDoubleClickTime() });
+            let twice = self.clicked.take().filter(|(_, at, t)| is_double((*at, *t), ((x, y), tick_ms()), within));
+            self.opening = twice.map(|(id, ..)| id);
+            if self.opening.is_some() {
+                return true;
+            }
+            let written = d.can_answer() && d.reply.press(x, y);
+            if written {
+                d.reply.keys.focus(ctx.hwnd);
+            }
+            return written;
+        }
         self.swipe = card_at(&self.cards, x, y).map(|c| Swipe::start(c.id, x, y, c.whole.w, self.scroll));
         self.swipe.is_some()
     }
 
     fn on_press_move(&mut self, x: f32, y: f32) {
+        if let Some(d) = &mut self.detail {
+            if self.opening.is_none() {
+                d.reply.drag(x, y);
+            }
+            return;
+        }
         if let Some(s) = &mut self.swipe {
             s.move_to(x, y);
             if let Some(to) = s.scroll() {
@@ -541,11 +894,20 @@ impl Panel for NotifPanel {
         }
     }
 
-    fn on_press_end(&mut self, let_go: bool, _ctx: &mut Ctx) -> bool {
+    fn on_press_end(&mut self, let_go: bool, ctx: &mut Ctx) -> bool {
+        if let Some(id) = self.opening.take() {
+            if let_go {
+                self.open_app(id, ctx);
+            }
+            return true;
+        }
         let Some(s) = self.swipe.take() else { return false };
         if let_go {
             match s.end() {
-                Lift::Tap(id) => self.open(id),
+                Lift::Tap(id) => {
+                    self.clicked = Some((id, Some(self.pressed_at), tick_ms()));
+                    self.show(id, ctx);
+                }
                 Lift::Dismiss(id) => self.dismiss(id),
                 Lift::Back => {}
             }
@@ -628,6 +990,54 @@ mod tests {
     }
 
     #[test]
+    fn a_click_shows_one_in_full_and_a_second_opens_its_app() {
+        let first = (Some((10.0, 10.0)), 1000);
+        assert!(is_double(first, ((12.0, 9.0), 1300), 500));
+        assert!(!is_double(first, ((12.0, 9.0), 1600), 500), "too late: a click of its own");
+        assert!(!is_double(first, ((40.0, 9.0), 1300), 500), "somewhere else");
+        assert!(is_double((None, 1000), ((300.0, 200.0), 1300), 500), "the island unfolded under the pointer");
+    }
+
+    #[test]
+    fn the_arrows_go_round_the_senders() {
+        assert_eq!((step(Some(0), 3, 1), step(Some(2), 3, 1), step(Some(0), 3, -1)), (Some(1), Some(0), Some(2)));
+        assert_eq!((step(None, 3, 1), step(None, 0, 1)), (Some(0), None), "what was shown is gone from the list");
+    }
+
+    #[test]
+    fn one_shown_fills_the_island_with_all_of_its_sender_until_escape() {
+        let _ui = crate::ui_thread();
+        with_panel(|panel, ctx| {
+            panel.take_list(&[n(1, "Mail"), n(2, "Mail"), n(3, "Chat")], ctx);
+            assert!(panel.show(1, ctx) && panel.full_island());
+            assert_eq!(panel.detail.as_ref().unwrap().ids(), panel.store.items.iter().filter(|i| i.aumid == panel.store.items.iter().find(|i| i.id == 1).unwrap().aumid).map(|i| i.id).collect::<Vec<_>>());
+            assert!(!panel.show(9, ctx), "gone meanwhile");
+            assert!(panel.on_key(VK_ESCAPE, ctx));
+            assert!(panel.detail.as_ref().is_none_or(Detail::is_closing));
+        });
+    }
+
+    #[test]
+    fn an_answer_that_fails_after_leaving_is_told_and_its_words_are_kept() {
+        let _ui = crate::ui_thread();
+        with_panel(|panel, ctx| {
+            panel.take_list(&[n(1, "Mail")], ctx);
+            let who = sender(&panel.store.items[0]);
+            let sent = |text: Option<&str>| Sent { id: 1, ids: vec![1], who: who.clone(), app: "Mail".into(), text: text.map(Into::into) };
+            panel.sent.push(sent(Some("On my way")));
+            assert!(panel.told(1, false));
+            assert!(matches!(panel.popups.last(), Some(PopupKind::Error(_))));
+            assert_eq!(panel.store.items.len(), 1, "still to be answered");
+            assert!(panel.show(1, ctx));
+            assert_eq!(panel.detail.as_ref().unwrap().reply.text(), "On my way");
+            panel.sent.push(sent(Some("On my way")));
+            assert!(panel.told(1, true));
+            assert!(panel.store.items.is_empty(), "dealt with");
+            assert!(!panel.told(1, true), "told once");
+        });
+    }
+
+    #[test]
     fn a_card_scrolled_halfway_out_takes_clicks_only_where_it_shows() {
         let list = RectF { x: 0.0, y: 100.0, w: 400.0, h: 200.0 };
         let card = |y| RectF { x: 0.0, y, w: 400.0, h: 54.0 };
@@ -639,8 +1049,8 @@ mod tests {
 
     #[test]
     fn a_notification_without_a_title_is_headed_by_its_app() {
-        assert_eq!(headline(&n(1, "Mail")), "t");
-        assert_eq!(headline(&NotifItem { title: String::new(), ..n(1, "Mail") }), "Mail");
+        assert_eq!(headline("t", "Mail"), "t");
+        assert_eq!(headline("", "Mail"), "Mail");
     }
 
     #[test]
@@ -689,6 +1099,42 @@ mod tests {
             panel.draw_head(p, RectF { h: HEAD_H, ..area }, 0, hits);
             panel.draw_all_off(p, RectF { y: area.y + HEAD_H + 8.0, h: area.h - HEAD_H - 8.0, ..area }, hits);
         });
+    }
+
+    #[test]
+    #[ignore = "a picture to look at"]
+    fn picture_notification_in_full() {
+        let now = now_unix_ms();
+        let item = |id, app: &str, title: &str, body: &str, ago: i64| NotifItem { title: title.into(), body: body.into(), at_ms: now - ago * 60_000, ..n(id, app) };
+        let xml = r#"<toast><visual/><actions><input id="a" type="text" placeHolderContent="Type a message"/><action content="Send" arguments="r" hint-inputId="a"/><action content="Like" arguments="l"/></actions></toast>"#;
+        let long = "This goes on for a good while, so that it needs more than one line, and then a few more. ".repeat(9);
+        let shots: [(&str, Vec<NotifItem>, Option<&str>, &str, bool); 6] = [
+            ("chat", vec![item(1, "Chat", "Anna", "Are we still on for lunch?", 9), item(2, "Chat", "Anna", "I could be at the lighthouse at one, if the bus is on time for once. Bring the book!", 2)], Some(xml), "", true),
+            ("writing", vec![item(1, "Chat", "Anna", "Are we still on for lunch?", 9)], Some(xml), "Yes! At one, by the door.\nI'll bring the book, and the umbrella you left here last week, before I forget it", false),
+            ("code", vec![item(1, "Mail", "Sign in", "Your code is 481 920. It is good for ten minutes. https://example.com/help", 0)], None, "", false),
+            ("long", vec![item(1, "An app with a long name", "A title that goes on and on until there is no room left for it at all, however wide", &long, 300)], None, "", false),
+            ("bare", vec![item(1, "Calendar", "Dentist", "", 60)], None, "", false),
+            ("failed", vec![item(1, "Chat", "Anna", "Lunch?", 1)], Some(xml), "Yes", true),
+        ];
+        for (name, items, xml, begun, ours) in shots {
+            let (tx, _rx) = crate::events::EventSender::new(Default::default());
+            let mut panel = NotifPanel::new(&tx);
+            panel.access = Access::Allowed;
+            let mut d = Detail::new(&items.iter().collect::<Vec<_>>()).unwrap().already_open();
+            d.toast = xml.and_then(super::super::toast::read);
+            d.reply.set(begun);
+            if name == "failed" {
+                d.going = Going::Failed;
+            } else if ours {
+                d.said_ours("On my way", now);
+                d.told(true);
+            }
+            panel.store.items = items;
+            panel.store.items.push(item(8, "Mail", "Another", "Hello", 5));
+            panel.detail = Some(d);
+            let w = std::env::var("NP_WIDTH").ok().and_then(|w| w.parse().ok()).unwrap_or(560.0) - 24.0;
+            crate::ui::painter::shot::take(&format!("notif-full-{name}"), w as u32, 260, |p| panel.draw(p, RectF { x: 0.0, y: 0.0, w, h: 260.0 }, &mut Vec::new()));
+        }
     }
 
     #[test]

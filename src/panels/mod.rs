@@ -174,6 +174,10 @@ pub trait Panel {
     fn strip_indicator(&self) -> Option<StripIndicator> {
         None
     }
+    /// Something unseen is in this tab: a red dot on its icon.
+    fn has_news(&self) -> bool {
+        false
+    }
     /// How often the open panel needs redrawing (e.g. a moving seek wave);
     /// `None` when it only changes on events.
     fn tick_ms(&self) -> Option<u32> {

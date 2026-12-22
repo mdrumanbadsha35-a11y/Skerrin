@@ -971,7 +971,7 @@ fn pidl_display_name(pidl: &[u8]) -> Option<String> {
     }
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1073,7 +1073,7 @@ pub fn scaled_asset_candidates(path: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn package_install_dir(family: &str) -> Option<PathBuf> {
+pub(crate) fn package_install_dir(family: &str) -> Option<PathBuf> {
     unsafe {
         let fam = HSTRING::from(family);
         let mut count = 0u32;

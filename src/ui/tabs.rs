@@ -24,6 +24,10 @@ const ICON_ACTIVE_SIZE: f32 = 18.5;
 /// Kept free on both sides of the tabs: an arrow to update with fits there.
 const SIDE: f32 = 44.0;
 
+/// The dot of a tab with something unseen, in the red of the closed island's count.
+const NEWS_R: f32 = 3.5;
+const NEWS: Rgba = Rgba(0xFF, 0x45, 0x3A, 0xFF);
+
 const UPDATE_W: f32 = 64.0;
 const ARROW_W: f32 = 24.0;
 const INK: Rgba = Rgba(0x10, 0x10, 0x12, 0xFF);
@@ -157,11 +161,13 @@ impl TabSlide {
 /// Draws tab icons centred in the top row (the active one inside a sliding
 /// frosted glass capsule with a subtle indicator) and returns the remaining area.
 pub fn draw_tabs(p: &mut Painter, full: RectF, order: &[PanelId], active: PanelId, marker: Option<Marker>, hits: &mut Vec<HitRegion>) -> RectF {
-    draw_tabs_with_press(p, full, order, active, marker, None, hits)
+    draw_tabs_with_press(p, full, order, active, marker, None, &[], hits)
 }
 
 /// Like `draw_tabs`, also applying tactile press feedback to `pressed` while
-/// the mouse button is held on a tab before dragging or releasing.
+/// the mouse button is held on a tab before dragging or releasing, and a red
+/// dot to the tabs in `news`.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_tabs_with_press(
     p: &mut Painter,
     full: RectF,
@@ -169,6 +175,7 @@ pub fn draw_tabs_with_press(
     active: PanelId,
     marker: Option<Marker>,
     pressed: Option<PanelId>,
+    news: &[PanelId],
     hits: &mut Vec<HitRegion>,
 ) -> RectF {
     let (mut x, step) = row(full, order.len());
@@ -223,6 +230,11 @@ pub fn draw_tabs_with_press(
         let base_scale = (ICON_REST_SIZE + (ICON_ACTIVE_SIZE - ICON_REST_SIZE) * focus) / ICON_ACTIVE_SIZE;
         let scale = if is_pressed { base_scale * 0.90 } else { base_scale };
         p.icon_scaled(id.glyph(), icon, ICON_ACTIVE_SIZE, scale, color);
+        if news.contains(&id) {
+            let half = ICON_ACTIVE_SIZE * scale / 2.0;
+            let (cx, cy) = (icon.x + icon.w / 2.0 + half - 1.5, icon.y + icon.h / 2.0 - half + 2.5);
+            p.circle(cx, cy, NEWS_R, NEWS);
+        }
         p.light_as(slot_box, TAB_LIGHT_R);
         // Contiguous edge-to-edge hit rects eliminate dead zones between tabs.
         hits.push(HitRegion { rect: r, action: Action::SelectTab(id), drag: false });
@@ -340,6 +352,17 @@ mod tests {
         let (x, step) = row(full, 14);
         assert!(step > 28.0 && step < TAB_SIZE && x >= 10.0 + SIDE);
         assert_eq!(row(full, 4).1, TAB_SIZE + TAB_GAP);
+    }
+
+    #[test]
+    #[ignore = "a picture to look at"]
+    fn picture_a_dot_on_the_bell() {
+        let order = crate::panels::panel_order(&crate::config::Config::default().panels);
+        for (name, active) in [("rest", order[0]), ("open", PanelId::Notifications)] {
+            crate::ui::painter::shot::take(&format!("tabs-dot-{name}"), 536, 60, |p| {
+                draw_tabs_with_press(p, RectF { x: 0.0, y: 0.0, w: 536.0, h: 60.0 }, &order, active, None, None, &[PanelId::Notifications], &mut Vec::new());
+            });
+        }
     }
 
     #[test]
