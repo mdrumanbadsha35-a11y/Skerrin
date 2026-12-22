@@ -371,6 +371,10 @@ it.
   `only_here`), never switched off in Windows, and only while the island shows
   the same ones. A banner's window has no height when it appears, so it is hidden
   as it grows; Windows shows it again by itself next time. Off at first: a call's buttons are on Windows' banner alone.
+  Windows starts the process with the banners when the first one comes, so one
+  hook (`COMING`) sees windows appear in any process; it also has the list read at
+  once (`BannerCame`). One that comes while the island is open pops up when it
+  closes, unless its tab was open.
 - **New popups start off** (Wi-Fi, a Bluetooth device going away): sleep and
   wake would otherwise show them every time.
 - **Contributors' PRs are run locally and tried by the owner before merging.**

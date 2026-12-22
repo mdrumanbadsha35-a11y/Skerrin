@@ -99,6 +99,8 @@ pub enum AppEvent {
     ClipboardLoaded(Vec<crate::clipboard::store::ClipItem>),
     /// Every notification Windows currently holds.
     Notifications(Vec<crate::notifications::store::NotifItem>),
+    /// Windows' own banner came up: there is a new one to read.
+    BannerCame,
     /// Whether Windows allowed reading notifications.
     NotificationAccess(bool),
     /// An app's picture, read for its notifications.

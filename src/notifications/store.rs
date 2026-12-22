@@ -70,6 +70,11 @@ pub fn muted_with(muted: &[String], app: &str) -> Vec<String> {
     out
 }
 
+/// The muted list without `app`.
+pub fn muted_without(muted: &[String], app: &str) -> Vec<String> {
+    muted.iter().filter(|m| !m.eq_ignore_ascii_case(app)).cloned().collect()
+}
+
 /// Whether notifications from `app` are muted (exact name, any case).
 pub fn is_muted(app: &str, muted: &[String]) -> bool {
     muted.iter().any(|m| m.eq_ignore_ascii_case(app))
@@ -127,6 +132,7 @@ mod tests {
         let m = muted_with(&["Mail".to_string()], "mail");
         assert_eq!(m, ["Mail"]);
         assert_eq!(muted_with(&m, "Teams"), ["Mail", "Teams"]);
+        assert_eq!(muted_without(&["Mail".to_string(), "Teams".into()], "MAIL"), ["Teams"]);
     }
 
     #[test]

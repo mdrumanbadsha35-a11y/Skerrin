@@ -80,6 +80,11 @@ impl Listener {
         let _ = self.cmd.send(Cmd::Active(on));
     }
 
+    /// Looks at once instead of at the next turn.
+    pub fn refresh(&self) {
+        let _ = self.cmd.send(Cmd::Refresh);
+    }
+
     pub fn dismiss(&self, id: u32) {
         let _ = self.cmd.send(Cmd::Dismiss(id));
     }
@@ -183,9 +188,11 @@ fn read_all(l: &UserNotificationListener) -> windows::core::Result<Vec<NotifItem
 }
 
 fn to_item(n: &UserNotification) -> windows::core::Result<NotifItem> {
-    let info = n.AppInfo()?;
-    let app = info.DisplayInfo().and_then(|d| d.DisplayName()).map(|s| s.to_string_lossy()).unwrap_or_default();
-    let aumid = info.AppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
+    // Windows doesn't know every app; what it has to say counts all the same.
+    let info = n.AppInfo().ok();
+    let aumid = info.as_ref().and_then(|i| i.AppUserModelId().ok()).map(|s| s.to_string_lossy()).unwrap_or_default();
+    let name = info.and_then(|i| i.DisplayInfo().and_then(|d| d.DisplayName()).ok()).map(|s| s.to_string_lossy()).unwrap_or_default();
+    let app = if name.trim().is_empty() { aumid.clone() } else { name };
     let lines: Vec<String> = n
         .Notification()?
         .Visual()?

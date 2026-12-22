@@ -800,7 +800,7 @@ impl App {
     /// they say.
     fn sync_banners(&self) {
         let c = &self.cfg.current;
-        popup::banners::set(self.reads_notifications && !self.paused && c.notifications.enabled && c.notifications.only_here && c.popups.notifications);
+        popup::banners::set(self.reads_notifications && !self.paused && c.notifications.enabled && c.notifications.only_here && c.popups.notifications, &self.tx);
     }
 
     /// Starts/stops popup sources to match `popups.*` flags.
@@ -1035,6 +1035,11 @@ impl App {
         if self.paused || self.presence == Presence::Hidden || self.size == SizeClass::Expanded {
             if k.can_wait() {
                 self.waiting.push(k);
+            } else if self.size == SizeClass::Expanded && matches!(k, PopupKind::Notification { .. }) {
+                // Windows' own banner may be hidden for it. Only the newest:
+                // the others are counted and listed.
+                self.waiting.retain(|w| !matches!(w, PopupKind::Notification { .. }));
+                self.waiting.push(k);
             }
             return;
         }
@@ -1048,7 +1053,12 @@ impl App {
 
     /// The island can be seen again, closed: what has waited for that.
     fn show_waiting(&mut self) {
+        let listed = self.panels[self.active].id() == PanelId::Notifications;
         for k in std::mem::take(&mut self.waiting) {
+            // Seen in the tab that was open.
+            if listed && matches!(k, PopupKind::Notification { .. }) {
+                continue;
+            }
             self.push_popup(k);
         }
     }
@@ -2561,7 +2571,7 @@ impl App {
                 self.sync_banners();
                 self.route_to_panels(&e);
             }
-            AppEvent::Notifications(_) => {
+            AppEvent::Notifications(_) | AppEvent::BannerCame => {
                 popup::banners::sweep();
                 self.route_to_panels(&e);
             }

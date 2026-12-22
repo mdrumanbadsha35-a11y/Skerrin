@@ -443,7 +443,12 @@ pub fn text_smooth(&mut self, s: &str, r: RectF, st: &TextStyle) {
     /// A name under an icon: centred, on as many lines as fit in `h`, the last
     /// one ending in "…" when there is more. It can be kept and drawn again.
     pub fn label(&self, s: &str, w: f32, h: f32, st: &TextStyle) -> Option<IDWriteTextLayout> {
-        let f = self.format(st.size, st.weight, Family::Text, Align::Center, false, right_to_left(s))?;
+        self.fitted(s, w, h, &TextStyle { align: Align::Center, ..*st })
+    }
+
+    /// The same, on the side `st` says.
+    pub fn fitted(&self, s: &str, w: f32, h: f32, st: &TextStyle) -> Option<IDWriteTextLayout> {
+        let f = self.format(st.size, st.weight, Family::Text, st.align, false, right_to_left(s))?;
         let wide: Vec<u16> = s.encode_utf16().collect();
         unsafe {
             let layout = self.dwrite.CreateTextLayout(&wide, &f, w, h).ok()?;
