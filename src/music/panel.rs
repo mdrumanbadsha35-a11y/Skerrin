@@ -1228,19 +1228,21 @@ mod tests {
         });
     }
 
-    /// The wave once round, a picture every 40 ms. It goes by the clock, so
-    /// each waits a whole round and those 40 ms.
+    /// The wave once round, a picture every 20 ms. It goes by the clock, and
+    /// drawing takes longer than that: so each time it is nine pictures further,
+    /// which comes past every one of them.
     #[test]
-    #[ignore = "for scripts/film.py; takes a minute"]
+    #[ignore = "for scripts/film.py; takes some seconds"]
     fn film_music() {
         // As in the app: the music service needs COM on the thread that drops it.
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
         let mut m = playing();
         let start = std::time::Instant::now();
-        for i in 0..(WAVE_PERIOD_MS / 40) {
-            let at = std::time::Duration::from_millis(i * (WAVE_PERIOD_MS + 40));
+        const FRAMES: u64 = WAVE_PERIOD_MS / 20;
+        for i in 0..FRAMES {
+            let at = std::time::Duration::from_millis(i * 9 * 20);
             std::thread::sleep(at.saturating_sub(start.elapsed()));
-            shot::tab_as(&format!("film-music-{i:03}"), PanelId::Music, |p, area, hits| {
+            shot::tab_as(&format!("film-music-{:03}", i * 9 % FRAMES), PanelId::Music, |p, area, hits| {
                 m.art = Some(shot::landscape(p, 320, 320, 0));
                 m.snap.as_mut().unwrap().updated_at_ms = now_ms();
                 m.draw(p, area, hits);

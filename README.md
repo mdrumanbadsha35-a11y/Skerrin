@@ -1,135 +1,150 @@
 <div align="center">
 
-<img src="package/content/Assets/logo.png" width="88" alt="Islet's logo">
+<img src="package/content/Assets/logo.png" width="96" alt="Islet's logo">
 
 # Islet
 
-**A Dynamic Island and a glass dock for Windows 11. One small file, written in Rust.**
+**Your music, reminders, files and settings in one small island at the top of the screen,
+and a glass dock below. For Windows 11.**
 
 [![Latest release](https://img.shields.io/github/v/release/mdrumanbadsha35-a11y/Islet)](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 ![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)
+![Written in Rust](https://img.shields.io/badge/written_in-Rust-B7410E)
 
 ### [⬇ Download Islet-Setup.exe](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest/download/Islet-Setup.exe)
 
-> **Islet is based on [PixelPerch](https://github.com/Rover1218/PixelPerch)** by
-> Rover1218 and its contributors, and is a project of its own.
+About 3 MB · free and open source · no account
 
-![The island opens with music, a reminder is typed, a file is dropped on the shelf, and the pointer goes along the dock](docs/pictures/film.webp)
+![The island opens with music, a reminder is typed, tabs glide by, a file is dropped on the shelf, icons grow along the dock, and the Start menu opens](docs/pictures/film.webp)
 
 </div>
 
-Islet sits at the top of your screen as a small pill with the time. Point
-at it and it opens: music, search, clipboard history, notes, reminders, quick
-settings and more. If you like, it also replaces the taskbar with a glass dock.
+Most of the time Islet is a small pill with the time on it. Point at it and it
+unfolds into whatever you need right now: the song that is playing, a search
+box, the thing you copied an hour ago, a reminder. Move away and it folds up
+again. If you like, it also swaps the taskbar for a dock made of the same glass.
 
-- **Light.** The download is about 3 MB. It usually takes 15 to 40 MB of memory
-  and next to no processor time.
-- **Private.** No account and no tracking. What it keeps stays in one folder on
+- **Smooth.** Windows itself moves the glass, at your screen's own rate, be it
+  60 or 240 Hz. Pages glide, icons grow under the pointer, long titles slide.
+- **Light.** One small program without a browser inside. It usually takes 15 to
+  40 MB of memory and next to no processor time.
+- **Private.** No account, no tracking. What it keeps stays in one folder on
   your PC.
-- **Out of the way.** It hides for games and fullscreen videos, and shrinks to
-  a thin line over maximised windows. It can also hide completely until you
-  point at it, which is good for OLED screens.
+- **Polite.** It hides for games and fullscreen videos and becomes a thin line
+  over maximised windows. It can also stay hidden until you point at it, which
+  is good for OLED screens.
 
 ![The closed island](docs/pictures/closed.png)
+
+> Islet grew out of [PixelPerch](https://github.com/Rover1218/PixelPerch) by
+> Rover1218 and its contributors. It is a project of its own now, and thankful
+> for that start.
 
 ## Contents
 
 [Install](#install) · [The island](#the-island) · [The dock](#the-dock) ·
 [File preview](#file-preview) · [Updates](#updates) · [Uninstall](#uninstall) ·
 [What goes online](#what-goes-online) · [Your data](#your-data) ·
-[Questions](#questions) · [Build it yourself](#build-it-yourself) · [Contributing](#contributing) · [Licence](#licence)
+[Questions](#questions) · [Build it yourself](#build-it-yourself) ·
+[Contributing](#contributing) · [Licence](#licence)
 
 ## Install
 
 You need Windows 11.
-
-### With the setup file
 
 1. Download
    [Islet-Setup.exe](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest/download/Islet-Setup.exe)
    and open it.
 2. Windows may say "Windows protected your PC", because the file isn't signed
    with a paid certificate. Click **More info**, then **Run anyway**.
-3. Choose a folder if you want another one, and click **Install**.
-4. Windows asks for permission once. Say **Yes** if you want notifications in
-   the island. With **No**, everything else still works, and you can allow it
-   later in the Notifications tab.
+3. Click **Install**. You can pick another folder first.
+4. Windows asks for permission once. Say **Yes** to see notifications in the
+   island. With **No** everything else still works, and you can allow it later
+   in the Notifications tab.
 
-That's all. Islet starts right away, and again each time you sign in. You
-can switch that off in Settings.
+Islet starts right away, and again each time you sign in (Settings has a
+switch for that).
 
 <img src="docs/pictures/setup.png" width="520" alt="The setup window">
 
 <details>
 <summary><b>What is that one permission for?</b></summary>
 
-Windows lets an app read notifications only if the app belongs to a *package*,
-and takes a package only if it trusts the certificate that signed it.
-Islet carries a tiny package with its own certificate. Adding the
-certificate to this PC's "Trusted People" needs an administrator's Yes. The key
-behind the certificate signed this one package and was then destroyed, so
-nothing else can be signed with it. Uninstalling takes both away again.
+Windows lets an app read notifications only if it belongs to a *package*, and
+accepts a package only if it trusts the certificate that signed it. Islet
+carries a tiny package with a certificate of its own, and adding that to this
+PC's "Trusted People" needs an administrator's Yes. The key behind the
+certificate signed this one package and was then destroyed, so nothing else can
+be signed with it. Uninstalling takes both away again.
 
 </details>
 
-On PCs with **Smart App Control** switched on, Windows may block the setup
-altogether, as it does with most small unsigned apps.
-
-### Portable, without installing
+<details>
+<summary><b>Without installing (portable)</b></summary>
 
 Download
 [Islet-portable-x64.zip](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest/download/Islet-portable-x64.zip),
-unzip it anywhere and open `islet.exe` inside. It is the same app: its
-settings stay in a `data` folder beside it, and updates replace it where it is.
+unzip it anywhere and open `islet.exe` inside. It is the same app: its settings
+stay in a `data` folder beside it, and updates replace it where it is.
+
+</details>
+
+With **Smart App Control** switched on, Windows may block the setup altogether,
+as it does with most small unsigned apps.
 
 ## The island
 
-Point at the pill to open it. Right-click Islet's icon near the clock for
-Settings. Every tab can be switched on or off there. Islet speaks 13
-languages: English, Deutsch, Español, Français, हिन्दी, 日本語, 한국어, Português
-(Brasil), Русский, Türkçe, Tiếng Việt, 简体中文 and עברית. It follows Windows, or pick one
-in **Settings, General**.
+Point at the pill to open it. For Settings, right-click Islet's icon near the
+clock. Every tab can be switched on or off there.
 
 | | |
 |---|---|
-| **Music**: whatever plays on your PC, with a seek bar, volume and, if you like, synced lyrics. Music and videos in the browser, YouTube included, too.<br>![Music](docs/pictures/music.png) | **Search** (Alt+Space): apps, settings and files. With nothing typed, the last 10 things you opened.<br>![Search](docs/pictures/search.png) |
-| **AI**: ChatGPT, Claude, Gemini and others, one click away in your browser.<br>![AI](docs/pictures/ai.png) | **Calendar**: the month, and reminders. Write "call mum 6pm", and the island tells you then.<br>![Calendar](docs/pictures/calendar.png) |
-| **Notes**: write something down. It is saved by itself.<br>![Notes](docs/pictures/notes.png) | **File shelf**: drop files on the island, go to another folder or app, and drag them out again.<br>![File shelf](docs/pictures/shelf.png) |
-| **Widgets**: weather, your drives and a timer.<br>![Widgets](docs/pictures/widgets.png) | **Wallpapers**: sections such as Calm, Nature and Space, cut to your screen. "Daily" brings a new one every day.<br>![Wallpapers](docs/pictures/wallpapers.png) |
-| **Tools**: screenshots, and files into other formats.<br>![Tools](docs/pictures/tools.png) | **Task Manager**: what your PC is doing, and an ✕ to end an app.<br>![Task Manager](docs/pictures/taskmgr.png) |
-| **Screen time**: how long you used each app, today and in the last 7 days.<br>![Screen time](docs/pictures/screentime.png) | **Clipboard**: what you copied, to paste, pin, search or drag out.<br>![Clipboard](docs/pictures/clipboard.png) |
-| **Notifications**: the same ones as in Windows' notification centre. A small count on the closed island says how many are new; click one to open its app, or swipe it aside.<br>![Notifications](docs/pictures/notifications.png) | **Quick Controls**: volume, brightness, Wi-Fi, Bluetooth, night light and more.<br>![Quick Controls](docs/pictures/controls.png) |
+| **Music.** Whatever plays on your PC, YouTube in the browser included, with a seek bar, volume, lyrics and captions.<br>![Music](docs/pictures/music.png) | **Search** (Alt+Space). Apps, settings and files. Before you type, the last 10 things you opened.<br>![Search](docs/pictures/search.png) |
+| **Calendar.** The month and your reminders. Write "call mum 6pm" and the island tells you then.<br>![Calendar](docs/pictures/calendar.png) | **Todo.** Tasks to tick off. "Pay rent friday" gets that day, and what is late turns red.<br>![Todo](docs/pictures/todo.png) |
+| **Clipboard.** What you copied, to paste, pin, search or drag out.<br>![Clipboard](docs/pictures/clipboard.png) | **File shelf.** Drop files on the island, go to another folder or app, and drag them out again.<br>![File shelf](docs/pictures/shelf.png) |
+| **Quick Controls.** Volume, brightness, Wi-Fi, Bluetooth, night light and more.<br>![Quick Controls](docs/pictures/controls.png) | **Notifications.** Those of Windows' notification centre. Click one to open its app, or swipe it aside.<br>![Notifications](docs/pictures/notifications.png) |
+| **Notes.** Write something down. It saves itself.<br>![Notes](docs/pictures/notes.png) | **Widgets.** Weather, a timer, and your drives, which open with a click.<br>![Widgets](docs/pictures/widgets.png) |
+| **Wallpapers.** Calm, Nature, Space and others, cut to your screen. "Daily" brings a new one every day.<br>![Wallpapers](docs/pictures/wallpapers.png) | **Tools.** Screenshots, and files into other formats.<br>![Tools](docs/pictures/tools.png) |
+| **Task Manager.** What your PC is doing, and an ✕ to end an app.<br>![Task Manager](docs/pictures/taskmgr.png) | **Screen time.** How long you used each app, today and in the last 7 days.<br>![Screen time](docs/pictures/screentime.png) |
+| **AI.** ChatGPT, Claude, Gemini and others, one click away in your browser.<br>![AI](docs/pictures/ai.png) | |
 
-**Todo**: tasks to tick off. Write "pay rent friday" and it gets that day; overdue ones turn red, and done ones fold away under "3 done".
+*Islet draws these pictures itself, with made-up content.*
 
-**Popups**: volume, brightness, microphone, Caps Lock, Bluetooth devices,
-reminders and new notifications show in the island for a moment. A Wi-Fi
-network joined or left, and a Bluetooth device going away, can too: both are
-off at first, in **Settings, Popups**.
+### Popups
 
-**Colours**: in **Settings, Appearance** there are several sets. "Wallpaper"
-takes its colour from your desktop picture and changes with it. **Windows accent
-colour** uses the one you picked in Windows, and **Opacity** sets how much of
-what is behind shows through the island and the dock.
+Volume, brightness, microphone, Caps Lock, Bluetooth devices, reminders and new
+notifications show in the island for a moment. A Wi-Fi network joined or left,
+and a Bluetooth device going away, can too. Those two are off at first, in
+**Settings, Popups**.
 
-**While music or a video plays**, the Music tab has two switches under the seek
-bar. **Lyrics** shows the line being sung, in the tab and on the closed island.
-**Captions** shows what is being said, in the same two places: Windows' own live
-captions write it down, on your PC. Which languages they know is up to
-Windows. The previous and next buttons work with every app that uses Windows'
-media controls. Where a website offers no previous or next one, they go to the
-start and to the end of the video; pressed again within a few seconds, previous
-goes back to the video before, while its tab is in front. The closed island can also show the time beside the
-music.
+### Music, lyrics and captions
 
-**When nothing is playing**, the closed island can show a clock, a thin line, an
-empty pill, or nothing at all until you point at it (**Hidden**, good for OLED
-screens). That is in **Settings** too.
+The Music tab has two switches under the seek bar:
 
-**Drives** in Widgets open in File Explorer with a click.
+- **Lyrics** shows the line being sung, in the tab and on the closed island.
+- **Captions** shows what is being said, in the same two places. Windows' own
+  live captions write it down, on your PC; which languages they know is up to
+  Windows.
 
-*The pictures are drawn by the app itself with made-up content.*
+The previous and next buttons work with every app that uses Windows' media
+controls. Where a website offers neither, they go to the start and the end of
+the video. Press previous again within a few seconds and it goes back to the
+video before, while its tab is in front.
+
+### Your look
+
+**Settings, Appearance** has several sets of colours. "Wallpaper" takes its
+colour from your desktop picture and changes with it, **Windows accent colour**
+uses the one you picked in Windows, and **Opacity** sets how much shows through
+the glass.
+
+With nothing playing, the closed island can be a clock, a thin line, an empty
+pill, or nothing at all until you point at it (**Hidden**).
+
+Islet speaks 13 languages: English, Deutsch, Español, Français, हिन्दी, 日本語,
+한국어, Português (Brasil), Русский, Türkçe, Tiếng Việt, 简体中文 and עברית. It
+follows Windows, or pick one in **Settings, General**.
 
 ### Keys
 
@@ -155,19 +170,19 @@ type, the line above says what was understood.
 | report friday 10am | next Friday at 10:00 |
 | tea in 5 min | five minutes from now |
 
-Days with a reminder have a dot. If the island is hidden at that time, for
-example behind a game, you hear the sound and see the reminder afterwards. If
-the PC was off, you see it at the next start.
+Days with a reminder have a dot. If a game hides the island at that moment, you
+hear the sound and see the reminder afterwards. If the PC was off, you see it at
+the next start.
 
 ### Your calendars
 
-The Calendar tab can show the events of Google Calendar, Outlook or Todoist
-too, each calendar with a colour of its own. In **Settings, Calendar**, pick
+The Calendar tab can also show the events of Google Calendar, Outlook or
+Todoist, each calendar in a colour of its own. In **Settings, Calendar**, pick
 where your calendar is, follow the three steps to copy its secret link, and
-press **Paste link**: Islet checks it at once and says how many events it
-found. There is no sign-in, and Islet only reads the calendar, every half
-hour. Ten minutes before an event, the island says so; that can be switched
-off on the same page.
+press **Paste link**. Islet checks it at once and says how many events it found.
+
+There is no sign-in, and Islet only reads the calendar, every half hour. It
+tells you ten minutes before an event; the same page can switch that off.
 
 ### The file shelf
 
@@ -175,16 +190,15 @@ Hold the files over the pill until it opens, and drop them on "Keep on the
 shelf". They stay where they are; the shelf only remembers them. The switch at
 the top says what dragging out does:
 
-- **Copy**: like copy and paste. The original stays, and the file stays on the
-  shelf for the next place.
-- **Move**: like cut and paste. The file goes to the new folder and leaves the
-  shelf.
+- **Copy**: the original stays, and the file stays on the shelf for the next
+  place.
+- **Move**: the file goes to the new folder and leaves the shelf.
 
 ### Convert files
 
-Open the Tools tab and choose files, or drag files onto the island and drop them
-on "Convert". The new file goes next
-to the original, which is never changed or overwritten.
+Choose files in the Tools tab, or drag them onto the island and drop them on
+"Convert". The new file goes next to the original, which is never changed or
+overwritten.
 
 | From | Into |
 | --- | --- |
@@ -197,51 +211,58 @@ to the original, which is never changed or overwritten.
 | PowerPoint, ODP | PDF, PowerPoint, pictures |
 
 Documents need Microsoft Office or LibreOffice (free) on the PC. Pictures,
-sound, video and PDF pages need nothing. Everything happens on your PC. Files
-with a password, and videos Windows can't play, can't be converted.
+sound, video and PDF pages need nothing. It all happens on your PC. Files with a
+password, and videos Windows can't play, can't be converted.
 
 ### Quick Controls
 
 A click on a tile switches it. The **›** opens a page inside the island: Wi-Fi
 networks, Bluetooth devices, accessibility, projecting and casting. Scroll over
-the tiles for more pages, with Keep awake, Dark mode, Voice
-typing, Show desktop, Lock and Sleep. What your PC doesn't have, such as Wi-Fi
-on a desktop with a cable, is grey and comes last.
+the tiles for more, among them Keep awake, Dark mode, Voice typing, Show
+desktop, Lock and Sleep. What your PC doesn't have is grey and comes last.
 
 The line underneath shows the time and date, and the battery with the time it
-has left. Click either for its page in Windows' Settings.
-Keep awake lasts until you switch it off or Islet ends.
+has left. Click either for its page in Windows' Settings. Keep awake lasts until
+you switch it off or Islet ends.
 
 ## The dock
 
 ![The dock](docs/pictures/dock.png)
 
-Off at first. Switch it on in **Settings, Taskbar**, and it takes the place of
-Windows' taskbar:
+The dock is off at first. Switch it on in **Settings, Taskbar**, and it takes
+the place of Windows' taskbar, with:
 
-- your pinned apps, running apps, and live previews of their windows
-- tray icons (on the main screen or on every one), battery, microphone, and a
-  clock while the dock has its full width (a click on it opens the island's
-  Calendar)
-- unread notifications counted on the apps
-- at the bottom, top, left or right, on one screen or all
-- hanging from the edge like the island, or floating
-- hidden while a window is maximised, always, or never
-- its whole width while a window is maximised, or two share the screen side by
-  side
+- your pinned and running apps, live previews of their windows, and a count of
+  unread notifications
+- tray icons (on the main screen or on every one), battery and microphone
+- a clock while the dock has its full width; a click on it opens the island's
+  Calendar
 
-A click on an app with several windows goes to the one you used last, and the
-next clicks to its others; point at it to pick one from the previews.
-Drag apps to reorder them. Drop a file on an app to open it there.
-Right-click the Start button for Windows' quick links menu (as Win+X), and an
-app for its Jump List (recent items and tasks), plus **End task** when it is on in Windows' settings. To get
-Windows' own taskbar back, right-click the dock or Islet's tray icon.
-Right-clicking the dock also gives Windows' Task Manager, Settings, Pause
-notch, Restart and Quit,
-so the tray icon can be switched off in **Settings, General** while the dock
-is on; with the dock off the icon stays, since it is then the way to Settings
-and Quit. If Islet
-ever stops unexpectedly, Windows' taskbar comes back by itself.
+**Where it goes.** At the bottom, top, left or right, on one screen or all,
+hanging from the edge like the island or floating. It can hide while a window is
+maximised, always, or never, and it takes its whole width while a window is
+maximised or two share the screen side by side.
+
+**Clicking.** An app with several windows opens the one you used last, and the
+next clicks go to its others. Point at it to pick one from the previews. Drag
+apps to reorder them, or drop a file on one to open it there.
+
+**Right-clicking.** An app shows its Jump List (recent items and tasks), and
+**End task** when that is on in Windows' settings. The Start button shows
+Windows' quick links (as Win+X). The dock itself offers Task Manager, Settings,
+Pause notch, Restart and Quit, and Windows' own taskbar back. So you can hide
+the tray icon in **Settings, General** while the dock is on.
+
+If Islet ever stops unexpectedly, Windows' taskbar comes back by itself.
+
+### The Start menu
+
+<img src="docs/pictures/start.png" width="620" alt="The dock's Start menu: a search box, all apps in a grid, and buttons for Settings, lock, sleep, sign out, restart and shut down">
+
+While the dock is on, its Start button and the Windows key open a menu made of
+the same glass. Type to find an
+app, scroll through all of them, or keep to the ones you pinned. Below are
+Settings and the power buttons.
 
 ## File preview
 
@@ -253,25 +274,22 @@ open it.
 
 ## Updates
 
-A new version comes about once a week, when there is something to fix or add.
-
-Islet looks for a new version here on GitHub
-every ten minutes. When there is one, an **Update** button shows in the island.
-One click puts it in place, and your settings stay. Nothing is installed without that click, and only
-updates signed with this project's own key are accepted.
+Islet looks for a new version here on GitHub every ten minutes. When there is
+one, an **Update** button shows in the island. One click puts it in place, and
+your settings stay. Nothing is installed without that click, and only updates
+signed with this project's own key are accepted.
 
 To look right now: **Settings, Data & about**. To switch it off: **Settings,
 General**.
 
 ## Uninstall
 
-**Windows Settings, Apps, Installed apps, Islet, Uninstall.** You can keep
-your settings and history, or delete them too.
+**Windows Settings, Apps, Installed apps, Islet, Uninstall.** You can keep your
+settings and history, or delete them too.
 
 ## What goes online
 
-Only this. There is no account and no tracking, and nothing about you or your
-files is sent.
+Only this. Nothing about you or your files is sent.
 
 | Service | When | What it gets |
 |---|---|---|
@@ -287,8 +305,8 @@ As with any website, these services see your internet address. The whole
 
 ## Your data
 
-Everything is in the `data` folder next to `islet.exe`. Unless you chose
-another folder, that is `%LOCALAPPDATA%\Programs\Islet\data`.
+Everything is in the `data` folder next to `islet.exe`. Unless you chose another
+folder, that is `%LOCALAPPDATA%\Programs\Islet\data`.
 
 | What | Where |
 |---|---|
@@ -308,21 +326,24 @@ read them. You can also leave them out, in Settings.
 
 **Screen time** never leaves your PC. It counts only names of apps and minutes,
 not what you do in them. "Background" is how long an app ran behind another one,
-also in the tray, while you were at the PC; it counts for apps you have opened in
-the last days, and isn't part of the total. To stop it, switch the tab off in **Settings, Tabs**; the
-bin in the tab deletes what was counted.
+also in the tray, while you were at the PC; it counts for apps you opened in the
+last days, and isn't part of the total. To stop it, switch the tab off in
+**Settings, Tabs**; the bin in the tab deletes what was counted.
 
 ## Questions
 
-**I see every notification twice.** Windows still shows its own banner. Switch on
-**Hide Windows' banners** in **Settings, Notifications**.
+**I see every notification twice.** Windows still shows its own banner. Switch
+on **Hide Windows' banners** in **Settings, Notifications**.
 
 **A song doesn't show up.** The app that plays it must appear in Windows' own
 media controls. Browsers, Spotify and most players do.
 
+**Can I use it together with PixelPerch?** Better not: both replace the taskbar.
+Quit or uninstall one of them.
+
 **Something is wrong.**
-[Open an issue](https://github.com/mdrumanbadsha35-a11y/Islet/issues) and say what
-you did, what happened, and your Windows version.
+[Open an issue](https://github.com/mdrumanbadsha35-a11y/Islet/issues) and say
+what you did, what happened, and your Windows version.
 
 ## Build it yourself
 
@@ -335,27 +356,26 @@ cargo test
 cargo build --release
 ```
 
-`target\release\islet.exe` is the app. Renamed to `Islet-Setup.exe`
-it is the setup. How the code is put together and how releases are made is in
+`target\release\islet.exe` is the app. Renamed to `Islet-Setup.exe` it is the
+setup. How the code is put together and how releases are made is in
 [CLAUDE.md](CLAUDE.md), for people as well as for coding agents.
 
 ## Contributing
 
-Want to help? Thank you! Here is how it works:
+Help is welcome:
 
 1. Pick an [open issue](https://github.com/mdrumanbadsha35-a11y/Islet/issues), or
    open one first if yours isn't there.
-2. Open a pull request that names it (`Fixes #123`). It gets checked, tested
-   and merged if all is well.
-3. **Keep it small: one fix or one feature per pull request**, not 10 or 15
-   issues together. Small ones are checked and merged much sooner.
+2. Open a pull request that names it (`Fixes #123`).
+3. **Keep it small: one fix or one feature per pull request.** Small ones are
+   checked and merged much sooner.
 4. Fill in the pull request template and follow
    [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
 [MIT](LICENSE). Islet is based on
-[PixelPerch](https://github.com/Rover1218/PixelPerch), copyright Rover1218. The logos in `res/brands` belong to their owners and are only
-used to point to their services; see
-[res/brands/LICENSE.txt](res/brands/LICENSE.txt). Islet has nothing to do
-with Microsoft, Apple or any of the services it links to.
+[PixelPerch](https://github.com/Rover1218/PixelPerch), copyright Rover1218. The
+logos in `res/brands` belong to their owners and are only used to point to their
+services; see [res/brands/LICENSE.txt](res/brands/LICENSE.txt). Islet has
+nothing to do with Microsoft, Apple or any of the services it links to.

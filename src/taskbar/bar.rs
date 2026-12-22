@@ -3134,8 +3134,9 @@ mod tests {
 
     const THICK: f32 = 48.0;
 
-    /// The dock with made-up apps, at the bottom of `h` DIP.
-    fn picture(name: &str, h: f32, lens: impl Fn(f32) -> Lens) {
+    /// The dock with made-up apps, at the bottom of `h` DIP. The icons in
+    /// `zooms` grow and shrink as 20 ms make them.
+    fn picture(name: &str, h: f32, zooms: &mut HashMap<BarHit, f32>, lens: impl Fn(f32) -> Lens) {
         use crate::ui::painter::shot;
         let app = |p: &mut Painter, glyph, c, (running, active), badge: Option<&str>| TaskCell {
             key: format!("app_{:x}", glyph as u32),
@@ -3151,6 +3152,9 @@ mod tests {
         let lens = lens(w);
         let thick = THICK + lens.swell();
         let parts = layout_dock(thick, 1200.0, false, contents, BUTTON_W).moved(0.0, h - thick);
+        let cells = std::iter::once((parts.start, BarHit::Start)).chain(parts.search.map(|r| (r, BarHit::Search))).chain(parts.tasks.iter().enumerate().map(|(i, r)| (*r, BarHit::Task(i))));
+        let under = cells.filter(|(r, _)| lens.on && lens.at >= r.x && lens.at < r.x + r.w).map(|(_, hit)| hit).next();
+        step_zoom_map(zooms, under, lens.on, 0.02, 1.0, true);
         shot::clear(name, w as u32, h as u32, |p| {
             let tasks = vec![
                 app(p, '\u{E8B7}', Rgba(0xEA, 0xB3, 0x08, 0xFF), (true, false), None),
@@ -3173,7 +3177,7 @@ mod tests {
                 start_logo: StartLogo::Accent,
                 start: true,
                 battery: Some((84, false)),
-                net: Some(Net::Wifi(Some(3))),
+                net: Some(Net::Wifi(Some(4))),
                 net_rates: Some((250.0, 125.0)),
                 sound: Some(Sound::of(0.5, false)),
                 quick: false,
@@ -3183,7 +3187,6 @@ mod tests {
                 desktop: true,
                 desktop_line: true,
             };
-            let zooms = HashMap::new();
             let focus_pill = FocusPill::default();
             let focus_levels = HashMap::new();
             let entrance = TaskEntrance::default();
@@ -3194,7 +3197,7 @@ mod tests {
                 hair: 0.5,
                 icons: 1.0,
                 radius: DOCK_RADIUS,
-                zooms: &zooms,
+                zooms,
                 focus_pill: &focus_pill,
                 focus_levels: &focus_levels,
                 entrance: &entrance,
@@ -3207,17 +3210,20 @@ mod tests {
     #[test]
     #[ignore = "a picture for the README"]
     fn picture_dock() {
-        picture("dock", THICK, |_| Lens::default());
+        picture("dock", THICK, &mut HashMap::new(), |_| Lens::default());
     }
 
-    /// The pointer going along the dock: from 0.08 to 0.68 of it.
+    /// The pointer going along the dock, from 0.68 of it to the Start button
+    /// (100 pictures), and leaving it there (5).
     #[test]
     #[ignore = "for scripts/film.py"]
     fn film_dock() {
-        const FRAMES: u32 = 44;
-        for i in 0..FRAMES {
-            let strength = (i.min(FRAMES - 1 - i) as f32 / 4.0).min(1.0);
-            picture(&format!("film-dock-{i:03}"), THICK + 10.0, |w| Lens { at: w * (0.08 + 0.6 * i as f32 / (FRAMES - 1) as f32), strength, on: true });
+        let mut zooms = HashMap::new();
+        for i in 0..105 {
+            let (gone, strength) = if i < 100 { (i as f32 / 99.0, (i as f32 / 5.0).min(1.0)) } else { (1.0, (104 - i) as f32 / 5.0) };
+            // Gently off and gently to a stop.
+            let gone = gone * gone * (3.0 - 2.0 * gone);
+            picture(&format!("film-dock-{i:03}"), THICK + 10.0, &mut zooms, |w| Lens { at: w * (0.68 - 0.65 * gone), strength, on: i < 100 });
         }
     }
 

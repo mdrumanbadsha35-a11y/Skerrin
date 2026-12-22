@@ -20,6 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "docs", "pictures")
 TINT = (0x1C, 0x1C, 0x1E, 0x80)  # the glass theme
 S = 2  # pixels to a DIP
+TABS = ["ai", "calendar", "clipboard", "controls", "music", "notes", "notifications", "screentime", "search", "shelf", "taskmgr", "todo", "tools", "wallpapers", "widgets"]
 STORE = ["music", "search", "controls", "calendar", "clipboard", "widgets", "tools", "screentime"]
 
 
@@ -74,15 +75,33 @@ def put(img, drawn, shape, at):
     img.paste(drawn, (at[0] + (shape.width - drawn.width) // 2, at[1] + (shape.height - drawn.height) // 2), drawn)
 
 
-def drawings(*tests):
-    with tempfile.TemporaryDirectory() as d:
-        subprocess.run(["cargo", "test", "--quiet", "--", *tests, "--include-ignored"], cwd=ROOT, env={**os.environ, "NP_SHOTS": d}, check=True)
-        found = {}
-        for f in glob.glob(os.path.join(d, "*.raw")):
+def draw(folder, *tests):
+    """Has the app's tests draw into `folder`. Not those of the Settings window:
+    they change the language, and the others would come out half translated."""
+    how = ["cargo", "test", "--quiet", "--", *tests, "--include-ignored", "--skip", "settings::"]
+    subprocess.run(how, cwd=ROOT, env={**os.environ, "NP_SHOTS": folder}, check=True)
+
+
+class Drawn:
+    """The pictures in a folder by name, each read when it is asked for."""
+
+    def __init__(self, folder):
+        self.files, self.last = {}, {}
+        for f in glob.glob(os.path.join(folder, "*.raw")):
             name, w, h = re.fullmatch(r"(.+)-(\d+)x(\d+)\.raw", os.path.basename(f)).groups()
+            self.files[name] = (f, (int(w), int(h)))
+
+    def __iter__(self):
+        return iter(self.files)
+
+    def __getitem__(self, name):
+        if name not in self.last:
+            if len(self.last) > 40:
+                self.last.pop(next(iter(self.last)))
+            f, size = self.files[name]
             with open(f, "rb") as raw:
-                found[name] = Image.frombytes("RGBa", (int(w), int(h)), raw.read(), "raw", "BGRa").convert("RGBA")
-        return found
+                self.last[name] = Image.frombytes("RGBa", size, raw.read(), "raw", "BGRa").convert("RGBA")
+        return self.last[name].copy()
 
 
 def island(img, d):
@@ -99,19 +118,26 @@ def store():
     first, so it is only in the first one."""
     out = os.path.join(ROOT, "dist", "store-pictures")
     os.makedirs(out, exist_ok=True)
-    made = drawings("picture_")
     back = wallpaper(960 * S, 540 * S)
-    for i, name in enumerate(STORE, 1):
-        img = back.copy()
-        island(img, made["tab-" + name])
-        if i == 1:
-            bottom(img, made["dock"])
-        img.save(os.path.join(out, f"{i}-{name}.png"), optimize=True)
+    with tempfile.TemporaryDirectory() as d:
+        draw(d, "picture_")
+        made = Drawn(d)
+        for i, name in enumerate(STORE, 1):
+            img = back.copy()
+            island(img, made["tab-" + name])
+            if i == 1:
+                bottom(img, made["dock"])
+            img.save(os.path.join(out, f"{i}-{name}.png"), optimize=True)
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    made = drawings("picture_", "each_page_offers")
+    with tempfile.TemporaryDirectory() as d:
+        draw(d, "picture_", "each_page_offers", "film_start")
+        pictures(Drawn(d))
+
+
+def pictures(made):
     save = lambda img, name: img.save(os.path.join(OUT, name + ".png"), optimize=True)
     dock = lambda img: bottom(img, made["dock"])
 
@@ -122,14 +148,14 @@ def main():
 
     back = wallpaper(1100 * S, 560 * S)
     for name in made:
-        if name.startswith("tab-"):
+        if name[4:] in TABS and name.startswith("tab-"):
             img = back.crop((230 * S, 60 * S, 870 * S, 360 * S))
             island(img, made[name])
             save(img.resize((960, 450), Image.LANCZOS), name[4:])
 
     d = made["setup-install"]
     d.putalpha(floating(d.width, d.height, 8 * S))
-    save(d.resize((780, 558), Image.LANCZOS), "setup")
+    save(d, "setup")
 
     strip = back.crop((230 * S, 60 * S, 870 * S, 130 * S))
     d = made["closed"]
@@ -137,9 +163,15 @@ def main():
     put(strip, d, shape, ((strip.width - shape.width) // 2, 0))
     save(strip.resize((960, 105), Image.LANCZOS), "closed")
 
-    strip = back.crop((230 * S, 490 * S, 870 * S, 560 * S))
+    strip = back.crop((150 * S, 490 * S, 950 * S, 560 * S))
     dock(strip)
-    save(strip.resize((960, 105), Image.LANCZOS), "dock")
+    save(strip.resize((1200, 105), Image.LANCZOS), "dock")
+
+    menu = wallpaper(1100 * S, 640 * S).crop((130 * S, 0, 970 * S, 640 * S))
+    dock(menu)
+    d = made["film-start-000"]
+    put(menu, d, floating(d.width, d.height, 16 * S), ((menu.width - d.width) // 2, menu.height - d.height - 66 * S))
+    save(menu.resize((1050, 800), Image.LANCZOS), "start")
 
 
 if __name__ == "__main__":

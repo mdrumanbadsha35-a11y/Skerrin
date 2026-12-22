@@ -22,7 +22,7 @@ cargo build --release                   # 1 to 4 minutes (LTO)
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1    # build, then install to .\app and start
 python scripts\make-icon.py             # the logo in every size (plain Python)
 python scripts\pictures.py              # draws docs\pictures again (needs Pillow)
-python scripts\film.py                  # the README's film, link.png and dist\film.mp4 (needs ffmpeg too)
+python scripts\film.py                  # the README's film and link.png (needs Pillow and numpy; with ffmpeg also dist\film.mp4)
 powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 1.2.3 -Notes "..." -Publish
 powershell -ExecutionPolicy Bypass -File scripts\store.ps1      # the Microsoft Store's package, into dist
 ```
@@ -400,6 +400,10 @@ raw BGRA pictures into the folder named in `NP_SHOTS`; `shot::tab` draws a whole
 tab, `shot::landscape` and `shot::app_icon` stand in for real pictures. This is
 the safest way to check a change, and the README's pictures are made like this.
 Never put real content of anybody's PC into pictures, tests or logs.
+
+`scripts\film.py` moves the film's pictures by copies of the app's own numbers
+(springs, page turns, fades): change them there too. The scripts leave out the
+Settings window's pictures, as those change the language for all the others.
 
 Draw a changed tab at the usual width and at the narrowest one (`NP_WIDTH=520`,
 `layout::OPEN_WIDTH_MIN`), and with long values. A hanging island's contents are

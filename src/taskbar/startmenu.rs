@@ -2112,22 +2112,41 @@ mod tests {
         assert_eq!(first_letter("7-Zip").as_deref(), Some("#"));
     }
 
-    #[test]
-    #[ignore = "a picture"]
-    fn picture_start() {
+    /// The menu with made-up apps.
+    fn made_up() -> StartState {
         const NAMES: [&str; 24] = [
             "Calculator", "Calendar", "Camera", "Clock", "Color Management Console", "Database Workbench Community", "Files", "Games",
             "Internationalisation", "Mail", "Maps", "Media Player", "Music", "Notepad", "Paint", "Photos",
             "Remote Desktop Connection", "Settings", "Snipping Tool", "Sound Recorder", "Terminal", "Videos", "Weather", "Writer",
         ];
         let long_ago = Instant::now() - Duration::from_secs(5);
+        let mut s = state_at(0, long_ago);
+        s.all = NAMES.iter().map(|n| StartApp { name: (*n).into(), target: String::new(), key: (*n).into(), tool: false }).collect();
+        s.pinned = s.all[..3].to_vec();
+        s.rebuild_filtered();
+        settle(&mut s, long_ago);
+        s
+    }
+
+    fn paint_made_up(p: &mut Painter, s: &mut StartState) {
         let theme = crate::config::Config::default().active_theme().clone();
+        let glyphs = ['\u{E8EF}', '\u{E787}', '\u{E722}', '\u{E823}', '\u{E790}', '\u{E8B7}', '\u{E715}', '\u{E8D6}'];
+        let tiles = s.layout().tiles.clone();
+        let icons: Vec<_> = tiles
+            .iter()
+            .map(|(i, _)| {
+                let c = Rgba(60 + (i * 37 % 150) as u8, 90 + (i * 53 % 120) as u8, 200 - (i * 29 % 120) as u8, 0xFF);
+                Some(crate::ui::painter::shot::app_icon(p, 96, glyphs[i % glyphs.len()], c))
+            })
+            .collect();
+        paint(p, s, &icons, &theme);
+    }
+
+    #[test]
+    #[ignore = "pictures to look at"]
+    fn picture_start() {
         for (name, scroll, drag) in [("start", 0.0, false), ("start-scrolling", 0.45 * ROW_H, false), ("start-dragging", 1.3 * ROW_H, true)] {
-            let mut s = state_at(0, long_ago);
-            s.all = NAMES.iter().map(|n| StartApp { name: (*n).into(), target: String::new(), key: (*n).into(), tool: false }).collect();
-            s.pinned = s.all[..3].to_vec();
-            s.rebuild_filtered();
-            settle(&mut s, long_ago);
+            let mut s = made_up();
             s.scroll.jump(scroll);
             s.invalidate_layout();
             if drag {
@@ -2136,18 +2155,21 @@ mod tests {
                 s.set_hover(Some(StartHit::App(5)));
                 settle(&mut s, Instant::now());
             }
-            crate::ui::painter::shot::take(name, WIDTH as u32, HEIGHT as u32, |p| {
-                let glyphs = ['\u{E8EF}', '\u{E787}', '\u{E722}', '\u{E823}', '\u{E790}', '\u{E8B7}', '\u{E715}', '\u{E8D6}'];
-                let tiles = s.layout().tiles.clone();
-                let icons: Vec<_> = tiles
-                    .iter()
-                    .map(|(i, _)| {
-                        let c = Rgba(60 + (i * 37 % 150) as u8, 90 + (i * 53 % 120) as u8, 200 - (i * 29 % 120) as u8, 0xFF);
-                        Some(crate::ui::painter::shot::app_icon(p, 96, glyphs[i % glyphs.len()], c))
-                    })
-                    .collect();
-                paint(p, &mut s, &icons, &theme);
-            });
+            crate::ui::painter::shot::take(name, WIDTH as u32, HEIGHT as u32, |p| paint_made_up(p, &mut s));
+        }
+    }
+
+    /// Two turns of the wheel, a picture every 20 ms: the grid's way on its
+    /// spring (`ui/glide.rs`).
+    #[test]
+    #[ignore = "for scripts/film.py"]
+    fn film_start() {
+        for i in 0..20 {
+            let mut s = made_up();
+            let t = 26.0 * 0.02 * i as f32;
+            s.scroll.jump(2.0 * ROW_H * (1.0 - (1.0 + t) * (-t).exp()));
+            s.invalidate_layout();
+            crate::ui::painter::shot::clear(&format!("film-start-{i:03}"), WIDTH as u32, HEIGHT as u32, |p| paint_made_up(p, &mut s));
         }
     }
 }
