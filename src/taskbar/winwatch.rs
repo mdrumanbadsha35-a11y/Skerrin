@@ -7,6 +7,7 @@ use std::cell::Cell;
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, PROPERTYKEY, RECT, WPARAM};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LWIN};
@@ -14,10 +15,10 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     DeregisterShellHookWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, EnumWindows, FindWindowExW, GA_ROOT,
-    GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW,
+    GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, OBJID_WINDOW, PostMessageW,
-    IsIconic, IsZoomed, RegisterShellHookWindow, RegisterWindowMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
-    GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, SwitchToThisWindow, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    IsIconic, IsWindowArranged, IsZoomed, RegisterShellHookWindow, RegisterWindowMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    GetWindowRect, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_TOPMOST, SetWindowPos, SwitchToThisWindow, GW_HWNDNEXT, GetTopWindow, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR, w};
@@ -163,6 +164,29 @@ pub fn task_handles() -> Vec<isize> {
 }
 
 /// Whether the window is minimised.
+/// The one of `windows` used last: Windows keeps them in that order, the ones
+/// in sight before the minimised.
+pub fn topmost(windows: &[isize]) -> Option<isize> {
+    let mut at = unsafe { GetTopWindow(None) }.ok();
+    let mut minimised = None;
+    // There are some hundreds; the bound only guards against a loop.
+    for _ in 0..20_000 {
+        let h = at?;
+        let k = h.0 as isize;
+        if windows.contains(&k) {
+            if !is_minimised(k) {
+                return Some(k);
+            }
+            minimised = minimised.or(Some(k));
+        }
+        at = unsafe { GetWindow(h, GW_HWNDNEXT) }.ok();
+        if at.is_none() {
+            break;
+        }
+    }
+    minimised
+}
+
 pub fn is_minimised(h: isize) -> bool {
     unsafe { IsIconic(HWND(h as *mut _)).as_bool() }
 }
@@ -181,19 +205,68 @@ fn parked_at(left: i32, top: i32) -> bool {
     left <= PARKED_AT && top <= PARKED_AT
 }
 
-/// Brings a window forward, restoring it if minimised or left off-screen. The dock just took
-/// the user's click, so Windows lets us set the foreground.
+/// Brings a window forward, so that it is seen.
 pub fn activate(h: isize) {
+    bring_forward(h);
+    uncover(h);
+}
+
+/// Whether the window at `cover` hides all of the one at `r`.
+fn hides(cover: RectI, r: RectI) -> bool {
+    cover.left <= r.left && cover.top <= r.top && cover.right >= r.right && cover.bottom >= r.bottom
+}
+
+/// A window that is always on top stays over the one just brought forward. When
+/// that is then hidden altogether, the click seemed to do nothing; so the window
+/// over it gives way, and is an ordinary one from then on. One that leaves
+/// something of it in sight was put on top for a reason and stays.
+fn uncover(h: isize) {
+    let hwnd = HWND(h as *mut _);
+    let on_top = |w: HWND| unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+    let place = |w: HWND| {
+        let mut r = windows::Win32::Foundation::RECT::default();
+        unsafe { GetWindowRect(w, &mut r) }.ok().map(|_| RectI { left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+    };
+    let Some(r) = place(hwnd).filter(|_| !on_top(hwnd)) else { return };
+    // Only apps' windows: never a panel of Windows', and none of ours.
+    for w in enum_tasks() {
+        let over = HWND(w.hwnd as *mut _);
+        if w.hwnd != h && on_top(over) && !is_minimised(w.hwnd) && place(over).is_some_and(|c| hides(c, r)) {
+            // Behind a window that isn't always on top, it no longer is either.
+            // Asynchronous: a hung window doesn't hold up the dock.
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+            if let Err(e) = unsafe { SetWindowPos(over, Some(hwnd), 0, 0, 0, 0, flags) } {
+                crate::log::debug(&format!("taskbar: a window stays on top: {e}"));
+            }
+        }
+    }
+}
+
+/// Restores it if minimised or left off-screen. The dock just took the user's
+/// click, so Windows lets us set the foreground.
+fn bring_forward(h: isize) {
     let hwnd = HWND(h as *mut _);
     unsafe {
+        let iconic = IsIconic(hwnd).as_bool();
+        let zoomed = IsZoomed(hwnd).as_bool();
+        let arranged = IsWindowArranged(hwnd).as_bool();
         let parked = is_parked(hwnd);
-        if IsIconic(hwnd).as_bool() || parked {
-            let maximised = parked && IsZoomed(hwnd).as_bool();
+        let method = if iconic || parked {
+            let maximised = parked && zoomed;
             let _ = ShowWindow(hwnd, SW_RESTORE);
             if maximised {
                 let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+                "ShowWindow(SW_RESTORE)+ShowWindow(SW_MAXIMIZE)"
+            } else {
+                "ShowWindow(SW_RESTORE)"
             }
-        }
+        } else {
+            "none(not_iconic)"
+        };
+        crate::log::debug(&format!(
+            "restorediag: activate hwnd=0x{:X} iconic={iconic} zoomed={zoomed} arranged={arranged} parked={parked} method={method}",
+            h as usize
+        ));
         if SetForegroundWindow(hwnd).as_bool() {
             return;
         }
@@ -295,8 +368,19 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 }
 
 pub fn minimize(h: isize) {
+    let hwnd = HWND(h as *mut _);
     unsafe {
-        let _ = ShowWindow(HWND(h as *mut _), SW_MINIMIZE);
+        let t = GetTickCount64();
+        let iconic = IsIconic(hwnd).as_bool();
+        let zoomed = IsZoomed(hwnd).as_bool();
+        let arranged = IsWindowArranged(hwnd).as_bool();
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        crate::log::debug(&format!(
+            "restorediag: t={t}ms minimize hwnd=0x{:X} iconic={iconic} zoomed={zoomed} arranged={arranged} style=0x{style:08X} exstyle=0x{exstyle:08X} method=ShowWindow(SW_MINIMIZE)",
+            h as usize
+        ));
+        let _ = ShowWindow(hwnd, SW_MINIMIZE);
     }
 }
 
@@ -378,7 +462,7 @@ mod tests {
     fn live_a_parked_window_comes_back() {
         use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
         unsafe {
-            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("PixelPerch test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE, 100, 100, 400, 300, None, None, None, None).unwrap();
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Islet test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE, 100, 100, 400, 300, None, None, None, None).unwrap();
             let _ = ShowWindow(h, SW_MAXIMIZE);
             let _ = SetWindowPos(h, None, PARKED_AT, PARKED_AT, 160, 28, SWP_NOZORDER | SWP_NOACTIVATE);
             assert!(is_parked(h) && IsZoomed(h).as_bool(), "set up as reported");
@@ -387,6 +471,54 @@ mod tests {
             let _ = DestroyWindow(h);
             assert!(!parked && zoomed, "parked {parked}, maximised {zoomed}");
         }
+    }
+
+    #[test]
+    fn only_a_window_hidden_altogether_makes_another_give_way() {
+        let r = |left, top, right, bottom| RectI { left, top, right, bottom };
+        assert!(hides(r(-7, -7, 1543, 827), r(40, 38, 1018, 806)));
+        assert!(!hides(r(900, 38, 1200, 400), r(40, 38, 1018, 806)), "a small player over it stays");
+    }
+
+    /// The window that is always on top belongs to a program of its own, as
+    /// ours don't count.
+    #[test]
+    #[ignore = "shows two small windows for a moment"]
+    fn live_a_click_reaches_a_window_behind_one_that_is_always_on_top() {
+        const SHOW: &str = "Add-Type -AssemblyName System.Windows.Forms; $f=New-Object Windows.Forms.Form; $f.StartPosition='Manual'; \
+            $f.SetBounds([int]$env:AT,[int]$env:AT,[int]$env:WIDE,[int]$env:WIDE); $f.TopMost=$env:TOP -eq '1'; $f.Text=$env:NAMED; \
+            $t=New-Object Windows.Forms.Timer; $t.Interval=9000; $t.Add_Tick({$f.Close()}); $t.Start(); [void]$f.ShowDialog()";
+        let show = |name: &str, at: i32, wide: i32, top: &str| {
+            std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", SHOW])
+                .envs([("AT", at.to_string()), ("WIDE", wide.to_string()), ("TOP", top.into()), ("NAMED", name.into())])
+                .spawn()
+                .unwrap()
+        };
+        let mut running = [show("dock test below", 160, 300, "0"), show("dock test above", 100, 460, "1")];
+        let find = |name: &str| {
+            let name = windows::core::HSTRING::from(name);
+            let mut found = None;
+            for _ in 0..200 {
+                found = unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(None, &name) }.ok();
+                if found.is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool()) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            found.expect("it shows")
+        };
+        let (below, above) = (find("dock test below"), find("dock test above"));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let both = [below.0 as isize, above.0 as isize];
+        let before = topmost(&both);
+        uncover(both[0]);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let after = topmost(&both);
+        running.iter_mut().for_each(|p| drop(p.kill()));
+        running.iter_mut().for_each(|p| drop(p.wait()));
+        assert_eq!(before, Some(both[1]), "set up as reported");
+        assert_eq!(after, Some(both[0]), "in sight after the click");
     }
 
     /// Live check on this PC (run with --ignored): counts only, never titles
@@ -426,7 +558,7 @@ mod tests {
 
     #[test]
     fn a_process_that_cannot_be_opened_has_no_app_id() {
-        // PixelPerch itself has a package identity on the owner's PC (for
+        // Islet itself has a package identity on the owner's PC (for
         // notifications), so only processes that can't be opened are
         // certain to have none.
         assert_eq!(process_aumid(0), None);

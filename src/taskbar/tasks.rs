@@ -21,11 +21,11 @@ pub const IGNORED_CLASSES: [&str; 10] = [
     // Start, Search and Windows' other panels (Store apps' windows are
     // ApplicationFrameWindow).
     "Windows.UI.Core.CoreWindow",
-    "PixelPerchBar",
-    "PixelPerchFlyout",
-    "PixelPerchTip",
-    "PixelPerchPeek",
-    "PixelPerchOverlay",
+    "IsletBar",
+    "IsletFlyout",
+    "IsletTip",
+    "IsletPeek",
+    "IsletOverlay",
 ];
 
 /// What the taskbar rules need to know about a window.
@@ -386,19 +386,33 @@ pub enum TaskClick {
     Activate(isize),
     /// Its only window is in front: minimise it.
     Minimize(isize),
-    /// Several windows: let the user pick one.
-    Choose,
+}
+
+/// The click that closed the open Start goes to the app in front, as on
+/// Windows: it must not minimise the window the user wants back.
+pub fn after_start(click: TaskClick, start_was_open: bool) -> TaskClick {
+    match click {
+        TaskClick::Minimize(h) if start_was_open => TaskClick::Activate(h),
+        c => c,
+    }
 }
 
 /// `minimised` asks Windows: a window can still be marked active after it
 /// minimised itself (a fullscreen game losing focus does), and must then come
 /// back rather than be minimised again.
-pub fn click_action(g: &Group, active: Option<isize>, minimised: impl Fn(isize) -> bool) -> TaskClick {
+///
+/// With several windows a click always leads to one: `latest`, the one used
+/// last, or with the app in front already, its next one. Which one exactly is
+/// picked from the previews.
+pub fn click_action(g: &Group, active: Option<isize>, latest: Option<isize>, minimised: impl Fn(isize) -> bool) -> TaskClick {
     match g.windows.as_slice() {
         [] => TaskClick::Launch,
         [only] if Some(*only) == active && !minimised(*only) => TaskClick::Minimize(*only),
         [only] => TaskClick::Activate(*only),
-        _ => TaskClick::Choose,
+        many => match active.and_then(|a| many.iter().position(|w| *w == a)) {
+            Some(i) if !minimised(many[i]) => TaskClick::Activate(many[(i + 1) % many.len()]),
+            _ => TaskClick::Activate(latest.filter(|l| many.contains(l)).unwrap_or(many[0])),
+        },
     }
 }
 
@@ -438,6 +452,13 @@ pub fn shell_event(code: usize, lparam: isize) -> Option<ShellEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_click_that_closes_start_never_minimises_the_app_in_front() {
+        assert_eq!(after_start(TaskClick::Minimize(7), true), TaskClick::Activate(7));
+        assert_eq!(after_start(TaskClick::Minimize(7), false), TaskClick::Minimize(7));
+        assert_eq!(after_start(TaskClick::Launch, true), TaskClick::Launch);
+    }
 
     fn w(h: isize, exe: &str, aumid: Option<&str>) -> TaskWindow {
         TaskWindow { hwnd: h, title: format!("w{h}"), aumid: aumid.map(String::from), exe: exe.into() }
@@ -732,13 +753,16 @@ mod tests {
     }
 
     #[test]
-    fn clicking_a_group_launches_activates_minimises_or_offers_a_choice() {
+    fn clicking_a_group_launches_activates_minimises_or_goes_to_its_next_window() {
         let g = |w: Vec<isize>| Group { key: "k".into(), pin: Some(0), windows: w, flashing: false };
         let up = |_: isize| false;
-        assert_eq!(click_action(&g(vec![]), None, up), TaskClick::Launch);
-        assert_eq!(click_action(&g(vec![5]), Some(9), up), TaskClick::Activate(5));
-        assert_eq!(click_action(&g(vec![5]), Some(5), up), TaskClick::Minimize(5));
-        assert_eq!(click_action(&g(vec![5, 6]), Some(5), up), TaskClick::Choose);
+        assert_eq!(click_action(&g(vec![]), None, None, up), TaskClick::Launch);
+        assert_eq!(click_action(&g(vec![5]), Some(9), None, up), TaskClick::Activate(5));
+        assert_eq!(click_action(&g(vec![5]), Some(5), None, up), TaskClick::Minimize(5));
+        // Several: the one used last, then round.
+        assert_eq!(click_action(&g(vec![5, 6]), Some(9), Some(6), up), TaskClick::Activate(6));
+        assert_eq!(click_action(&g(vec![5, 6]), Some(6), Some(6), up), TaskClick::Activate(5));
+        assert_eq!(click_action(&g(vec![5, 6]), Some(6), None, |h| h == 6), TaskClick::Activate(5));
     }
 
     #[test]
@@ -747,7 +771,7 @@ mod tests {
         // foreground may not move to another task window, so it stays marked
         // active. Clicking its button must bring it back.
         let g = Group { key: "k".into(), pin: None, windows: vec![5], flashing: false };
-        assert_eq!(click_action(&g, Some(5), |h| h == 5), TaskClick::Activate(5));
+        assert_eq!(click_action(&g, Some(5), None, |h| h == 5), TaskClick::Activate(5));
     }
 
     #[test]

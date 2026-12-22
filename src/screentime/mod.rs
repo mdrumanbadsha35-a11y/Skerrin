@@ -63,6 +63,28 @@ impl Log {
         &self.exes
     }
 
+    /// Merges historical usage from `other` into `self` without discarding
+    /// runtime samples already recorded in `self`. Prefers exe paths already
+    /// observed in `self` and trims to the `KEPT` days nearest `today`.
+    pub fn merge(&mut self, other: &Log, today: i64) {
+        for (&day, apps) in &other.days {
+            let dst = self.days.entry(day).or_default();
+            for (name, &ms) in apps {
+                *dst.entry(name.clone()).or_default() += ms;
+            }
+        }
+        for (&day, apps) in &other.behind {
+            let dst = self.behind.entry(day).or_default();
+            for (name, &ms) in apps {
+                *dst.entry(name.clone()).or_default() += ms;
+            }
+        }
+        for (name, exe) in &other.exes {
+            self.exes.entry(name.clone()).or_insert_with(|| exe.clone());
+        }
+        self.forget(today);
+    }
+
     /// Days furthest from today go first, once there are too many. Not simply
     /// the old ones: a PC that starts with a wrong date would lose them all.
     pub fn forget(&mut self, today: i64) {
@@ -198,6 +220,26 @@ mod tests {
         let text = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<Log>(&text).unwrap(), l);
         assert_eq!(serde_json::from_str::<Log>("{}").unwrap(), Log::default());
+    }
+
+    #[test]
+    fn merging_historical_log_preserves_runtime_samples_and_newer_paths() {
+        let mut live = Log::default();
+        live.add(101, &App { name: "a".into(), exe: "C:/new/a.exe".into() }, 5_000);
+        live.add_behind(101, "b", 2_000);
+
+        let mut disk = Log::default();
+        disk.add(100, &App { name: "old".into(), exe: "C:/old.exe".into() }, 10_000);
+        disk.add(101, &App { name: "a".into(), exe: "C:/old/a.exe".into() }, 30_000);
+        disk.add_behind(101, "b", 8_000);
+
+        live.merge(&disk, 101);
+        assert_eq!(live.total(100..=100), 10_000);
+        assert_eq!(live.total(101..=101), 35_000);
+        assert_eq!(live.exe("a"), Some("C:/new/a.exe"));
+        assert_eq!(live.exe("old"), Some("C:/old.exe"));
+        let b = live.apps(101..=101).into_iter().find(|u| u.name == "b").unwrap();
+        assert_eq!((b.front, b.behind), (0, 10_000));
     }
 
     #[test]

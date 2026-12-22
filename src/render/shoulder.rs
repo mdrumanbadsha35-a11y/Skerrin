@@ -6,8 +6,11 @@
 use std::f32::consts::FRAC_PI_2;
 
 use windows::Foundation::Numerics::Vector2;
+use windows::Foundation::TimeSpan;
 use windows::Graphics::{IGeometrySource2D, IGeometrySource2D_Impl};
-use windows::UI::Composition::{CompositionBrush, CompositionPath, Compositor, ContainerVisual, SpriteVisual};
+use windows::UI::Composition::{
+    CompositionBrush, CompositionEasingFunction, CompositionPath, CompositionRoundedRectangleGeometry, Compositor, ContainerVisual, SpriteVisual,
+};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED};
 use windows::Win32::Graphics::Direct2D::{ID2D1Factory, ID2D1Factory1, ID2D1Geometry};
 use windows::Win32::System::WinRT::Graphics::Direct2D::{IGeometrySource2DInterop, IGeometrySource2DInterop_Impl};
@@ -127,13 +130,20 @@ pub struct Shoulders {
     c: Compositor,
     factory: ID2D1Factory1,
     island: ContainerVisual,
+    geometry: CompositionRoundedRectangleGeometry,
     pieces: [Piece; 2],
     size_px: f32,
     edge: Edge,
 }
 
 impl Shoulders {
-    pub fn new(c: &Compositor, factory: &ID2D1Factory1, parent: &ContainerVisual, island: &ContainerVisual) -> Result<Self> {
+    pub fn new(
+        c: &Compositor,
+        factory: &ID2D1Factory1,
+        parent: &ContainerVisual,
+        island: &ContainerVisual,
+        geometry: &CompositionRoundedRectangleGeometry,
+    ) -> Result<Self> {
         let piece = || -> Result<Piece> {
             let root = c.CreateContainerVisual()?;
             root.SetIsVisible(false)?;
@@ -146,7 +156,15 @@ impl Shoulders {
             parent.Children()?.InsertAtBottom(&root)?;
             Ok(Piece { root, backdrop, tint })
         };
-        Ok(Self { c: c.clone(), factory: factory.clone(), island: island.clone(), pieces: [piece()?, piece()?], size_px: 0.0, edge: Edge::Top })
+        Ok(Self {
+            c: c.clone(),
+            factory: factory.clone(),
+            island: island.clone(),
+            geometry: geometry.clone(),
+            pieces: [piece()?, piece()?],
+            size_px: 0.0,
+            edge: Edge::Top,
+        })
     }
 
     pub fn set_brushes(&self, backdrop: &CompositionBrush, tint: Option<&CompositionBrush>) -> Result<()> {
@@ -159,17 +177,49 @@ impl Shoulders {
 
     /// Shows shoulders `s` px wide for a notch on `edge` (0 hides them).
     /// They track the island's animated offset and size through expression
-    /// animations.
-    pub fn set_size(&mut self, edge: Edge, s: f32) -> Result<()> {
+    /// animations, and ramp their opacity smoothly with the island's depth so
+    /// they never jut below a thin slim line or pop in abruptly.
+    pub fn set_size(&mut self, edge: Edge, s: f32, animate: bool, pace: f32) -> Result<()> {
         if s <= 0.0 {
-            for p in &self.pieces {
-                p.root.SetIsVisible(false)?;
+            if self.size_px > 0.0 {
+                for p in &self.pieces {
+                    if animate {
+                        let a = self.c.CreateScalarKeyFrameAnimation()?;
+                        let ease: CompositionEasingFunction = self
+                            .c
+                            .CreateCubicBezierEasingFunction(Vector2 { x: 0.4, y: 0.0 }, Vector2 { x: 0.2, y: 1.0 })?
+                            .cast()?;
+                        a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease)?;
+                        // Fast fade-out clears the corner before the body clip widens into it.
+                        a.SetDuration(TimeSpan { duration: ((55.0 * pace) as i64).max(1) * 10_000 })?;
+                        p.root.StartAnimation(&HSTRING::from("Opacity"), &a)?;
+                    } else {
+                        p.root.StopAnimation(&HSTRING::from("Opacity"))?;
+                        p.root.SetOpacity(0.0)?;
+                        p.root.SetIsVisible(false)?;
+                    }
+                }
+            } else {
+                for p in &self.pieces {
+                    p.root.SetIsVisible(false)?;
+                }
             }
             self.size_px = 0.0;
             return Ok(());
         }
-        if (s - self.size_px).abs() > 0.01 || edge != self.edge {
+        let changed = (s - self.size_px).abs() > 0.01 || edge != self.edge;
+        if changed {
             const EXPR: &str = "Vector3(island.Offset.X + ax * (island.Size.X - s), island.Offset.Y + ay * (island.Size.Y - s), 0)";
+            // Gate opacity on BOTH island depth and body-clip inset so the
+            // translucent shoulders never double-darken over the body during Slim <-> Idle/Expanded.
+            let depth_expr = match edge {
+                Edge::Top | Edge::Bottom => {
+                    "Clamp((island.Size.Y - s) / Max(s, 1.0), 0.0, 1.0) * Clamp((geo.Offset.X - s * 0.5) / Max(s * 0.5, 1.0), 0.0, 1.0)"
+                }
+                Edge::Left | Edge::Right => {
+                    "Clamp((island.Size.X - s) / Max(s, 1.0), 0.0, 1.0) * Clamp((geo.Offset.Y - s * 0.5) / Max(s * 0.5, 1.0), 0.0, 1.0)"
+                }
+            };
             for (i, p) in self.pieces.iter().enumerate() {
                 let first = i == 0;
                 p.root.SetSize(Vector2 { x: s, y: s })?;
@@ -182,12 +232,30 @@ impl Shoulders {
                 a.SetScalarParameter(&HSTRING::from("ax"), ax)?;
                 a.SetScalarParameter(&HSTRING::from("ay"), ay)?;
                 p.root.StartAnimation(&HSTRING::from("Offset"), &a)?;
+
+                let op = self.c.CreateExpressionAnimationWithExpression(&HSTRING::from(depth_expr))?;
+                op.SetReferenceParameter(&HSTRING::from("island"), &self.island)?;
+                op.SetReferenceParameter(&HSTRING::from("geo"), &self.geometry)?;
+                op.SetScalarParameter(&HSTRING::from("s"), s)?;
+                p.root.StartAnimation(&HSTRING::from("Opacity"), &op)?;
             }
             self.size_px = s;
             self.edge = edge;
         }
         for p in &self.pieces {
             p.root.SetIsVisible(true)?;
+        }
+        Ok(())
+    }
+
+    /// Hides shoulders once an animated shrink to `0` has finished fading out.
+    pub fn hide_if_empty(&self) -> Result<()> {
+        if self.size_px <= 0.0 {
+            for p in &self.pieces {
+                p.root.StopAnimation(&HSTRING::from("Opacity"))?;
+                p.root.SetOpacity(0.0)?;
+                p.root.SetIsVisible(false)?;
+            }
         }
         Ok(())
     }

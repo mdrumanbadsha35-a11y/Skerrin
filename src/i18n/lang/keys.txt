@@ -29,6 +29,7 @@ Appearance
 Apps listed in the Task Manager tab
 Apps not kept
 Apps on each screen
+Apps send none until you turn them on there
 Apps show up here once they play something.
 Apps, Windows settings and your files, by name
 Area
@@ -57,9 +58,11 @@ Camera
 Can't be read
 Cancel
 Caps Lock
+Captions
 Cast
 Change
 Changing…
+Charging
 Check for updates
 Checking the link…
 Choose files
@@ -70,6 +73,7 @@ Clear all?
 Clear sky
 Clear unpinned?
 Clear?
+Click again: {}
 Click one to show or hide it in the AI tab
 Click to add
 Clicking an item also pastes it where you were typing
@@ -115,6 +119,7 @@ Ctrl+Shift+S
 Ctrl+Space
 DISK
 Daily
+Dark mode
 Data & about
 Data folder
 Data usage
@@ -144,6 +149,7 @@ Enter opens  ·  Ctrl+Enter shows the folder  ·  Esc closes
 Events from the calendars you use
 Every screen
 Extend
+External display
 Fetched from LRCLIB using only the song title and artist
 File shelf
 Files
@@ -189,6 +195,7 @@ Heavy rain
 Hidden
 Hidden (password). Click to copy it again.
 Hidden on screen and encrypted for your Windows account
+Hide Windows' banners
 Hide in fullscreen
 Hide the dock
 Hides Windows' taskbar while on. Right-click the dock for Show Windows taskbar.
@@ -203,6 +210,7 @@ How thick the line is over maximised windows
 Icon size
 Icon zoom
 Icons grow under the pointer
+Image unavailable
 Images
 In Explorer and on the desktop; arrow keys go on, Space or Esc closes
 In {} days
@@ -216,6 +224,16 @@ Into Word it needs Office or LibreOffice
 Into another format
 Island
 Island in the music's colour
+Islet Settings
+Islet Setup
+Islet is removed
+Islet is running
+Islet is still in use: {}
+Islet is still running and couldn't be closed: {}
+Islet isn't in that folder any more
+Islet needs Windows 11.
+Islet's controls on the island, or Windows' quick settings
+Islet's own dock
 It couldn't be put in that folder: {}
 It couldn't be saved
 It couldn't be started: {}
@@ -227,6 +245,7 @@ Items to keep
 Its level; a click opens the volume, the wheel over it turns it
 Its settings and history are gone too.
 Its settings are kept for the next time.
+Keep awake
 Keep on the shelf
 Keep password copies
 Keep pill
@@ -246,9 +265,11 @@ LibreOffice took too long
 Light
 Line on Show desktop
 Links
+Listening…
 Live captions
 Loading controls…
 Location
+Lock
 Lock screen
 Look for updates
 Looking for apps on this PC…
@@ -256,7 +277,9 @@ Looking outside…
 Looking…
 Looking… Windows may ask for your location first
 Lower shows more of what is behind the island and the dock
+Lyrics
 Lyrics and colours while something plays
+Lyrics on the closed island
 Magnifier
 Main screen
 Make it…
@@ -271,6 +294,7 @@ Microphone mute
 Microphone on the dock
 Minimal
 Mirror Windows notifications in the island
+Mirror on both screens
 Mobile hotspot
 Mobile hotspot isn't available on this connection
 Mono
@@ -312,6 +336,7 @@ No app is playing sound
 No app matches
 No lyrics for this track
 No matches
+No matching apps
 No more fit
 No networks found
 No output device
@@ -344,10 +369,12 @@ Nothing playing
 Nothing to do
 Notification access is off
 Notifications
+Notifications are off in Windows
 Notifications aren't set up: {}. You can do it later in the Notifications tab.
 Notifications couldn't be set up: {}
 Notifications in the island
 Notifications need your permission
+Notifications show only on the island. A banner's own buttons, as on a call, can't be pressed there.
 Notifications: not set up yet: see the Notifications tab
 Notifications: set up
 Ocean
@@ -365,14 +392,15 @@ On the island, 10 minutes before each one starts
 On the left, under “Settings for my calendars”, pick a calendar.
 One moment
 Only icons on the buttons
-Only read: PixelPerch never changes your calendar.
+Only read: Islet never changes your calendar.
 Only that screen's
 Opacity
 Open
 Open Google Calendar's settings with the button below.
+Open Islet when you sign in
 Open Outlook's shared calendar settings with the button below.
-Open PixelPerch when you sign in
 Open Todoist's integration settings with the button below.
+Open Windows Settings
 Open after hovering
 Open config file
 Open corners
@@ -398,23 +426,15 @@ Pick an area or a window, from any app
 Pin to taskbar
 Pinned
 Pinned items are always kept
-PixelPerch Settings
-PixelPerch Setup
-PixelPerch is removed
-PixelPerch is running
-PixelPerch is still in use: {}
-PixelPerch is still running and couldn't be closed: {}
-PixelPerch isn't in that folder any more
-PixelPerch needs Windows 11.
-PixelPerch's controls on the island, or Windows' quick settings
-PixelPerch's own dock
 Player to follow
+Plugged in
 Pop up when Windows' banners are off
 Popup time
 Popups
 Power and battery
 Press Enter to save
 Preview files with Space
+Primary display
 Printers and scanners
 Privacy and security
 Project
@@ -433,8 +453,8 @@ Recovery
 Reminder
 Remote Desktop
 Remove
-Remove PixelPerch
-Remove PixelPerch from this PC?
+Remove Islet
+Remove Islet from this PC?
 Removing. Windows may ask for your permission…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.
 Restart
@@ -454,8 +474,10 @@ Screenshot key
 Screenshot taken
 Scroll over the dock to turn the volume
 Search
+Search apps
 Search key
 Search on the dock
+Search results
 Search the web for “{}”
 Second screen only
 Secured
@@ -477,9 +499,12 @@ Showers
 Shown when you have more than one; a click switches
 Shows when it's muted or in use; a click opens its settings
 Shrink to a thin line so it never covers tabs
+Shut down
 Side
+Sign out
 Sign-in options
 Size
+Sleep
 Snow
 Solid when closed
 Some files are still in use: {}
@@ -533,8 +558,8 @@ The clipboard has no link or program path.
 The closed island stays a thin line; hover it to see the music
 The dock sits in the middle of this edge
 The last ones show here
+The line being sung, beside the cover
 The link didn't answer: check the internet connection, or copy it again.
-The notch already shows the time when nothing is playing
 The one playing
 The picture service didn't answer
 The shelf is full
@@ -560,10 +585,11 @@ This file can't be made into that format
 This file can't be read: {}
 This file couldn't be converted
 This file isn't whole ({} names)
-This is PixelPerch {}
+This is Islet {}
 This is the newest
 This needs Microsoft Office or LibreOffice
 Thunderstorm
+Time and date, while the dock has its full width
 Time's up
 Timer
 To drag out again anywhere
@@ -601,11 +627,13 @@ Update ready
 Updated
 Updates
 Updates come from the Microsoft Store
-Use PixelPerch's taskbar
+Use Islet's taskbar
+Use both as one desktop
 VPN
 Version {}
 Violet
 Voice access
+Voice typing
 Volume
 Volume mixer
 Volume per app
@@ -623,7 +651,7 @@ Whatever you start shows up here
 When a network connects or disconnects
 When nothing is playing
 When several apps have music, the island shows this one
-Where PixelPerch goes
+Where Islet goes
 Where things are kept, and the version
 Which assistants the AI tab shows
 Which monitor shows the island
@@ -639,7 +667,7 @@ Windows Security
 Windows Update
 Windows accent colour
 Windows asks for your permission once
-Windows asks once; PixelPerch then restarts
+Windows asks once; Islet then restarts
 Windows behind don't show through; music colours still do
 Windows blue
 Windows can't read that picture

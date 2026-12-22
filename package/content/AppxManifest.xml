@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Sparse package: gives pixelperch.exe a package identity (needed to read
+<!-- Sparse package: gives islet.exe a package identity (needed to read
      Windows notifications) while the exe keeps running from its own folder. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -8,10 +8,10 @@
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap uap3 uap10 rescap">
-  <Identity Name="PixelPerch.Personal" Publisher="CN=PixelPerch Dev" Version="1.0.2.0" ProcessorArchitecture="x64" />
+  <Identity Name="Islet.Personal" Publisher="CN=Islet Dev" Version="1.0.2.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>PixelPerch</DisplayName>
-    <PublisherDisplayName>PixelPerch Dev</PublisherDisplayName>
+    <DisplayName>Islet</DisplayName>
+    <PublisherDisplayName>Islet Dev</PublisherDisplayName>
     <Logo>Assets\logo.png</Logo>
     <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
   </Properties>
@@ -27,9 +27,9 @@
     <uap3:Capability Name="userNotificationListener" />
   </Capabilities>
   <Applications>
-    <Application Id="PixelPerch" Executable="pixelperch.exe"
+    <Application Id="Islet" Executable="islet.exe"
                  uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
-      <uap:VisualElements DisplayName="PixelPerch" Description="PixelPerch island"
+      <uap:VisualElements DisplayName="Islet" Description="Islet island"
                           BackgroundColor="transparent" Square150x150Logo="Assets\logo.png"
                           Square44x44Logo="Assets\logo44.png" AppListEntry="none" />
     </Application>

@@ -184,7 +184,7 @@ class Film:
         logo = Image.open(os.path.join(ROOT, "package", "content", "Assets", "logo.png")).convert("RGBA").resize((76 * S, 76 * S), Image.LANCZOS)
         layer = Image.new("RGBA", img.size)
         layer.paste(logo, ((img.width - logo.width) // 2, 108 * S), logo)
-        layer.alpha_composite(self.words("PixelPerch", font(BOLD, 44)), (0, 196 * S))
+        layer.alpha_composite(self.words("Islet", font(BOLD, 44)), (0, 196 * S))
         layer.alpha_composite(self.words("Free and open source. One small download.", font(FONT, 21)), (0, 246 * S))
         layer = faded(layer, k)
         img.paste(layer, (0, 0), layer)
@@ -217,7 +217,7 @@ def link_picture(made):
     put(img, smaller(d, 0.62), shape, ((1280 - shape.width) // 2, 0))
     d = smaller(made["dock"], 0.8)
     put(img, d, floating(d.width, d.height, 22), ((1280 - d.width) // 2, 640 - d.height - 18))
-    for text, f, y in [("PixelPerch", ImageFont.truetype(BOLD, 76), 404), ("A Dynamic Island and a glass dock for Windows 11", ImageFont.truetype(FONT, 33), 474)]:
+    for text, f, y in [("Islet", ImageFont.truetype(BOLD, 76), 404), ("A Dynamic Island and a glass dock for Windows 11", ImageFont.truetype(FONT, 33), 474)]:
         soft = Image.new("RGBA", img.size)
         ImageDraw.Draw(soft).text((640, y), text, font=f, fill=(0, 0, 0, 170), anchor="mm")
         soft = soft.filter(ImageFilter.GaussianBlur(10))

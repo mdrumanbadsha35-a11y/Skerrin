@@ -1,7 +1,8 @@
 //! The Quick Controls tab, laid out like Windows' quick settings: volume
-//! (with the output device) and brightness on the left, two pages of
-//! tiles on the right, battery and a settings button underneath. The work
-//! runs on a service thread that exists only while the tab is open.
+//! (with the output device) and brightness on the left, pages of
+//! tiles on the right. The line underneath has the time, the date, the battery
+//! and a settings button. The work runs on a
+//! service thread that exists only while the tab is open.
 
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
@@ -9,12 +10,14 @@ use super::access::AccessItem;
 use super::bluetooth;
 use super::project::{self, ProjectMode};
 use super::service::{ControlAction, ControlsState, DetailKind, Service};
-use super::system::KEYS_CAST;
+use super::system::{BatteryNote, KEYS_CAST, KEYS_DESKTOP, KEYS_VOICE};
+use crate::taskbar::startmenu::PowerAction;
 use crate::i18n::{tr, trf};
 use crate::config::{Rgba, Theme};
 use crate::events::AppEvent;
 use crate::layout::RectF;
 use crate::panels::{Ctx, Panel, PanelId};
+use crate::ui::battery;
 use crate::ui::hit::{Action, HitRegion};
 use crate::ui::painter::{Align, Painter, TextStyle};
 
@@ -26,7 +29,7 @@ pub enum Slider {
     App(usize),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TileId {
     Wifi,
     Bluetooth,
@@ -40,6 +43,12 @@ pub enum TileId {
     Cast,
     Project,
     Mic,
+    KeepAwake,
+    DarkMode,
+    VoiceTyping,
+    ShowDesktop,
+    Lock,
+    Sleep,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +69,8 @@ pub enum CtlAction {
     /// The tile's › part, or a tile that opens something.
     More(TileId),
     Page(usize),
+    /// A part of the foot: the page that says more.
+    Go(&'static str),
     Settings,
     /// Back from an in-island page to the tiles.
     Back,
@@ -280,10 +291,14 @@ pub struct TileSpec {
     pub kind: TileKind,
 }
 
-pub const TILES_PER_PAGE: usize = 6;
+/// Tiles side by side, and the rows of them on a page: more looked crammed.
+const TILE_COLS: usize = 3;
+const TILE_ROWS: usize = 2;
 /// Slider updates go out at most this often while dragging (~30 Hz).
 const SEND_EVERY_MS: u64 = 33;
 const GAP: f32 = 8.0;
+/// Gap separating the left cards column from the right tile grid.
+const SECTION_GAP: f32 = 12.0;
 /// The round button or icon at the top of the volume and brightness cards.
 const CARD_ICON: f32 = 26.0;
 const CARD_GLYPH: f32 = 12.0;
@@ -298,17 +313,22 @@ const VOLUME_CARD_H: f32 = CARD_PAD + CARD_ICON + ROW_GAP + BAR_H + ROW_GAP + CH
 const BRIGHTNESS_BODY_H: f32 = CARD_ICON + ROW_GAP + BAR_H;
 const CARD_RADIUS: f32 = 14.0;
 const TILE_RADIUS: f32 = 10.0;
-const LABEL_H: f32 = 20.0;
+const LABEL_H: f32 = 18.0;
 /// A quick tile's button is never taller than this, so a big island keeps
 /// short, wide buttons like Windows' quick settings (#57).
 const TILE_BTN_MAX_H: f32 = 48.0;
-/// Between the two rows of tiles (the label sits under each button).
-const TILE_ROW_GAP: f32 = 6.0;
+/// Between the rows of tiles (the label sits under each button).
+const TILE_ROW_GAP: f32 = 5.0;
+/// Never further apart than this, however tall the island is.
+const TILE_ROW_GAP_MAX: f32 = 16.0;
+/// The line under everything: the time, the date and the battery.
+const STRIP_H: f32 = 28.0;
+const CHIP_RADIUS: f32 = 10.0;
 const FOOT_H: f32 = 22.0;
 /// The button under an empty page's text.
 const HELP_W: f32 = 120.0;
 const HELP_H: f32 = 28.0;
-const DOTS_W: f32 = 14.0;
+const DOTS_W: f32 = 15.0;
 const ROW_H: f32 = 28.0;
 const OUTPUT_ROW_H: f32 = 25.0;
 const OUTPUT_GAP: f32 = 2.0;
@@ -335,15 +355,6 @@ const GLYPH_APPS: char = '\u{E71D}';
 const GLYPH_CHECK: char = '\u{E73E}';
 const GLYPH_GEAR: char = '\u{E713}';
 const GLYPH_REFRESH: char = '\u{E72C}';
-const GLYPH_BATTERY_FULL: char = '\u{E83F}';
-const GLYPH_BATTERY_0: u32 = 0xE850;
-const GLYPH_CHARGING_0: u32 = 0xE85A;
-const GLYPH_CHARGING_9: char = '\u{E83E}';
-const GLYPH_CHARGING_FULL: char = '\u{EA93}';
-/// A charging battery is green, as on a phone; darker on a light theme,
-/// where the bright one would be faint.
-const CHARGING: Rgba = Rgba(0x34, 0xC7, 0x59, 0xFF);
-const CHARGING_ON_LIGHT: Rgba = Rgba(0x24, 0x8A, 0x3D, 0xFF);
 
 /// Whether a slider value goes out now: always on release, otherwise at
 /// most every `SEND_EVERY_MS`.
@@ -375,7 +386,8 @@ fn switch(v: Option<bool>) -> TileState {
     }
 }
 
-/// The tiles in Windows' order (Microphone last), as the state shows them.
+/// The tiles in Windows' order, then Microphone and our own, as the state
+/// shows them.
 pub fn tiles(st: &ControlsState) -> Vec<TileSpec> {
     let t = |id, glyph, label: &str, state, kind| TileSpec { id, glyph, label: label.to_string(), state, kind };
     let wifi_label = st.wifi_name.as_deref().filter(|_| st.wifi == Some(true)).unwrap_or(tr("Wi-Fi"));
@@ -396,6 +408,12 @@ pub fn tiles(st: &ControlsState) -> Vec<TileSpec> {
         t(TileId::Cast, '\u{EC15}', tr("Cast"), TileState::Off, TileKind::Open(true)),
         t(TileId::Project, '\u{EBC6}', tr("Project"), TileState::Off, TileKind::Open(true)),
         t(TileId::Mic, if st.mic_muted == Some(true) { '\u{EC54}' } else { '\u{E720}' }, tr("Microphone"), mic, TileKind::Switch),
+        t(TileId::KeepAwake, '\u{EC32}', tr("Keep awake"), switch(Some(st.keep_awake)), TileKind::Switch),
+        t(TileId::DarkMode, '\u{E793}', tr("Dark mode"), switch(st.dark_mode), TileKind::Switch),
+        t(TileId::VoiceTyping, '\u{F12E}', tr("Voice typing"), TileState::Off, TileKind::Open(false)),
+        t(TileId::ShowDesktop, '\u{E7F4}', tr("Show desktop"), TileState::Off, TileKind::Open(false)),
+        t(TileId::Lock, PowerAction::Lock.glyph(), tr("Lock"), TileState::Off, TileKind::Open(false)),
+        t(TileId::Sleep, '\u{E823}', tr("Sleep"), TileState::Off, TileKind::Open(false)),
     ]
 }
 
@@ -425,7 +443,24 @@ fn flip(st: &mut ControlsState, id: TileId) -> Option<ControlAction> {
             st.live_captions = !st.live_captions;
             ControlAction::LiveCaptions(st.live_captions)
         }
+        TileId::KeepAwake => {
+            st.keep_awake = !st.keep_awake;
+            ControlAction::KeepAwake(st.keep_awake)
+        }
+        TileId::DarkMode => ControlAction::DarkMode(toggle(&mut st.dark_mode)?),
         TileId::Accessibility | TileId::Cast | TileId::Project => return None,
+        TileId::VoiceTyping | TileId::ShowDesktop | TileId::Lock | TileId::Sleep => return None,
+    })
+}
+
+/// What a tile that is neither a switch nor a page does when clicked.
+fn at_once(id: TileId) -> Option<ControlAction> {
+    Some(match id {
+        TileId::VoiceTyping => ControlAction::Keys(KEYS_VOICE),
+        TileId::ShowDesktop => ControlAction::Keys(KEYS_DESKTOP),
+        TileId::Lock => ControlAction::Power(PowerAction::Lock),
+        TileId::Sleep => ControlAction::Power(PowerAction::Sleep),
+        _ => return None,
     })
 }
 
@@ -440,30 +475,6 @@ pub(crate) fn volume_glyph(level: f32, muted: bool) -> char {
     GLYPH_VOLUME[((level * 3.0).ceil() as usize).min(3)]
 }
 
-pub(crate) fn battery_glyph(pct: u8, charging: bool) -> char {
-    let tenth = ((f32::from(pct) / 10.0).round() as u32).min(10);
-    let pick = |base: u32| char::from_u32(base + tenth).unwrap_or(GLYPH_BATTERY_FULL);
-    match (charging, tenth) {
-        (false, 10) => GLYPH_BATTERY_FULL,
-        (false, _) => pick(GLYPH_BATTERY_0),
-        (true, 10) => GLYPH_CHARGING_FULL,
-        (true, 9) => GLYPH_CHARGING_9,
-        (true, _) => pick(GLYPH_CHARGING_0),
-    }
-}
-
-/// The battery icon's colour: green while it charges, else the text's.
-pub(crate) fn battery_color(charging: bool, theme: &Theme) -> Rgba {
-    let Rgba(r, g, b, _) = theme.text;
-    // Dark text means a light theme.
-    let on_light = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b) < 128.0;
-    match (charging, on_light) {
-        (false, _) => theme.text,
-        (true, false) => CHARGING,
-        (true, true) => CHARGING_ON_LIGHT,
-    }
-}
-
 fn tick_ms() -> u64 {
     unsafe { GetTickCount64() }
 }
@@ -471,9 +482,31 @@ fn tick_ms() -> u64 {
 fn fade(c: Rgba, a: u8) -> Rgba {
     Rgba(c.0, c.1, c.2, a)
 }
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round().clamp(0.0, 255.0) as u8
+}
 
-fn pages(n: usize) -> usize {
-    n.div_ceil(TILES_PER_PAGE).max(1)
+fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    Rgba(lerp_u8(a.0, b.0, t), lerp_u8(a.1, b.1, t), lerp_u8(a.2, b.2, t), lerp_u8(a.3, b.3, t))
+}
+
+fn contains(r: RectF, x: f32, y: f32) -> bool {
+    x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+}
+
+/// "3 h 10 min", "Charging", or nothing when Windows doesn't know.
+fn battery_text(note: BatteryNote) -> Option<String> {
+    match note {
+        BatteryNote::None => None,
+        BatteryNote::Left(m) if m < 60 => Some(trf("{} min", &[&m])),
+        BatteryNote::Left(m) => Some(trf("{} h {} min", &[&(m / 60), &(m % 60)])),
+        BatteryNote::Charging => Some(tr("Charging").into()),
+        BatteryNote::PluggedIn => Some(tr("Plugged in").into()),
+    }
+}
+
+fn pages(n: usize, per_page: usize) -> usize {
+    n.div_ceil(per_page.max(1)).max(1)
 }
 
 pub struct ControlsPanel {
@@ -487,19 +520,42 @@ pub struct ControlsPanel {
     apps_scroll: f32,
     over_left: bool,
     left_end_x: f32,
+    vol_rect: RectF,
+    bright_rect: RectF,
+    hover_pt: (f32, f32),
+    tile_mix: std::collections::HashMap<TileId, f32>,
+    last_anim: Option<std::time::Instant>,
+    animating: bool,
+    vol_vis: Option<f32>,
+ bright_vis: Option<f32>,
+ pending_vol: Option<f32>,
+ pending_bright: Option<f32>,
     page: usize,
-    /// Where the pages are scrolled to while the wheel glides between them
-    /// (DIP); none when the page is simply the one chosen.
     page_scroll: Option<f32>,
+    page_h: f32,
+    per_page: usize,
+    glide_req: Option<crate::ui::glide::Request>,
+    /// Interactive press targets recorded during the last draw (split tiles,
+    /// Project cards, and submenu controls) for tactile pressed feedback.
+    press_targets: Vec<(RectF, CtlAction)>,
+    /// Currently pressed control: `(rect, action, pointer_inside)`.
+    pressed: Option<(RectF, CtlAction, bool)>,
+    /// Cached ordered tile specs, rebuilt only when `state` changes so scroll
+    /// frames allocate zero `Vec`/`String` objects.
+    cached_tiles: Vec<TileSpec>,
+    tiles_dirty: bool,
     detail: Option<DetailKind>,
     detail_scroll: f32,
-    /// A network or device being connected (cleared by the next state).
     pending: Option<String>,
 }
 
 impl ControlsPanel {
     pub fn new() -> Self {
         ControlsPanel {
+            vol_vis: None,
+         bright_vis: None,
+         pending_vol: None,
+         pending_bright: None,
             service: None,
             state: None,
             dragging: None,
@@ -510,8 +566,21 @@ impl ControlsPanel {
             apps_scroll: 0.0,
             over_left: false,
             left_end_x: 0.0,
+            vol_rect: RectF::default(),
+            bright_rect: RectF::default(),
+            hover_pt: (0.0, 0.0),
+            tile_mix: std::collections::HashMap::new(),
+            last_anim: None,
+            animating: false,
             page: 0,
             page_scroll: None,
+            page_h: 0.0,
+            per_page: TILE_COLS * TILE_ROWS,
+            glide_req: None,
+            press_targets: Vec::new(),
+            pressed: None,
+            cached_tiles: Vec::new(),
+            tiles_dirty: true,
             detail: None,
             detail_scroll: 0.0,
             pending: None,
@@ -564,6 +633,87 @@ impl ControlsPanel {
         self.act(ControlAction::OutputDevice(id));
         true
     }
+    fn step_anim(&mut self, st: &ControlsState, tile_specs: &[TileSpec]) {
+     let now = std::time::Instant::now();
+     let dt = if self.animating {
+         self.last_anim.map_or(0.008, |t| now.duration_since(t).as_secs_f32()).clamp(0.0, 0.05)
+     } else {
+         0.008
+     };
+     self.last_anim = Some(now);
+     let tile_step = 1.0 - (-10.0 * dt).exp();
+     let slider_step = 1.0 - (-14.0 * dt).exp();
+     self.animating = false;
+
+     // Smooth tile on/off color fade
+     for t in tile_specs {
+         let target = if t.state == TileState::On { 1.0 } else { 0.0 };
+         let v = self.tile_mix.entry(t.id).or_insert(target);
+         if (*v - target).abs() > 0.005 {
+             *v += (target - *v) * tile_step;
+             if (*v - target).abs() <= 0.005 {
+                 *v = target;
+             } else {
+                 self.animating = true;
+             }
+         }
+     }
+
+     // Smooth Volume slider glide
+     if let Some((target, _)) = st.volume {
+         if matches!(self.dragging, Some((Slider::Volume, _))) {
+             self.vol_vis = Some(target);
+         } else {
+             let v = self.vol_vis.get_or_insert(target);
+             if (*v - target).abs() > 0.002 {
+                 *v += (target - *v) * slider_step;
+                 if (*v - target).abs() <= 0.002 {
+                     *v = target;
+                 } else {
+                     self.animating = true;
+                 }
+             }
+         }
+     }
+
+     // Smooth Brightness slider glide
+     if let Some(target) = st.brightness {
+         if matches!(self.dragging, Some((Slider::Brightness, _))) {
+             self.bright_vis = Some(target);
+         } else {
+             let v = self.bright_vis.get_or_insert(target);
+             if (*v - target).abs() > 0.002 {
+                 *v += (target - *v) * slider_step;
+                 if (*v - target).abs() <= 0.002 {
+                     *v = target;
+                 } else {
+                     self.animating = true;
+                 }
+             }
+         }
+     }
+
+     // Flush throttled wheel updates once 33ms has elapsed
+     let tick = tick_ms();
+     if let Some(v) = self.pending_vol {
+         if should_send(self.last_send, tick, false) {
+             self.act(ControlAction::Volume(v));
+             self.last_send = Some(tick);
+             self.pending_vol = None;
+         } else {
+             self.animating = true;
+         }
+     }
+     if let Some(b) = self.pending_bright {
+         if should_send(self.last_send, tick, false) {
+             self.act(ControlAction::Brightness(b));
+             self.last_send = Some(tick);
+             self.pending_bright = None;
+         } else {
+             self.animating = true;
+         }
+     }
+ }
 
     fn draw_volume(&self, p: &mut Painter, r: RectF, st: &ControlsState, hits: &mut Vec<HitRegion>) {
         let theme = p.theme.clone();
@@ -579,17 +729,19 @@ impl ControlsPanel {
         }
         heading(p, r, btn, tr("Volume"), has.then(|| percent(level)).as_deref());
         let bar = RectF { x: r.x + 14.0, y: btn.y + btn.h + ROW_GAP, w: r.w - 28.0, h: BAR_H };
-        draw_slider(p, bar, level, has && !muted, Slider::Volume, has, hits);
+        draw_slider(p, bar, self.vol_vis.unwrap_or(level), has && !muted, Slider::Volume, has, hits);
         let chip = RectF { x: r.x + CARD_PAD, y: bar.y + bar.h + ROW_GAP, w: r.w - 2.0 * CARD_PAD - APPS_BTN - 6.0, h: CHIP_H };
         if chip.y + chip.h > r.y + r.h {
             return;
         }
         let apps = RectF { x: chip.x + chip.w + 6.0, w: APPS_BTN, ..chip };
         p.round_rect(apps, 12.0, fade(theme.text, 0x10));
+        p.round_rect_stroke(apps, 12.0, 1.0, Rgba(0xFF, 0xFF, 0xFF, 0x14));
         p.icon(GLYPH_APPS, apps, 11.0, theme.subtext);
         hits.push(HitRegion { rect: apps, action: Action::Ctl(CtlAction::ShowApps), drag: false });
         let name = st.outputs.iter().find(|o| o.default).map_or(tr("No output device"), |o| o.name.as_str());
         p.round_rect(chip, 12.0, fade(theme.text, 0x10));
+        p.round_rect_stroke(chip, 12.0, 1.0, Rgba(0xFF, 0xFF, 0xFF, 0x14));
         p.icon(GLYPH_SPEAKERS, RectF { w: 26.0, ..chip }, 11.0, theme.subtext);
         let t = TextStyle { size: 11.5, color: theme.subtext, ..TextStyle::default() };
         p.text(name, RectF { x: chip.x + 26.0, w: chip.w - 50.0, ..chip }, &t);
@@ -625,7 +777,7 @@ impl ControlsPanel {
         }
         let bar = RectF { x: r.x + 14.0, y: ico.y + ico.h + ROW_GAP, w: r.w - 28.0, h: BAR_H };
         if has {
-            draw_slider(p, bar, level, true, Slider::Brightness, true, hits);
+            draw_slider(p, bar, self.bright_vis.unwrap_or(level), true, Slider::Brightness, true, hits);
         } else {
             let t = TextStyle { size: 11.5, color: theme.subtext, ..TextStyle::default() };
             p.text(tr("Not adjustable on this screen"), bar, &t);
@@ -691,7 +843,7 @@ impl ControlsPanel {
         let mut y = body.y - self.apps_scroll;
         for (i, a) in st.apps.iter().enumerate() {
             if y + APP_ROW_H >= body.y && y <= body.y + body.h {
-                p.text(&a.name, RectF { x: body.x, y, w: body.w, h: 16.0 }, &name);
+                p.text_smooth(&a.name, RectF { x: body.x, y, w: body.w, h: 16.0 }, &name);
                 let bar = RectF { x: body.x, y: y + 17.0, w: body.w, h: 16.0 };
                 draw_slider(p, bar, a.level, !a.muted, Slider::App(i), true, hits);
             }
@@ -701,22 +853,54 @@ impl ControlsPanel {
         clip_hits(hits, first_hit, body);
     }
 
-    fn draw_footer(&self, p: &mut Painter, r: RectF, st: &ControlsState, hits: &mut Vec<HitRegion>) {
+    /// The time, the date and the battery, along the bottom.
+    fn draw_strip(&self, p: &mut Painter, r: RectF, st: &ControlsState, hits: &mut Vec<HitRegion>) {
         let theme = p.theme.clone();
-        let mut x = r.x + 4.0;
-        if let Some((pct, charging)) = st.battery {
-            p.icon(battery_glyph(pct, charging), RectF { x, w: 22.0, ..r }, 13.0, battery_color(charging, &theme));
-            let t = TextStyle { size: 12.0, weight: 600, color: theme.text, mono: true, ..TextStyle::default() };
-            p.text(&format!("{pct}%"), RectF { x: x + 26.0, w: 44.0, ..r }, &t);
-            x += 74.0;
-        }
+        let mut part = |p: &mut Painter, rect: RectF, a: CtlAction| {
+            p.light_as(rect, CHIP_RADIUS);
+            hits.push(HitRegion { rect, action: Action::Ctl(a), drag: false });
+        };
+        let gear = RectF { x: r.x + r.w - r.h, w: r.h, ..r };
+        chip(p, gear);
+        p.icon(GLYPH_GEAR, gear, 13.0, theme.text);
+        part(p, gear, CtlAction::Settings);
+        let r = RectF { w: r.w - r.h - GAP, ..r };
+        // What went wrong takes the place of the rest for a moment.
         if let Some(e) = &st.error {
-            let t = TextStyle { size: 11.0, color: DANGER, ..TextStyle::default() };
-            p.text(tr(e), RectF { x, w: r.x + r.w - x - 30.0, ..r }, &t);
+            let t = TextStyle { size: 11.5, color: DANGER, ..TextStyle::default() };
+            return p.text(tr(e), RectF { x: r.x + CARD_PAD, w: r.w - 2.0 * CARD_PAD, ..r }, &t);
         }
-        let gear = RectF { x: r.x + r.w - 26.0, w: 26.0, ..r };
-        p.icon(GLYPH_GEAR, gear, 13.0, theme.subtext);
-        hits.push(HitRegion { rect: gear, action: Action::Ctl(CtlAction::Settings), drag: false });
+        let quiet = TextStyle { size: 12.0, color: theme.subtext, ..TextStyle::default() };
+        let strong = TextStyle { size: 12.0, weight: 600, color: theme.text, ..TextStyle::default() };
+
+        let (time, day) = &st.clock;
+        let big = TextStyle { size: 16.0, ..strong.clone() };
+        let (time_w, day_w) = (p.text_width(time, &big).ceil() + 1.0, p.text_width(day, &quiet).ceil() + 1.0);
+        let x = r.x + CARD_PAD;
+        p.text(time, RectF { x, w: time_w, ..r }, &big);
+        p.text(day, RectF { x: x + time_w + GAP, y: r.y + 1.0, w: day_w, ..r }, &quiet);
+        let clock = RectF { w: time_w + GAP + day_w + 2.0 * CARD_PAD, ..r };
+        part(p, clock, CtlAction::Go("ms-settings:dateandtime"));
+
+        // From the right: what there is to say about the battery, its level
+        // and the battery itself.
+        let Some((pct, plugged)) = st.battery else { return };
+        let level = format!("{pct}%");
+        let level_w = p.text_width(&level, &strong).ceil() + 1.0;
+        let bare = 2.0 * CARD_PAD + battery::WIDTH + 6.0 + level_w;
+        let note = battery_text(st.battery_note).map(|n| (p.text_width(&n, &quiet).ceil() + 1.0, n));
+        // Only whole: "3 h 1…" would be wrong.
+        let note = note.filter(|(w, _)| clock.w + GAP + bare + 6.0 + w <= r.w);
+        let w = bare + note.as_ref().map_or(0.0, |(w, _)| w + 6.0);
+        let cell = RectF { x: r.x + r.w - w, w, ..r };
+        let x = cell.x + CARD_PAD;
+        battery::draw(p, RectF { x, w: battery::WIDTH, ..r }, pct, plugged);
+        let x = x + battery::WIDTH + 6.0;
+        p.text(&level, RectF { x, w: level_w, ..r }, &strong);
+        if let Some((w, note)) = note {
+            p.text(&note, RectF { x: x + level_w + 6.0, w, ..r }, &quiet);
+        }
+        part(p, cell, CtlAction::Go("ms-settings:powersleep"));
     }
 
     fn open_detail(&mut self, kind: DetailKind) -> bool {
@@ -779,11 +963,18 @@ impl ControlsPanel {
     }
 
     fn draw_detail(&mut self, p: &mut Painter, area: RectF, kind: DetailKind, st: &ControlsState, hits: &mut Vec<HitRegion>) {
+        if kind == DetailKind::Project {
+            return self.draw_project_detail(p, area, st, hits);
+        }
         let theme = p.theme.clone();
+        let dark = theme.text.0 > 0x80;
         let head = RectF { h: HEAD_H, ..area };
         let back = RectF { w: 30.0, ..head };
-        p.round_rect(back, 10.0, fade(theme.text, 0x10));
+        let back_pressed = self.is_pressed(&CtlAction::Back);
+        p.round_rect(back, 10.0, fade(theme.text, if back_pressed { 0x1A } else { 0x10 }));
+        p.round_rect_stroke(back, 10.0, 1.0, if dark { Rgba(0xFF, 0xFF, 0xFF, 0x1A) } else { Rgba(0x00, 0x00, 0x00, 0x14) });
         p.icon(GLYPH_BACK, back, 11.0, theme.text);
+        self.press_targets.push((back, CtlAction::Back));
         hits.push(HitRegion { rect: back, action: Action::Ctl(CtlAction::Back), drag: false });
         let t = TextStyle { size: 13.5, weight: 700, color: theme.text, ..TextStyle::default() };
         p.text(detail_title(kind), RectF { x: head.x + 40.0, w: 200.0, ..head }, &t);
@@ -830,11 +1021,16 @@ impl ControlsPanel {
             hits.push(HitRegion { rect: b, action: Action::Ctl(CtlAction::Help), drag: false });
             return;
         }
-        let total = rows.len() as f32 * (DETAIL_ROW_H + 4.0);
+        let total = if rows.is_empty() { 0.0 } else { rows.len() as f32 * (DETAIL_ROW_H + 4.0) - 4.0 };
         self.detail_scroll = self.detail_scroll.clamp(0.0, (total - list.h).max(0.0));
-        crate::ui::scroll::report(list, self.detail_scroll, total, false, WHEEL_STEP);
+        // Place the thin scrollbar cleanly in the outer right gutter (10 DIP outside
+        // the row cards inside PANEL_INSET) so it never crowds or grabs row buttons.
+        let scroll_view = RectF { w: list.w + 10.0, ..list };
+        crate::ui::scroll::report(scroll_view, self.detail_scroll, total, false, WHEEL_STEP);
         let first_hit = hits.len();
-        p.push_clip(list);
+        // Expand horizontal clip by 1 DIP so 1px row borders never clip at fractional DPI
+        // while keeping vertical clipping exact to `list`.
+        p.push_clip(RectF { x: list.x - 1.0, w: list.w + 2.0, ..list });
         let mut y = list.y - self.detail_scroll;
         for r in &rows {
             let rr = RectF { x: list.x, y, w: list.w, h: DETAIL_ROW_H };
@@ -844,14 +1040,119 @@ impl ControlsPanel {
             y += DETAIL_ROW_H + 4.0;
         }
         p.pop_clip();
-        // Rows scrolled out of view must not take clicks.
-        let tail: Vec<HitRegion> = hits.split_off(first_hit);
-        hits.extend(tail.into_iter().filter(|h| h.rect.y + h.rect.h > list.y && h.rect.y < list.y + list.h));
+        // Rows scrolled out of view are clipped cleanly to `list`.
+        clip_hits(hits, first_hit, list);
     }
 
-    fn draw_tiles(&mut self, p: &mut Painter, r: RectF, st: &ControlsState, hits: &mut Vec<HitRegion>) {
-        let all = present_first(tiles(st));
-        let n_pages = pages(all.len());
+    /// Dedicated glass 2×2 card layout for the Project display submenu so all
+    /// four modes sit cleanly in view without scrolling.
+    fn draw_project_detail(&mut self, p: &mut Painter, area: RectF, st: &ControlsState, hits: &mut Vec<HitRegion>) {
+        let theme = p.theme.clone();
+        let dark = theme.text.0 > 0x80;
+        let border_subtle = if dark { Rgba(0xFF, 0xFF, 0xFF, 0x1A) } else { Rgba(0x00, 0x00, 0x00, 0x14) };
+
+        // Header: frosted glass Back button + title + quiet active-mode badge.
+        let head_h = 28.0;
+        let head = RectF { h: head_h, ..area };
+        let back = RectF { w: head_h, ..head };
+        let back_pressed = self.is_pressed(&CtlAction::Back);
+        p.round_rect(back, 9.0, fade(theme.text, if back_pressed { 0x1C } else { 0x11 }));
+        if dark {
+            p.sheen(back, 9.0, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 10);
+        }
+        p.round_rect_stroke(back, 9.0, 1.0, border_subtle);
+        p.icon(GLYPH_BACK, back, 11.0, theme.text);
+        p.light_as(back, 9.0);
+        self.press_targets.push((back, CtlAction::Back));
+        hits.push(HitRegion { rect: back, action: Action::Ctl(CtlAction::Back), drag: false });
+
+        let title_st = TextStyle { size: 13.5, weight: 700, color: theme.text, ..TextStyle::default() };
+        p.text(detail_title(DetailKind::Project), RectF { x: head.x + head_h + 10.0, w: 180.0, ..head }, &title_st);
+
+        if let Some(active_mode) = st.project {
+            let badge_st = TextStyle { size: 11.0, weight: 500, color: theme.subtext, align: Align::Left, ..TextStyle::default() };
+            let text = project::label(active_mode);
+            let tw = p.text_width(text, &badge_st).ceil();
+            let bw = (tw + 24.0).min(area.w * 0.48);
+            let badge = RectF { x: head.x + head.w - bw, y: head.y + (head_h - 22.0) * 0.5, w: bw, h: 22.0 };
+            p.round_rect(badge, 11.0, fade(theme.text, if dark { 0x0D } else { 0x09 }));
+            p.round_rect_stroke(badge, 11.0, 1.0, if dark { Rgba(0xFF, 0xFF, 0xFF, 0x14) } else { Rgba(0x00, 0x00, 0x00, 0x10) });
+            p.circle(badge.x + 9.0, badge.y + badge.h * 0.5, 3.0, theme.accent);
+            p.text(text, RectF { x: badge.x + 16.0, y: badge.y, w: (badge.w - 22.0).max(0.0), h: badge.h }, &badge_st);
+        }
+
+        // Integrated footer bar: "More display settings ›" + optional error.
+        let foot_h = 28.0;
+        let foot = RectF { y: area.y + area.h - foot_h, h: foot_h, ..area };
+        let (link, _) = detail_link(DetailKind::Project);
+        let link_st = TextStyle { size: 11.5, weight: 600, color: theme.text, ..TextStyle::default() };
+        let link_tw = p.text_width(link, &link_st).ceil();
+        let pill_w = if st.error.is_some() {
+            (link_tw + 48.0).min(foot.w * 0.58)
+        } else {
+            foot.w
+        };
+        let link_pill = RectF { x: foot.x, y: foot.y, w: pill_w, h: foot_h };
+        let link_pressed = self.is_pressed(&CtlAction::MoreSettings);
+        p.round_rect(link_pill, 9.0, fade(theme.text, if link_pressed { 0x18 } else if dark { 0x0D } else { 0x09 }));
+        if dark {
+            p.sheen(link_pill, 9.0, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 8);
+        }
+        p.round_rect_stroke(link_pill, 9.0, 1.0, if dark { Rgba(0xFF, 0xFF, 0xFF, 0x16) } else { Rgba(0x00, 0x00, 0x00, 0x12) });
+        p.icon('\u{E7F4}', RectF { x: link_pill.x + 8.0, y: link_pill.y, w: 20.0, h: link_pill.h }, 12.0, theme.subtext);
+        p.text(
+            link,
+            RectF { x: link_pill.x + 32.0, y: link_pill.y, w: (link_pill.w - 56.0).max(0.0), h: link_pill.h },
+            &link_st,
+        );
+        p.icon(GLYPH_CHEVRON, RectF { x: link_pill.x + link_pill.w - 24.0, y: link_pill.y, w: 18.0, h: link_pill.h }, 9.5, theme.subtext);
+        p.light_as(link_pill, 9.0);
+        self.press_targets.push((link_pill, CtlAction::MoreSettings));
+        hits.push(HitRegion { rect: link_pill, action: Action::Ctl(CtlAction::MoreSettings), drag: false });
+
+        if let Some(e) = &st.error {
+            let et = TextStyle { size: 11.0, color: DANGER, align: Align::Right, ..TextStyle::default() };
+            let ex = link_pill.x + link_pill.w + 10.0;
+            p.text(tr(e), RectF { x: ex, y: foot.y, w: (foot.x + foot.w - ex).max(0.0), h: foot.h }, &et);
+        }
+
+        // 2×2 option card grid for the four display modes.
+        let grid_y = head.y + head.h + 10.0;
+        let grid_h = (foot.y - 10.0 - grid_y).max(60.0);
+        let gap_x = 8.0;
+        let gap_y = 8.0;
+        let card_w = (area.w - gap_x) / 2.0;
+        let card_h = (grid_h - gap_y) / 2.0;
+
+        for (idx, mode) in project::ALL.into_iter().enumerate() {
+            let col = (idx % 2) as f32;
+            let row_i = (idx / 2) as f32;
+            let card_r = RectF {
+                x: area.x + col * (card_w + gap_x),
+                y: grid_y + row_i * (card_h + gap_y),
+                w: card_w,
+                h: card_h,
+            };
+            let selected = st.project == Some(mode);
+            let act = CtlAction::ProjectRow(mode);
+            let pressed = self.is_pressed(&act);
+            draw_project_card(p, card_r, mode, selected, pressed, dark, &theme);
+            p.light_as(card_r, 12.0);
+            self.press_targets.push((card_r, act.clone()));
+            hits.push(HitRegion { rect: card_r, action: Action::Ctl(act), drag: false });
+        }
+    }
+
+    fn is_pressed(&self, action: &CtlAction) -> bool {
+        self.pressed.as_ref().is_some_and(|(_, a, inside)| *inside && a == action)
+    }
+
+    fn draw_tiles(&mut self, p: &mut Painter, r: RectF, all: &[TileSpec], hits: &mut Vec<HitRegion>) {
+        let cells = tile_cells(r);
+        let per_page = cells.len();
+        let n_pages = pages(all.len(), per_page);
+        self.page_h = r.h;
+        self.per_page = per_page;
         // The pages lie one under the other. The wheel glides between them;
         // the page lit in the dots is the one that is nearest.
         let grid = RectF { w: r.w - DOTS_W, ..r };
@@ -861,38 +1162,72 @@ impl ControlsPanel {
         // Only one thing scrolls at a time: over an open list, the list does.
         let list_scrolls = (self.outputs_open || self.apps_open) && self.over_left;
         if n_pages > 1 && !list_scrolls {
-            crate::ui::scroll::report_paged(grid, pos, n_pages as f32 * r.h, r.h);
+            // Cover the whole right half (tiles + dots column + right margin)
+            // while keeping `h == r.h` so `ScrollInfo::max()` stays exact.
+            let scroll_area = RectF {
+                x: self.left_end_x,
+                y: r.y,
+                w: (r.x + r.w - self.left_end_x).max(r.w) + 32.0,
+                h: r.h,
+            };
+            crate::ui::scroll::report_paged(scroll_area, pos, n_pages as f32 * r.h, r.h);
         }
-        let cells = tile_cells(r);
         let first_hit = hits.len();
-        p.push_clip(grid);
+        // Expand horizontal clip by 1 DIP so outer tile borders never clip
+        // at fractional DPI while keeping vertical scroll clipping exact.
+        let grid_clip = RectF { x: grid.x - 1.0, w: grid.w + 2.0, ..grid };
+        p.push_clip(grid_clip);
         for k in 0..n_pages {
             let dy = k as f32 * r.h - pos;
             if dy.abs() >= r.h {
                 continue;
             }
-            for (t, cell) in all.iter().skip(k * TILES_PER_PAGE).take(TILES_PER_PAGE).zip(cells.iter()) {
-                draw_tile(p, RectF { y: cell.y + dy, ..*cell }, t, hits);
+            for (t, cell) in all.iter().skip(k * per_page).take(per_page).zip(cells.iter()) {
+                let mix = self.tile_mix.get(&t.id).copied().unwrap_or(if t.state == TileState::On { 1.0 } else { 0.0 });
+                let press_left = self.is_pressed(&CtlAction::Toggle(t.id));
+                let press_right = self.is_pressed(&CtlAction::More(t.id));
+                draw_tile(p, RectF { y: cell.y + dy, ..*cell }, t, mix, press_left, press_right, hits, &mut self.press_targets);
             }
         }
         p.pop_clip();
-        // Tiles scrolled out of view must not take clicks.
-        let tail: Vec<HitRegion> = hits.split_off(first_hit);
-        hits.extend(tail.into_iter().filter(|h| h.rect.y + h.rect.h > grid.y && h.rect.y < grid.y + grid.h));
+        // Clip hit regions to `grid` so hover highlights and clicks never leak
+        // outside the tile viewport during vertical scrolling.
+        clip_hits(hits, first_hit, grid);
+        // Clip split-tile press targets to `grid` too.
+        self.press_targets.retain_mut(|(rect, _)| {
+            let top = rect.y.max(grid.y);
+            let bot = (rect.y + rect.h).min(grid.y + grid.h);
+            if bot - top >= 6.0 {
+                rect.y = top;
+                rect.h = bot - top;
+                true
+            } else {
+                false
+            }
+        });
         if n_pages > 1 {
             let theme = p.theme.clone();
-            let cx = r.x + r.w - DOTS_W / 2.0 + 2.0;
-            let top = r.y + r.h / 2.0 - (n_pages as f32 * 14.0) / 2.0;
+            let dot_w = 5.5;
+            // Place the page dots exactly `GAP` right of the third tile column.
+            let cx = grid.x + grid.w + GAP + dot_w / 2.0;
+            let step = 16.0;
+            let top = r.y + r.h / 2.0 - (n_pages as f32 * step) / 2.0;
+            let progress = if r.h > 0.0 { (pos / r.h).clamp(0.0, (n_pages - 1) as f32) } else { page as f32 };
             for i in 0..n_pages {
-                let cy = top + i as f32 * 14.0 + 7.0;
-                let c = if i == page { theme.text } else { fade(theme.subtext, 0x66) };
-                p.circle(cx, cy, if i == page { 3.5 } else { 3.0 }, c);
-                let hit = RectF { x: cx - 7.0, y: cy - 7.0, w: 14.0, h: 14.0 };
+                let cy = top + i as f32 * step + step / 2.0;
+                let t = (1.0 - (progress - i as f32).abs()).clamp(0.0, 1.0);
+                let c = lerp_rgba(fade(theme.subtext, 0x66), theme.text, t);
+                let w = dot_w;
+                let h = dot_w + 6.5 * t;
+                let dot = RectF { x: cx - w / 2.0, y: cy - h / 2.0, w, h };
+                p.round_rect(dot, w / 2.0, c);
+                let hit = RectF { x: cx - 8.0, y: cy - step / 2.0, w: 16.0, h: step };
+                p.light_as(RectF { x: cx - 6.0, y: cy - 7.0, w: 12.0, h: 14.0 }, 6.0);
                 hits.push(HitRegion { rect: hit, action: Action::Ctl(CtlAction::Page(i)), drag: false });
             }
         }
     }
-}
+    }
 
 /// An on/off switch like Windows' (accent pill with a dark knob when on).
 fn draw_switch(p: &mut Painter, r: RectF, on: bool) {
@@ -911,10 +1246,11 @@ fn draw_row(p: &mut Painter, r: RectF, row: &DetailRow, hits: &mut Vec<HitRegion
     let theme = p.theme.clone();
     let bg = if row.selected { fade(theme.text, 0x18) } else { fade(theme.text, 0x0C) };
     p.round_rect(r, 10.0, bg);
+    p.round_rect_stroke(r, 10.0, 1.0, Rgba(0xFF, 0xFF, 0xFF, if row.selected { 0x22 } else { 0x12 }));
     if row.selected {
         p.round_rect(RectF { x: r.x + 2.0, y: r.y + 8.0, w: 3.0, h: r.h - 16.0 }, 1.5, theme.accent);
     }
-    p.icon(row.glyph, RectF { x: r.x + 8.0, w: 30.0, ..r }, 14.0, theme.text);
+    p.icon_smooth(row.glyph, RectF { x: r.x + 8.0, w: 30.0, ..r }, 14.0, theme.text);
     let right_w = match row.control {
         RowControl::None => 0.0,
         RowControl::Switch(_) => 52.0,
@@ -925,14 +1261,14 @@ fn draw_row(p: &mut Painter, r: RectF, row: &DetailRow, hits: &mut Vec<HitRegion
     let title = TextStyle { size: 12.5, weight: if row.selected { 700 } else { 600 }, color: theme.text, ..TextStyle::default() };
     match &row.sub {
         Some(sub) => {
-            p.text(&row.title, RectF { x: text_x, y: r.y + 4.0, w: text_w, h: 18.0 }, &title);
+            p.text_smooth(&row.title, RectF { x: text_x, y: r.y + 4.0, w: text_w, h: 18.0 }, &title);
             let st = TextStyle { size: 11.0, color: theme.subtext, ..TextStyle::default() };
-            p.text(sub, RectF { x: text_x, y: r.y + 21.0, w: text_w, h: 16.0 }, &st);
+            p.text_smooth(sub, RectF { x: text_x, y: r.y + 21.0, w: text_w, h: 16.0 }, &st);
         }
-        None => p.text(&row.title, RectF { x: text_x, w: text_w, ..r }, &title),
+        None => p.text_smooth(&row.title, RectF { x: text_x, w: text_w, ..r }, &title),
     }
     if row.selected && row.control == RowControl::None {
-        p.icon(GLYPH_CHECK, RectF { x: r.x + r.w - 30.0, w: 24.0, ..r }, 11.0, theme.accent);
+        p.icon_smooth(GLYPH_CHECK, RectF { x: r.x + r.w - 30.0, w: 24.0, ..r }, 11.0, theme.accent);
     }
     let Some(action) = &row.action else { return };
     let hit = match row.control {
@@ -947,7 +1283,7 @@ fn draw_row(p: &mut Painter, r: RectF, row: &DetailRow, hits: &mut Vec<HitRegion
             let b = RectF { x: r.x + r.w - w - 8.0, y: r.y + r.h / 2.0 - 13.0, w, h: 26.0 };
             p.round_rect(b, 8.0, fade(theme.text, 0x1C));
             let bt = button_style(theme.text);
-            p.text(label, b, &bt);
+            p.text_smooth(label, b, &bt);
             b
         }
     };
@@ -956,7 +1292,16 @@ fn draw_row(p: &mut Painter, r: RectF, row: &DetailRow, hits: &mut Vec<HitRegion
 
 fn card(p: &mut Painter, r: RectF) {
     let c = p.theme.text;
-    p.round_rect(r, CARD_RADIUS, fade(c, 0x12));
+    p.round_rect(r, CARD_RADIUS, fade(c, 0x10));
+    p.sheen(r, CARD_RADIUS, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 10);
+    p.round_rect_stroke(r, CARD_RADIUS, 1.0, Rgba(0xFF, 0xFF, 0xFF, 0x18));
+}
+
+/// A button's own background.
+fn chip(p: &mut Painter, r: RectF) {
+    let c = p.theme.text;
+    p.round_rect(r, CHIP_RADIUS, fade(c, 0x10));
+    p.round_rect_stroke(r, CHIP_RADIUS, 1.0, Rgba(0xFF, 0xFF, 0xFF, 0x14));
 }
 
 /// Clamps scrolled hit regions vertically to `view` and drops any scrolled out
@@ -1001,16 +1346,20 @@ fn screen_name(s: crate::controls::display::Screen) -> String {
 
 /// The volume card as tall as what is on it, brightness under it with the
 /// rest (#36: its slider ran into its bottom edge).
-/// Where a page's six tiles go in `r`: three across, two down, centred top
-/// to bottom, each a button with its label under it.
+/// Where a page's tiles go in `r`: three across and three down (two on a low
+/// island), centred top to bottom, each a button with its label under it.
 fn tile_cells(r: RectF) -> Vec<RectF> {
     let gw = r.w - DOTS_W;
-    let w = (gw - 2.0 * GAP) / 3.0;
-    let btn = ((r.h - TILE_ROW_GAP) / 2.0 - LABEL_H).min(TILE_BTN_MAX_H);
+    let w = ((gw - 2.0 * GAP) / 3.0).floor();
+    let used_w = 3.0 * w + 2.0 * GAP;
+    let start_x = r.x + ((gw - used_w) / 2.0).floor();
+    let rows = TILE_ROWS as f32;
+    let btn = ((r.h - (rows - 1.0) * TILE_ROW_GAP) / rows - LABEL_H).min(TILE_BTN_MAX_H).floor();
     let h = btn + LABEL_H;
-    let top = r.y + (r.h - 2.0 * h - TILE_ROW_GAP) / 2.0;
-    (0..TILES_PER_PAGE)
-        .map(|i| RectF { x: r.x + (i % 3) as f32 * (w + GAP), y: top + (i / 3) as f32 * (h + TILE_ROW_GAP), w, h })
+    let gap = ((r.h - rows * h) / (rows - 1.0)).clamp(TILE_ROW_GAP, TILE_ROW_GAP_MAX).floor();
+    let top = r.y + ((r.h - rows * h - (rows - 1.0) * gap) / 2.0).round();
+    (0..TILE_COLS * TILE_ROWS)
+        .map(|i| RectF { x: start_x + (i % TILE_COLS) as f32 * (w + GAP), y: top + (i / TILE_COLS) as f32 * (h + gap), w, h })
         .collect()
 }
 
@@ -1040,45 +1389,288 @@ fn draw_slider(p: &mut Painter, bar: RectF, value: f32, live: bool, which: Slide
     }
 }
 
+fn project_subtitle(m: ProjectMode) -> &'static str {
+    match m {
+        ProjectMode::PcOnly => tr("Primary display"),
+        ProjectMode::Duplicate => tr("Mirror on both screens"),
+        ProjectMode::Extend => tr("Use both as one desktop"),
+        ProjectMode::SecondOnly => tr("External display"),
+    }
+}
+
+/// Crisp vector schematic of the two monitors inside a Project option card.
+fn draw_project_schematic(p: &mut Painter, well: RectF, mode: ProjectMode, selected: bool, dark: bool, theme: &Theme) {
+    let active_fill = if selected {
+        theme.accent
+    } else {
+        fade(theme.text, if dark { 0xD8 } else { 0xC8 })
+    };
+    let active_stroke = if selected {
+        theme.accent
+    } else {
+        fade(theme.text, if dark { 0x80 } else { 0x70 })
+    };
+    let dim_stroke = fade(theme.subtext, if dark { 0x55 } else { 0x60 });
+    let dim_fill = fade(theme.text, if dark { 0x0E } else { 0x0A });
+    let screen_bg = if selected { fade(theme.accent, 0x26) } else { fade(theme.text, 0x16) };
+
+    let mon_w = 13.5;
+    let mon_h = 10.5;
+    let gap = 3.0;
+    let total_w = mon_w * 2.0 + gap;
+    let x0 = well.x + (well.w - total_w) * 0.5;
+    let y0 = well.y + (well.h - mon_h - 3.5) * 0.5;
+    let left_m = RectF { x: x0, y: y0, w: mon_w, h: mon_h };
+    let right_m = RectF { x: x0 + mon_w + gap, y: y0, w: mon_w, h: mon_h };
+
+    let draw_mon = |p: &mut Painter, r: RectF, active: bool| {
+        p.round_rect(r, 2.2, if active { screen_bg } else { dim_fill });
+        p.round_rect_stroke(r, 2.2, 1.1, if active { active_stroke } else { dim_stroke });
+        // Subtle monitor stand underneath.
+        let stand = RectF { x: r.x + r.w * 0.3, y: r.y + r.h + 1.8, w: r.w * 0.4, h: 1.4 };
+        p.round_rect(stand, 0.7, if active { active_stroke } else { dim_stroke });
+    };
+
+    match mode {
+        ProjectMode::PcOnly => {
+            draw_mon(p, left_m, true);
+            p.round_rect(left_m.inset(2.6), 1.0, active_fill);
+            draw_mon(p, right_m, false);
+        }
+        ProjectMode::Duplicate => {
+            draw_mon(p, left_m, true);
+            draw_mon(p, right_m, true);
+            let bar_l = RectF { x: left_m.x + 2.8, y: left_m.y + 3.0, w: left_m.w - 5.6, h: left_m.h - 6.0 };
+            let bar_r = RectF { x: right_m.x + 2.8, y: right_m.y + 3.0, w: right_m.w - 5.6, h: right_m.h - 6.0 };
+            p.round_rect(bar_l, 1.0, active_fill);
+            p.round_rect(bar_r, 1.0, active_fill);
+        }
+        ProjectMode::Extend => {
+            draw_mon(p, left_m, true);
+            draw_mon(p, right_m, true);
+            // Continuous bar spanning across both displays to signify extended desktop.
+            let span = RectF { x: left_m.x + 2.8, y: left_m.y + left_m.h * 0.5 - 1.5, w: total_w - 5.6, h: 3.0 };
+            p.round_rect(span, 1.5, active_fill);
+        }
+        ProjectMode::SecondOnly => {
+            draw_mon(p, left_m, false);
+            draw_mon(p, right_m, true);
+            p.round_rect(right_m.inset(2.6), 1.0, active_fill);
+        }
+    }
+}
+
+/// One polished glass option card inside the Project display submenu.
+fn draw_project_card(p: &mut Painter, r: RectF, mode: ProjectMode, selected: bool, pressed: bool, dark: bool, theme: &Theme) {
+    let radius = 12.0;
+    let base_bg = if selected {
+        fade(theme.accent, if pressed { 0x2C } else if dark { 0x22 } else { 0x1A })
+    } else {
+        fade(theme.text, if pressed { 0x1A } else if dark { 0x0E } else { 0x0A })
+    };
+    p.round_rect(r, radius, base_bg);
+    if dark {
+        p.sheen(r, radius, Rgba(0xFF, 0xFF, 0xFF, 0xFF), if selected { 14 } else { 8 });
+    } else if selected {
+        p.sheen(r, radius, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 26);
+    }
+    let border = if selected {
+        fade(theme.accent, if dark { 0x72 } else { 0x82 })
+    } else if dark {
+        Rgba(0xFF, 0xFF, 0xFF, 0x1A)
+    } else {
+        Rgba(0x00, 0x00, 0x00, 0x14)
+    };
+    p.round_rect_stroke(r, radius, 1.0, border);
+
+    // Subtle vertical accent bar on the left edge of the active mode.
+    if selected {
+        let bar_h = (r.h - 24.0).clamp(16.0, 26.0);
+        p.round_rect(RectF { x: r.x + 4.5, y: r.y + (r.h - bar_h) * 0.5, w: 3.0, h: bar_h }, 1.5, theme.accent);
+    }
+
+    // Icon well with vector display schematic.
+    let well_w = 40.0;
+    let well_h = (r.h - 18.0).clamp(28.0, 36.0);
+    let well = RectF { x: r.x + 12.0, y: r.y + (r.h - well_h) * 0.5, w: well_w, h: well_h };
+    let well_bg = if selected {
+        fade(theme.accent, if dark { 0x20 } else { 0x18 })
+    } else {
+        fade(theme.text, if dark { 0x0E } else { 0x0A })
+    };
+    p.round_rect(well, 9.0, well_bg);
+    draw_project_schematic(p, well, mode, selected, dark, theme);
+
+    // Right-side selection badge (accent check circle when selected, faint ring otherwise).
+    let badge_d = 18.0;
+    let badge_x = r.x + r.w - 11.0 - badge_d;
+    let badge_cy = r.y + r.h * 0.5;
+    let badge_r = RectF { x: badge_x, y: badge_cy - badge_d * 0.5, w: badge_d, h: badge_d };
+    if selected {
+        p.circle(badge_x + badge_d * 0.5, badge_cy, badge_d * 0.5, theme.accent);
+        p.icon(GLYPH_CHECK, badge_r, 9.5, ON_ICON);
+    } else {
+        p.round_rect_stroke(badge_r, badge_d * 0.5, 1.1, fade(theme.text, if dark { 0x24 } else { 0x20 }));
+    }
+
+    // Clear two-line typography hierarchy: title + concise subtitle.
+    let text_x = well.x + well.w + 10.0;
+    let text_w = (badge_x - 8.0 - text_x).max(0.0);
+    let title_st = TextStyle {
+        size: 12.5,
+        weight: if selected { 700 } else { 600 },
+        color: theme.text,
+        ..TextStyle::default()
+    };
+    let sub_st = TextStyle {
+        size: 10.5,
+        weight: 400,
+        color: if selected { fade(theme.text, 0xB8) } else { theme.subtext },
+        ..TextStyle::default()
+    };
+    let mid = r.y + r.h * 0.5;
+    p.text(project::label(mode), RectF { x: text_x, y: mid - 16.0, w: text_w, h: 17.0 }, &title_st);
+    p.text(project_subtitle(mode), RectF { x: text_x, y: mid + 1.0, w: text_w, h: 15.0 }, &sub_st);
+}
+
 /// A Windows-style tile: a rounded button (split for Wi-Fi and Bluetooth)
 /// with its label underneath.
-fn draw_tile(p: &mut Painter, cell: RectF, t: &TileSpec, hits: &mut Vec<HitRegion>) {
+#[allow(clippy::too_many_arguments)]
+fn draw_tile(
+    p: &mut Painter,
+    cell: RectF,
+    t: &TileSpec,
+    mix: f32,
+    press_left: bool,
+    press_right: bool,
+    hits: &mut Vec<HitRegion>,
+    press_targets: &mut Vec<(RectF, CtlAction)>,
+) {
     let theme = p.theme.clone();
+    let dark = theme.text.0 > 0x80;
     let btn = RectF { h: cell.h - LABEL_H, ..cell };
-    let (bg, fg) = match t.state {
-        TileState::On => (theme.accent, ON_ICON),
-        TileState::Off => (fade(theme.text, 0x16), theme.text),
-        TileState::Missing => (fade(theme.text, 0x08), fade(theme.subtext, 0x70)),
-    };
-    p.round_rect(btn, TILE_RADIUS, bg);
     let live = t.state != TileState::Missing;
-    match t.kind {
-        TileKind::Split => {
-            let split_x = btn.x + (btn.w * 0.58).round();
-            let left = RectF { w: split_x - btn.x, ..btn };
-            let right = RectF { x: split_x, w: btn.x + btn.w - split_x, ..btn };
-            p.icon(t.glyph, left, 14.0, fg);
-            p.round_rect(RectF { x: split_x, y: btn.y + 8.0, w: 1.0, h: btn.h - 16.0 }, 0.5, fade(fg, 0x40));
-            p.icon(GLYPH_CHEVRON, right, 11.0, fg);
-            if live {
-                hits.push(HitRegion { rect: left, action: Action::Ctl(CtlAction::Toggle(t.id)), drag: false });
-                hits.push(HitRegion { rect: right, action: Action::Ctl(CtlAction::More(t.id)), drag: false });
+
+    if t.kind == TileKind::Split {
+        let split_x = btn.x + (btn.w * 0.59).round();
+        let left = RectF { w: split_x - btn.x, ..btn };
+        let right = RectF { x: split_x, w: btn.x + btn.w - split_x, ..btn };
+
+        let (left_bg, right_bg, left_fg, right_fg) = if !live {
+            let off_bg = fade(theme.text, 0x08);
+            let off_fg = fade(theme.subtext, 0x70);
+            (off_bg, off_bg, off_fg, off_fg)
+        } else {
+            let off_left = fade(theme.text, if dark { 0x18 } else { 0x12 });
+            let off_right = fade(theme.text, if dark { 0x0E } else { 0x0A });
+            let on_right = lerp_rgba(theme.accent, Rgba(0x10, 0x14, 0x1C, 0xFF), if dark { 0.24 } else { 0.14 });
+            let mut l_bg = lerp_rgba(off_left, theme.accent, mix);
+            let mut r_bg = lerp_rgba(off_right, on_right, mix);
+            if press_left {
+                l_bg = lerp_rgba(l_bg, Rgba(0x00, 0x00, 0x00, l_bg.3), if mix > 0.5 { 0.22 } else { 0.14 });
+            }
+            if press_right {
+                r_bg = lerp_rgba(r_bg, Rgba(0x00, 0x00, 0x00, r_bg.3), if mix > 0.5 { 0.22 } else { 0.14 });
+            }
+            let l_fg = lerp_rgba(theme.text, ON_ICON, mix);
+            let r_fg = lerp_rgba(theme.subtext, ON_ICON, mix);
+            (l_bg, r_bg, l_fg, r_fg)
+        };
+
+        // Paint each half clipped to its segment so outer corners match
+        // `TILE_RADIUS` seamlessly while the center split seam stays crisp.
+        p.push_clip(left);
+        p.round_rect(btn, TILE_RADIUS, left_bg);
+        if live && dark {
+            let sheen_a = (10.0 + 12.0 * mix).round() as u8;
+            p.sheen(btn, TILE_RADIUS, Rgba(0xFF, 0xFF, 0xFF, 0xFF), sheen_a);
+        }
+        p.pop_clip();
+
+        p.push_clip(right);
+        p.round_rect(btn, TILE_RADIUS, right_bg);
+        if live && dark {
+            let sheen_a = (6.0 + 6.0 * mix).round() as u8;
+            p.sheen(btn, TILE_RADIUS, Rgba(0xFF, 0xFF, 0xFF, 0xFF), sheen_a);
+        }
+        p.pop_clip();
+
+        // Crisp vertical divider between main toggle and menu trigger.
+        let div_col = if !live {
+            fade(theme.subtext, 0x20)
+        } else {
+            let off_div = if dark { Rgba(0xFF, 0xFF, 0xFF, 0x22) } else { Rgba(0x00, 0x00, 0x00, 0x18) };
+            let on_div = Rgba(0x10, 0x10, 0x12, 0x3A);
+            lerp_rgba(off_div, on_div, mix)
+        };
+        p.round_rect(RectF { x: split_x - 0.5, y: btn.y + 5.0, w: 1.0, h: (btn.h - 10.0).max(0.0) }, 0.5, div_col);
+
+        // Unified outer border around the split capsule.
+        let outer_stroke = if !live {
+            if dark { Rgba(0xFF, 0xFF, 0xFF, 0x0C) } else { Rgba(0x00, 0x00, 0x00, 0x0A) }
+        } else if dark {
+            Rgba(0xFF, 0xFF, 0xFF, (24.0 + 24.0 * mix).round() as u8)
+        } else {
+            Rgba(0x00, 0x00, 0x00, (18.0 + 10.0 * mix).round() as u8)
+        };
+        p.round_rect_stroke(btn, TILE_RADIUS, 1.0, outer_stroke);
+
+        let left_icon_r = RectF { y: left.y + if press_left { 0.6 } else { 0.0 }, ..left };
+        let right_icon_r = RectF { x: right.x + if press_right { 0.8 } else { 0.0 }, ..right };
+        p.icon_smooth(t.glyph, left_icon_r, 14.5, left_fg);
+        p.icon_smooth(GLYPH_CHEVRON, right_icon_r, 10.5, right_fg);
+
+        if live {
+            let left_hl = RectF { x: left.x + 1.5, y: left.y + 1.5, w: (left.w - 2.5).max(8.0), h: (left.h - 3.0).max(8.0) };
+            let right_hl = RectF { x: right.x + 1.0, y: right.y + 1.5, w: (right.w - 2.5).max(8.0), h: (right.h - 3.0).max(8.0) };
+            p.light_as(left_hl, (TILE_RADIUS - 1.5).max(4.0));
+            p.light_as(right_hl, (TILE_RADIUS - 1.5).max(4.0));
+            press_targets.push((left, CtlAction::Toggle(t.id)));
+            press_targets.push((right, CtlAction::More(t.id)));
+            hits.push(HitRegion { rect: left, action: Action::Ctl(CtlAction::Toggle(t.id)), drag: false });
+            hits.push(HitRegion { rect: right, action: Action::Ctl(CtlAction::More(t.id)), drag: false });
+        }
+    } else {
+        let (bg, fg) = if !live {
+            (fade(theme.text, 0x08), fade(theme.subtext, 0x70))
+        } else {
+            (lerp_rgba(fade(theme.text, 0x16), theme.accent, mix), lerp_rgba(theme.text, ON_ICON, mix))
+        };
+        p.round_rect(btn, TILE_RADIUS, bg);
+        match t.state {
+            TileState::On => {
+                if dark {
+                    p.sheen(btn, TILE_RADIUS, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 24);
+                }
+                p.round_rect_stroke(btn, TILE_RADIUS, 1.0, if dark { Rgba(0xFF, 0xFF, 0xFF, 0x30) } else { Rgba(0x00, 0x00, 0x00, 0x1A) });
+            }
+            TileState::Off => {
+                if dark {
+                    p.sheen(btn, TILE_RADIUS, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 10);
+                }
+                p.round_rect_stroke(btn, TILE_RADIUS, 1.0, if dark { Rgba(0xFF, 0xFF, 0xFF, 0x18) } else { Rgba(0x00, 0x00, 0x00, 0x14) });
+            }
+            TileState::Missing => {
+                p.round_rect_stroke(btn, TILE_RADIUS, 1.0, if dark { Rgba(0xFF, 0xFF, 0xFF, 0x0C) } else { Rgba(0x00, 0x00, 0x00, 0x0A) });
             }
         }
-        TileKind::Open(chevron) => {
-            if chevron {
-                p.icon(t.glyph, RectF { x: btn.x - 9.0, ..btn }, 14.0, fg);
-                p.icon(GLYPH_CHEVRON, RectF { x: btn.x + 13.0, ..btn }, 10.0, fg);
-            } else {
-                p.icon(t.glyph, btn, 14.0, fg);
+        match t.kind {
+            TileKind::Open(chevron) => {
+                if chevron {
+                    p.icon_smooth(t.glyph, RectF { x: btn.x - 9.0, ..btn }, 14.0, fg);
+                    p.icon_smooth(GLYPH_CHEVRON, RectF { x: btn.x + 13.0, ..btn }, 10.0, fg);
+                } else {
+                    p.icon_smooth(t.glyph, btn, 14.0, fg);
+                }
+                hits.push(HitRegion { rect: btn, action: Action::Ctl(CtlAction::More(t.id)), drag: false });
             }
-            hits.push(HitRegion { rect: btn, action: Action::Ctl(CtlAction::More(t.id)), drag: false });
-        }
-        TileKind::Switch => {
-            p.icon(t.glyph, btn, 14.0, fg);
-            if live {
-                hits.push(HitRegion { rect: btn, action: Action::Ctl(CtlAction::Toggle(t.id)), drag: false });
+            TileKind::Switch => {
+                p.icon_smooth(t.glyph, btn, 14.0, fg);
+                if live {
+                    hits.push(HitRegion { rect: btn, action: Action::Ctl(CtlAction::Toggle(t.id)), drag: false });
+                }
             }
+            TileKind::Split => {}
         }
     }
     let label = TextStyle {
@@ -1087,7 +1679,7 @@ fn draw_tile(p: &mut Painter, cell: RectF, t: &TileSpec, hits: &mut Vec<HitRegio
         align: Align::Center,
         ..TextStyle::default()
     };
-    p.text(&t.label, RectF { y: btn.y + btn.h + 2.0, h: LABEL_H - 2.0, ..cell }, &label);
+    p.text_smooth(&t.label, RectF { y: btn.y + btn.h + 2.0, h: LABEL_H - 2.0, ..cell }, &label);
 }
 
 impl Panel for ControlsPanel {
@@ -1112,31 +1704,53 @@ impl Panel for ControlsPanel {
         self.apps_scroll = 0.0;
         self.detail = None;
         self.pending = None;
+        self.vol_vis = None;
+        self.bright_vis = None;
+        self.pending_vol = None;
+        self.pending_bright = None;
+        self.glide_req = None;
+        self.press_targets.clear();
+        self.pressed = None;
+        self.cached_tiles.clear();
+        self.tiles_dirty = true;
+        self.animating = false;
     }
 
     fn draw(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) {
-        let Some(st) = self.state.clone() else {
+        self.press_targets.clear();
+        let Some(st) = self.state.take() else {
             let t = TextStyle { size: 12.5, color: p.theme.subtext, align: Align::Center, ..TextStyle::default() };
             return p.text(tr("Loading controls…"), area, &t);
         };
+        if self.tiles_dirty || self.cached_tiles.is_empty() {
+            self.cached_tiles = present_first(tiles(&st));
+            self.tiles_dirty = false;
+        }
+        let all = std::mem::take(&mut self.cached_tiles);
+        self.step_anim(&st, &all);
         if let Some(kind) = self.detail {
-            return self.draw_detail(p, area, kind, &st, hits);
-        }
-        let left_w = (area.w * 0.42).floor();
-        self.left_end_x = area.x + left_w + GAP / 2.0;
-        let left = RectF { w: left_w, h: area.h - FOOT_H - GAP, ..area };
-        let right = RectF { x: area.x + left_w + GAP + 4.0, w: area.w - left_w - GAP - 4.0, ..area };
-        if self.apps_open {
-            self.draw_apps(p, left, &st, hits);
-        } else if self.outputs_open {
-            self.draw_outputs(p, left, &st, hits);
+            self.draw_detail(p, area, kind, &st, hits);
         } else {
-            let (volume, brightness) = left_cards(left);
-            self.draw_volume(p, volume, &st, hits);
-            self.draw_brightness(p, brightness, &st, hits);
+            let left_w = (area.w * 0.42).floor();
+            self.left_end_x = area.x + left_w + SECTION_GAP / 2.0;
+            let left = RectF { w: left_w, h: area.h - STRIP_H - GAP, ..area };
+            let right = RectF { x: area.x + left_w + SECTION_GAP, w: area.w - left_w - SECTION_GAP, h: left.h, ..area };
+            if self.apps_open {
+                self.draw_apps(p, left, &st, hits);
+            } else if self.outputs_open {
+                self.draw_outputs(p, left, &st, hits);
+            } else {
+                let (volume, brightness) = left_cards(left);
+                self.vol_rect = volume;
+                self.bright_rect = brightness;
+                self.draw_volume(p, volume, &st, hits);
+                self.draw_brightness(p, brightness, &st, hits);
+            }
+            self.draw_strip(p, RectF { y: area.y + area.h - STRIP_H, h: STRIP_H, ..area }, &st, hits);
+            self.draw_tiles(p, right, &all, hits);
         }
-        self.draw_footer(p, RectF { y: area.y + area.h - FOOT_H, h: FOOT_H, ..RectF { w: left_w, ..area } }, &st, hits);
-        self.draw_tiles(p, right, &st, hits);
+        self.cached_tiles = all;
+        self.state = Some(st);
     }
 
     fn on_action(&mut self, a: &Action, _ctx: &mut Ctx) -> bool {
@@ -1176,14 +1790,18 @@ impl Panel for ControlsPanel {
             CtlAction::Toggle(id) => {
                 let Some(st) = &mut self.state else { return false };
                 let Some(a) = flip(st, *id) else { return false };
+                self.tiles_dirty = true;
                 self.act(a);
                 true
             }
             CtlAction::More(id) => {
-                match detail_kind_of(*id) {
-                    Some(kind) => self.open_detail(kind),
-                    None => false,
+                if let Some(kind) = detail_kind_of(*id) {
+                    return self.open_detail(kind);
                 }
+                if let Some(a) = at_once(*id) {
+                    self.act(a);
+                }
+                false
             }
             CtlAction::Back => self.close_detail(),
             CtlAction::Rescan => {
@@ -1207,9 +1825,21 @@ impl Panel for ControlsPanel {
                 self.row_action(a)
             }
             CtlAction::Page(i) => {
+                // Ensure subsequent `set_scroll` and `report_paged` target the
+                // tile pages even if a list is open on the left side.
+                self.over_left = false;
+                if self.page_h > 0.0 && crate::ui::hover::animations_on() {
+                    let target = *i as f32 * self.page_h;
+                    self.glide_req = Some(crate::ui::glide::Request::To(target));
+                    return self.outputs_open || self.apps_open;
+                }
                 self.page = *i;
                 self.page_scroll = None;
                 true
+            }
+            CtlAction::Go(target) => {
+                self.act(ControlAction::Open(target));
+                false
             }
             CtlAction::Settings => {
                 self.act(ControlAction::Open("ms-settings:"));
@@ -1218,12 +1848,43 @@ impl Panel for ControlsPanel {
         }
     }
 
-    fn on_hover(&mut self, x: f32, _y: f32) {
-        self.over_left = x <= self.left_end_x;
+    fn on_press(&mut self, x: f32, y: f32, _ctx: &mut Ctx) -> bool {
+        if let Some((r, a)) = self.press_targets.iter().rev().find(|(r, _)| r.contains(x, y)) {
+            self.pressed = Some((*r, a.clone(), true));
+            return true;
+        }
+        false
     }
+
+    fn on_press_move(&mut self, x: f32, y: f32) {
+        if let Some((r, _, inside)) = &mut self.pressed {
+            *inside = r.contains(x, y);
+        }
+    }
+
+    fn on_press_end(&mut self, let_go: bool, ctx: &mut Ctx) -> bool {
+        let Some((_, action, inside)) = self.pressed.take() else { return false };
+        if let_go && inside {
+            let _ = self.on_action(&Action::Ctl(action), ctx);
+        }
+        true
+    }
+
+    fn on_hover(&mut self, x: f32, y: f32) {
+    self.over_left = x <= self.left_end_x;
+    self.hover_pt = (x, y);
+}
 
     fn smooth_wheel(&self) -> bool {
         true
+    }
+
+    fn glide_request(&mut self) -> Option<crate::ui::glide::Request> {
+        self.glide_req.take()
+    }
+
+    fn tick_ms(&self) -> Option<u32> {
+        self.animating.then_some(8)
     }
 
     fn set_scroll(&mut self, offset: f32) {
@@ -1241,6 +1902,10 @@ impl Panel for ControlsPanel {
     fn on_wheel(&mut self, delta: i32) -> bool {
         let step = delta as f32 / 120.0 * WHEEL_STEP;
         if self.detail.is_some() {
+            if crate::ui::hover::animations_on() {
+                self.glide_req = Some(crate::ui::glide::Request::Wheel(delta));
+                return false;
+            }
             self.detail_scroll = (self.detail_scroll - step).max(0.0);
             return true;
         }
@@ -1252,7 +1917,51 @@ impl Panel for ControlsPanel {
             self.apps_scroll = (self.apps_scroll - step).max(0.0);
             return true;
         }
-        let n = self.state.as_ref().map_or(1, |st| pages(tiles(st).len()));
+        if !self.outputs_open && !self.apps_open {
+         let (hx, hy) = self.hover_pt;
+         if contains(self.vol_rect, hx, hy) {
+             let Some(st) = &mut self.state else { return false };
+             if let Some((level, muted)) = st.volume {
+                 let next = (level + (delta as f32 / 120.0) * 0.04).clamp(0.0, 1.0);
+                 st.volume = Some((next, muted && next <= 0.0));
+                 let now = tick_ms();
+                 if should_send(self.last_send, now, false) {
+                     self.act(ControlAction::Volume(next));
+                     self.last_send = Some(now);
+                     self.pending_vol = None;
+                 } else {
+                     self.pending_vol = Some(next);
+                 }
+                 return true;
+             }
+             return false;
+         }
+         if contains(self.bright_rect, hx, hy) {
+             let Some(st) = &mut self.state else { return false };
+             if let Some(level) = st.brightness {
+                 let next = (level + (delta as f32 / 120.0) * 0.05).clamp(0.0, 1.0);
+                 st.brightness = Some(next);
+                 let now = tick_ms();
+                 if should_send(self.last_send, now, false) {
+                     self.act(ControlAction::Brightness(next));
+                     self.last_send = Some(now);
+                     self.pending_bright = None;
+                 } else {
+                     self.pending_bright = Some(next);
+                 }
+                 return true;
+             }
+             return false;
+         }
+         if self.over_left {
+             return false;
+         }
+     }
+        if self.page_h > 0.0 && crate::ui::hover::animations_on() {
+            self.glide_req = Some(crate::ui::glide::Request::WheelPage(delta));
+            return self.outputs_open || self.apps_open;
+        }
+        let n = self.state.as_ref().map_or(1, |st| pages(tiles(st).len(), self.per_page));
         let page = if delta < 0 { (self.page + 1).min(n - 1) } else { self.page.saturating_sub(1) };
         let changed = page != self.page;
         self.page = page;
@@ -1267,12 +1976,20 @@ impl Panel for ControlsPanel {
                     return false;
                 }
                 self.pending = None;
-                self.state = Some(merged(s.clone(), self.dragging));
+                let mut next = merged(s.clone(), self.dragging);
+                if self.pending_vol.is_some() {
+                    next.volume = self.state.as_ref().and_then(|cur| cur.volume);
+                }
+                if self.pending_bright.is_some() {
+                    next.brightness = self.state.as_ref().and_then(|cur| cur.brightness);
+                }
+                self.state = Some(next);
+                self.tiles_dirty = true;
                 true
             }
             AppEvent::Volume { level, muted } => {
                 let Some(st) = &mut self.state else { return false };
-                if !matches!(self.dragging, Some((Slider::Volume, _))) {
+                if !matches!(self.dragging, Some((Slider::Volume, _))) && self.pending_vol.is_none() {
                     st.volume = Some((*level, *muted));
                 }
                 true
@@ -1280,11 +1997,12 @@ impl Panel for ControlsPanel {
             AppEvent::MicMuted(m) => {
                 let Some(st) = &mut self.state else { return false };
                 st.mic_muted = Some(*m);
+                self.tiles_dirty = true;
                 true
             }
             AppEvent::Brightness(b) => {
                 let Some(st) = &mut self.state else { return false };
-                if !matches!(self.dragging, Some((Slider::Brightness, _))) {
+                if !matches!(self.dragging, Some((Slider::Brightness, _))) && self.pending_bright.is_none() {
                     st.brightness = Some(f32::from(*b) / 100.0);
                 }
                 true
@@ -1301,7 +2019,7 @@ mod tests {
         // #57: short, wide buttons like Windows' quick settings, centred.
         let tall = super::RectF { x: 300.0, y: 40.0, w: 330.0, h: 260.0 };
         let cells = super::tile_cells(tall);
-        assert_eq!(cells.len(), super::TILES_PER_PAGE);
+        assert_eq!(cells.len(), super::TILE_COLS * super::TILE_ROWS);
         for c in &cells {
             assert!(c.h - super::LABEL_H <= super::TILE_BTN_MAX_H, "button {} tall", c.h - super::LABEL_H);
             assert!(c.x >= tall.x && c.x + c.w <= tall.x + tall.w - super::DOTS_W + 0.01);
@@ -1393,9 +2111,21 @@ mod tests {
                 TileId::Cast,
                 TileId::Project,
                 TileId::Mic,
+                TileId::KeepAwake,
+                TileId::DarkMode,
+                TileId::VoiceTyping,
+                TileId::ShowDesktop,
+                TileId::Lock,
+                TileId::Sleep,
             ]
         );
-        assert_eq!(pages(t.len()), 2);
+        assert_eq!(pages(t.len(), 9), 2);
+        assert_eq!(pages(t.len(), 6), 3);
+        // Each does something: a switch, a page, or a thing at once.
+        for t in &t {
+            let mut st = ControlsState { dark_mode: Some(false), airplane: Some(false), energy_saver: Some(false), night_light: Some(false), hotspot: Some(false), nearby: Some(false), ..state() };
+            assert!(flip(&mut st, t.id).is_some() || detail_kind_of(t.id).is_some() || at_once(t.id).is_some(), "{:?}", t.id);
+        }
     }
 
     #[test]
@@ -1483,20 +2213,10 @@ mod tests {
     }
 
     #[test]
-    fn battery_icon_tracks_level_and_charging() {
-        assert_eq!(battery_glyph(100, false), GLYPH_BATTERY_FULL);
-        assert_eq!(battery_glyph(83, true), char::from_u32(GLYPH_CHARGING_0 + 8).unwrap());
-        assert_eq!(battery_glyph(4, false), char::from_u32(GLYPH_BATTERY_0).unwrap());
-    }
-
-    #[test]
-    fn a_charging_battery_is_green_on_every_theme() {
-        let cfg = crate::config::Config::default();
-        for (name, theme) in &cfg.themes {
-            assert_eq!(battery_color(false, theme), theme.text, "{name}");
-            let want = if name == "light" { CHARGING_ON_LIGHT } else { CHARGING };
-            assert_eq!(battery_color(true, theme), want, "{name}");
-        }
+    fn the_battery_says_how_long_it_lasts() {
+        assert_eq!(battery_text(BatteryNote::Left(190)).as_deref(), Some("3 h 10 min"));
+        assert_eq!(battery_text(BatteryNote::Left(45)).as_deref(), Some("45 min"));
+        assert_eq!(battery_text(BatteryNote::None), None);
     }
 
     #[test]
@@ -1513,10 +2233,23 @@ mod tests {
             hotspot: Some(false),
             nearby: Some(false),
             battery: Some((84, false)),
+            battery_note: BatteryNote::Left(190),
+            dark_mode: Some(true),
+            clock: ("10:42 AM".into(), "Mon 7 Dec".into()),
             outputs: vec![crate::controls::audio::Output { id: String::new(), name: "Speakers".into(), default: true }],
             ..state()
         });
         crate::ui::painter::shot::tab(PanelId::Controls, |p, area, hits| c.draw(p, area, hits));
+        let st = c.state.as_mut().unwrap();
+        (st.battery, st.battery_note, st.keep_awake) = (Some((62, true)), BatteryNote::Charging, true);
+        (c.page, c.tiles_dirty) = (1, true);
+        crate::ui::painter::shot::tab_as("tab-controls-2", PanelId::Controls, |p, area, hits| c.draw(p, area, hits));
+        let st = c.state.as_mut().unwrap();
+        (st.battery, st.battery_note) = (Some((9, false)), BatteryNote::Left(14));
+        crate::ui::painter::shot::tab_as("tab-controls-low", PanelId::Controls, |p, area, hits| c.draw(p, area, hits));
+        let st = c.state.as_mut().unwrap();
+        (st.battery, st.error) = (None, Some("No sound device".into()));
+        crate::ui::painter::shot::tab_as("tab-controls-error", PanelId::Controls, |p, area, hits| c.draw(p, area, hits));
     }
 
     /// A desktop PC on a cable: no radios, battery, microphone or brightness.
@@ -1534,7 +2267,7 @@ mod tests {
         // What there is fills the first places.
         let order = present_first(tiles(c.state.as_ref().unwrap()));
         let ids: Vec<TileId> = order.iter().take(5).map(|t| t.id).collect();
-        assert_eq!(ids, [TileId::Accessibility, TileId::LiveCaptions, TileId::Cast, TileId::Project, TileId::Wifi]);
+        assert_eq!(ids, [TileId::Accessibility, TileId::LiveCaptions, TileId::Cast, TileId::Project, TileId::KeepAwake]);
     }
 
     #[test]
@@ -1591,5 +2324,36 @@ mod tests {
         hits.clear();
         crate::ui::painter::shot::take("controls-outputs-scrolled", 528, 202, |p| c.draw(p, area, &mut hits));
         assert!(picked(&hits, 6), "output 6 should be clickable after scrolling");
+    }
+
+    #[test]
+    fn detail_scrollbar_sits_in_outer_gutter_clear_of_row_buttons_and_footer_wheel_glides() {
+        use super::super::wifi::WifiNet;
+        let nets: Vec<WifiNet> = (0..6)
+            .map(|i| WifiNet { ssid: format!("Network {i}"), bars: 4, secure: true, connected: i == 0 })
+            .collect();
+        let mut c = ControlsPanel::new();
+        c.state = Some(ControlsState { networks: nets, list_ready: true, ..state() });
+        c.detail = Some(DetailKind::Wifi);
+        let area = RectF { x: 16.0, y: 46.0, w: 508.0, h: 198.0 };
+        let mut hits = Vec::new();
+        let _ = crate::ui::scroll::take();
+        crate::ui::painter::shot::take("controls-wifi-detail", 540, 260, |p| c.draw(p, area, &mut hits));
+        let info = crate::ui::scroll::take().expect("overflowing wifi detail reports scroll");
+        let thumb = info.thumb().expect("thumb shown when 6 rows overflow");
+        // Thumb sits cleanly outside the row card right edge (`area.x + area.w`).
+        assert!(thumb.x >= area.x + area.w + 3.0, "thumb at {} vs card right {}", thumb.x, area.x + area.w);
+        // Grab hitbox must not overlap any row's Connect/Disconnect button.
+        let btn = hits.iter().find(|h| matches!(h.action, Action::Ctl(CtlAction::WifiRow(0)))).expect("wifi row button");
+        assert!(!info.grabs(btn.rect.x + btn.rect.w - 1.0, btn.rect.y + btn.rect.h / 2.0));
+        // Content height excludes trailing 4 DIP gap.
+        let expected_content = 6.0 * (DETAIL_ROW_H + 4.0) - 4.0;
+        assert!((info.content - expected_content).abs() < 0.01);
+        // Wheel over/below footer still requests smooth scrolling when animations are on.
+        c.on_hover(area.x + 20.0, area.y + area.h + 4.0);
+        let _ = c.on_wheel(-120);
+        if crate::ui::hover::animations_on() {
+            assert_eq!(c.glide_request(), Some(crate::ui::glide::Request::Wheel(-120)));
+        }
     }
 }

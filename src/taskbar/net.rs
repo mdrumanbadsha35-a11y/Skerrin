@@ -23,7 +23,7 @@ use crate::taskmgr::sys::net_octets_each_way;
 /// The speed popup of a dock's network button: bytes each way at the last
 /// reading, and when.
 pub struct Speed {
-    bar: usize,
+    pub(super) bar: usize,
     last: (u64, u64),
     at: Instant,
 }
@@ -197,8 +197,9 @@ impl Host {
     fn show_speed(&mut self, rates: Option<(f64, f64)>) {
         let Some(i) = self.speed.as_ref().map(|s| s.bar) else { return };
         let text = self.speed_tip(Some(rates.unwrap_or_default()));
-        let Some(anchor) = self.bars[i].part_on_screen(BarHit::Net) else { return };
-        let mon = self.bars[i].monitor.clone();
+        let Some(bar) = self.bars.get(i) else { return };
+        let Some(anchor) = bar.part_on_screen(BarHit::Net) else { return };
+        let mon = bar.monitor.clone();
         self.tip.update(&self.dev, &self.text, &self.theme, &text, anchor, &mon, self.side);
     }
 

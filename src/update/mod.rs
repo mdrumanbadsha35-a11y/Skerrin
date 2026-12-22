@@ -20,16 +20,16 @@ use crate::store::STORE;
 use crate::window::tray::TrayCommand;
 use offer::{Found, Offer};
 
-pub const PAGE: &str = "https://github.com/Rover1218/PixelPerch";
-/// Where people can support the project with a coffee or a monthly amount.
+pub const PAGE: &str = "https://github.com/mdrumanbadsha35-a11y/Islet";
+/// Islet is based on PixelPerch: where people can support its author with a coffee or a monthly amount.
 pub const SPONSOR: &str = "https://github.com/sponsors/Rover1218";
 /// Where the newest release keeps its files. Set while building to try
 /// updates without GitHub.
-const FEED: &str = match option_env!("PIXELPERCH_FEED") {
+const FEED: &str = match option_env!("ISLET_FEED") {
     Some(f) => f,
-    None => "https://github.com/Rover1218/PixelPerch/releases/latest/download/",
+    None => "https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest/download/",
 };
-const SETUP: &str = "PixelPerch-Setup.exe";
+const SETUP: &str = "Islet-Setup.exe";
 const EVERY: Duration = Duration::from_secs(10 * 60);
 /// After signing in, the network takes a moment.
 const FIRST: Duration = Duration::from_secs(20);

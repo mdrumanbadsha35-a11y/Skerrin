@@ -1,10 +1,10 @@
 # Privacy
 
-Last changed: 9 December 2026. This is for PixelPerch from the Microsoft Store
+Last changed: 9 December 2026. This is for Islet from the Microsoft Store
 and from GitHub.
 
-**In short:** PixelPerch has no account, no advertising and no tracking. Its
-maker, Rover1218, receives nothing about you. What the app keeps stays on your
+**In short:** Islet has no account, no advertising and no tracking. Its
+makers receive nothing about you. What the app keeps stays on your
 PC.
 
 ## What the app uses on your PC
@@ -62,5 +62,5 @@ but not who you are.
 
 ## Questions
 
-[Open an issue](https://github.com/Rover1218/PixelPerch/issues). Don't put
+[Open an issue](https://github.com/mdrumanbadsha35-a11y/Islet/issues). Don't put
 anything private in it: everyone can read it.

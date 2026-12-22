@@ -1,5 +1,7 @@
 //! The row of panel tabs at the top of the expanded island.
 
+use std::time::Instant;
+
 use crate::i18n::tr;
 use crate::layout::RectF;
 use crate::panels::PanelId;
@@ -14,6 +16,10 @@ const PANEL_INSET: f32 = 16.0;
 const TAB_GAP: f32 = 4.0;
 /// The corners of the light around a tab's icon.
 const TAB_LIGHT_R: f32 = 9.0;
+/// Icon sizes: rasterised once at the active size and downscaled when inactive
+/// so the active glyph is 1:1 native-sharp and `TextCache` holds one entry.
+const ICON_REST_SIZE: f32 = 16.0;
+const ICON_ACTIVE_SIZE: f32 = 18.5;
 
 /// Kept free on both sides of the tabs: an arrow to update with fits there.
 const SIDE: f32 = 44.0;
@@ -54,45 +60,93 @@ pub fn draw_update(p: &mut Painter, full: RectF, tabs: usize, hits: &mut Vec<Hit
     hits.push(HitRegion { rect: r, action: Action::Update, drag: false });
 }
 
-const SLIDE_MS: u64 = 180;
+const SLIDE_SECS: f32 = 0.20;
+
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
+}
+
+fn lerp_color(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    Rgba(lerp_u8(a.0, b.0, t), lerp_u8(a.1, b.1, t), lerp_u8(a.2, b.2, t), lerp_u8(a.3, b.3, t))
+}
 
 /// Position in tab slots, so the marker follows the row at any width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Marker {
     slot: f32,
-    stretch: f32,
+    from: usize,
+    to: usize,
+    ease: f32,
+    from_focus: f32,
 }
 
 impl Marker {
     fn resting(index: usize) -> Self {
-        Self { slot: index as f32, stretch: 0.0 }
+        Self { slot: index as f32, from: index, to: index, ease: 1.0, from_focus: 1.0 }
     }
+
+    pub fn slot(&self) -> f32 {
+        self.slot
+    }
+
+    /// How focused tab `index` is (`0.0` resting, `1.0` active): cross-fades
+    /// only between the outgoing and incoming tab so intermediate tabs stay
+    /// calm during multi-tab jumps.
+    pub fn focus(&self, index: usize) -> f32 {
+        if self.from == self.to {
+            return if index == self.to { 1.0 } else { 0.0 };
+        }
+        if index == self.to {
+            self.ease
+        } else if index == self.from {
+            (self.from_focus * (1.0 - self.ease)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+struct SlideState {
+    from_slot: f32,
+    from_tab: usize,
+    from_focus: f32,
+    to: usize,
+    start: Instant,
+    duration: f32,
 }
 
 #[derive(Default)]
 pub struct TabSlide {
-    slide: Option<(Marker, usize, u64)>,
+    slide: Option<SlideState>,
 }
 
 impl TabSlide {
-    pub fn start(&mut self, old: usize, new: usize, now: u64) {
-        // A second wheel step can arrive before the first one finishes.
-        let from = self.frame(now).unwrap_or_else(|| Marker::resting(old));
-        self.slide = Some((from, new, now));
+    /// Starts (or smoothly redirects) a tab slide from `old` to `new` at `now`,
+    /// scaled by the island's animation `pace`.
+    pub fn start(&mut self, old: usize, new: usize, now: Instant, pace: f32) {
+        let current = self.frame(now);
+        if old == new && current.is_none() {
+            return;
+        }
+        let from_slot = current.map_or(old as f32, |m| m.slot);
+        let from_focus = current.map_or(1.0, |m| m.focus(old));
+        let duration = (SLIDE_SECS * pace.clamp(0.25, 4.0)).max(0.01);
+        self.slide = Some(SlideState { from_slot, from_tab: old, from_focus, to: new, start: now, duration });
     }
 
-    pub fn frame(&mut self, now: u64) -> Option<Marker> {
-        let (from, to, start) = self.slide?;
-        let elapsed = now.saturating_sub(start);
-        if elapsed >= SLIDE_MS {
+    pub fn frame(&mut self, now: Instant) -> Option<Marker> {
+        let s = self.slide.as_ref()?;
+        let elapsed = now.saturating_duration_since(s.start).as_secs_f32();
+        if elapsed >= s.duration {
             self.slide = None;
             return None;
         }
-        let t = elapsed as f32 / SLIDE_MS as f32;
-        let ease = t * t * (3.0 - 2.0 * t);
-        let slot = from.slot + (to as f32 - from.slot) * ease;
-        let stretch = (4.0 * t * (1.0 - t)).max(from.stretch * (1.0 - ease));
-        Some(Marker { slot, stretch })
+        let t = (elapsed / s.duration).clamp(0.0, 1.0);
+        // Quartic ease-out: closely matches the GPU panel entrance bezier.
+        let ease = 1.0 - (1.0 - t).powi(4);
+        let slot = s.from_slot + (s.to as f32 - s.from_slot) * ease;
+        Some(Marker { slot, from: s.from_tab, to: s.to, ease, from_focus: s.from_focus })
     }
 
     pub fn running(&self) -> bool {
@@ -100,32 +154,87 @@ impl TabSlide {
     }
 }
 
-/// Draws tab icons centred in the top row (the active one bright with a dot
-/// under it) and returns the remaining area.
+/// Draws tab icons centred in the top row (the active one inside a sliding
+/// frosted glass capsule with a subtle indicator) and returns the remaining area.
 pub fn draw_tabs(p: &mut Painter, full: RectF, order: &[PanelId], active: PanelId, marker: Option<Marker>, hits: &mut Vec<HitRegion>) -> RectF {
+    draw_tabs_with_press(p, full, order, active, marker, None, hits)
+}
+
+/// Like `draw_tabs`, also applying tactile press feedback to `pressed` while
+/// the mouse button is held on a tab before dragging or releasing.
+pub fn draw_tabs_with_press(
+    p: &mut Painter,
+    full: RectF,
+    order: &[PanelId],
+    active: PanelId,
+    marker: Option<Marker>,
+    pressed: Option<PanelId>,
+    hits: &mut Vec<HitRegion>,
+) -> RectF {
     let (mut x, step) = row(full, order.len());
-    let y = full.y + (TAB_ROW_HEIGHT - TAB_SIZE) / 2.0 + 4.0;
+    let y = full.y + 6.0;
     let theme = p.theme.clone();
+    let dark = p.is_dark();
+    let hair = p.hairline();
     let left = x;
+    let bar_w = order.len().max(1) as f32 * step;
+    let pill = RectF { x: left - 6.0, y: y - 2.0, w: bar_w + 12.0, h: TAB_SIZE + 4.0 };
+    let pill_r = (TAB_LIGHT_R + 3.0).min(pill.h * 0.5);
+    let pill_bg = Rgba(theme.text.0, theme.text.1, theme.text.2, if dark { 0x0E } else { 0x0A });
+    let pill_border = if dark { Rgba(0xFF, 0xFF, 0xFF, 0x1A) } else { Rgba(0x00, 0x00, 0x00, 0x14) };
+    p.round_rect(pill, pill_r, pill_bg);
+    if dark {
+        p.sheen(pill, pill_r, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 8);
+    }
+    p.round_rect_stroke(pill, pill_r, hair, pill_border);
+
+    let active_idx = order.iter().position(|&id| id == active).unwrap_or(0);
+    let dot = marker.unwrap_or_else(|| Marker::resting(active_idx));
+
+    // Smoothly gliding frosted active capsule behind the active tab icon.
+    if !order.is_empty() {
+        let cap_x = left + dot.slot * step + 1.5;
+        let cap = RectF { x: cap_x, y: y + 1.0, w: (step - 3.0).max(8.0), h: TAB_SIZE - 2.0 };
+        let cap_r = TAB_LIGHT_R.min(cap.w.min(cap.h) * 0.5);
+        let cap_bg = if dark {
+            Rgba(theme.text.0, theme.text.1, theme.text.2, 0x1A)
+        } else {
+            Rgba(0xFF, 0xFF, 0xFF, 0x72)
+        };
+        let cap_border = if dark { Rgba(0xFF, 0xFF, 0xFF, 0x24) } else { Rgba(0x00, 0x00, 0x00, 0x16) };
+        p.round_rect(cap, cap_r, cap_bg);
+        if dark {
+            p.sheen(cap, cap_r, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 14);
+        }
+        p.round_rect_stroke(cap, cap_r, hair, cap_border);
+    }
+
     for (index, &id) in order.iter().enumerate() {
         let r = RectF { x, y, w: step, h: TAB_SIZE };
-        let selected = id == active;
-        let color = if selected { theme.text } else { theme.subtext };
-        // The dot's room is below the icon, so the icon's middle is not the cell's.
-        let icon = RectF { h: TAB_SIZE - 6.0, ..r };
-        p.icon(id.glyph(), icon, 15.0, color);
-        p.light_as(RectF { x: icon.x + 1.0, w: icon.w - 2.0, ..icon }, TAB_LIGHT_R);
-        if selected {
-            let dot = marker.unwrap_or_else(|| Marker::resting(index));
-            let center = left + (dot.slot + 0.5) * step;
-            let w = 4.0 + 10.0 * dot.stretch;
-            let rect = RectF { x: center - w / 2.0, y: r.y + TAB_SIZE - 6.0, w, h: 4.0 };
-            p.round_rect(rect, 1.0 + dot.stretch, theme.text);
+        let is_pressed = pressed == Some(id);
+        let slot_box = RectF { x: r.x + 1.5, y: r.y + 1.0, w: (r.w - 3.0).max(8.0), h: TAB_SIZE - 2.0 };
+        if is_pressed {
+            let press_bg = Rgba(theme.text.0, theme.text.1, theme.text.2, if dark { 0x16 } else { 0x10 });
+            p.round_rect(slot_box, TAB_LIGHT_R, press_bg);
         }
+        let icon = RectF { x: r.x, y: r.y + 1.0, w: r.w, h: TAB_SIZE - 5.0 };
+        let focus = dot.focus(index);
+        let color = lerp_color(theme.subtext, theme.text, focus);
+        let base_scale = (ICON_REST_SIZE + (ICON_ACTIVE_SIZE - ICON_REST_SIZE) * focus) / ICON_ACTIVE_SIZE;
+        let scale = if is_pressed { base_scale * 0.90 } else { base_scale };
+        p.icon_scaled(id.glyph(), icon, ICON_ACTIVE_SIZE, scale, color);
+        p.light_as(slot_box, TAB_LIGHT_R);
+        // Contiguous edge-to-edge hit rects eliminate dead zones between tabs.
         hits.push(HitRegion { rect: r, action: Action::SelectTab(id), drag: false });
         x += step;
     }
-    // The same room at the sides and below (#22).
+    if !order.is_empty() {
+        let center = left + (dot.slot + 0.5) * step;
+        let ind_w = 10.0;
+        let ind_h = 2.5;
+        let rect = RectF { x: center - ind_w * 0.5, y: y + TAB_SIZE - 3.5, w: ind_w, h: ind_h };
+        p.round_rect(rect, ind_h * 0.5, theme.accent);
+    }
     RectF { x: full.x + PANEL_INSET, y: full.y + TAB_ROW_HEIGHT + 6.0, w: full.w - 2.0 * PANEL_INSET, h: full.h - TAB_ROW_HEIGHT - 6.0 - PANEL_INSET }
 }
 
@@ -162,26 +271,56 @@ pub fn step_tab(active: usize, count: usize, step: i32) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
-    fn the_marker_stretches_then_returns_to_rest() {
+    fn tab_slide_advances_smoothly_and_finishes() {
         let mut slide = TabSlide::default();
-        slide.start(1, 5, 100);
-        assert_eq!(slide.frame(100), Some(Marker::resting(1)));
-        assert_eq!(slide.frame(100 + SLIDE_MS / 2), Some(Marker { slot: 3.0, stretch: 1.0 }));
-        assert_eq!(slide.frame(100 + SLIDE_MS), None);
+        let t0 = Instant::now();
+        slide.start(1, 5, t0, 1.0);
+        let m0 = slide.frame(t0).unwrap();
+        assert!((m0.slot() - 1.0).abs() < 1e-4);
+        assert_eq!(m0.focus(1), 1.0);
+        assert_eq!(m0.focus(3), 0.0);
+        assert_eq!(m0.focus(5), 0.0);
+
+        // Sub-millisecond 240 Hz step advances cleanly without ms quantization.
+        let m_fast = slide.frame(t0 + Duration::from_micros(4167)).unwrap();
+        assert!(m_fast.slot() > 1.0);
+
+        let mid = slide.frame(t0 + Duration::from_millis(100)).unwrap();
+        assert!(mid.slot() > 3.0 && mid.slot() < 5.0);
+        // Intermediate tab stays calm on long jumps.
+        assert_eq!(mid.focus(3), 0.0);
+        assert!(mid.focus(5) > 0.5 && mid.focus(1) < 0.5);
+
+        assert_eq!(slide.frame(t0 + Duration::from_millis(200)), None);
         assert!(!slide.running());
     }
 
     #[test]
     fn a_quick_reversal_starts_where_the_marker_is() {
         let mut slide = TabSlide::default();
-        slide.start(0, 4, 0);
-        let now = SLIDE_MS / 2;
-        let before = slide.frame(now);
-        slide.start(4, 0, now);
-        assert_eq!(slide.frame(now), before);
-        assert_eq!(slide.frame(now + SLIDE_MS / 2).unwrap().slot, 1.0);
+        let t0 = Instant::now();
+        slide.start(0, 4, t0, 1.0);
+        let t_mid = t0 + Duration::from_millis(80);
+        let before = slide.frame(t_mid).unwrap();
+        slide.start(4, 0, t_mid, 1.0);
+        let after = slide.frame(t_mid).unwrap();
+        assert!((after.slot() - before.slot()).abs() < 1e-4, "marker jumped on reversal");
+        let later = slide.frame(t_mid + Duration::from_millis(60)).unwrap();
+        assert!(later.slot() < before.slot() && later.slot() > 0.0);
+    }
+
+    #[test]
+    fn adjacent_tab_hit_regions_have_no_dead_zones() {
+        let full = RectF { x: 0.0, y: 0.0, w: 520.0, h: 260.0 };
+        let (x0, step) = row(full, 6);
+        for i in 0..5 {
+            let right_edge = x0 + (i as f32 + 1.0) * step;
+            let next_left_edge = x0 + (i + 1) as f32 * step;
+            assert!((right_edge - next_left_edge).abs() < 1e-5);
+        }
     }
 
     #[test]

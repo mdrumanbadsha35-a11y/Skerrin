@@ -48,10 +48,31 @@ impl Brands {
     }
 }
 
+/// Islet's own logo, as in scripts\make-icon.py.
+const OWN: &str = include_str!("../../res/islet.svg");
+
+/// Draws our own logo in `r`. Only for windows that are rarely open, so it
+/// isn't kept.
+pub fn own(p: &mut Painter, r: RectF) {
+    match p.load_svg(OWN) {
+        Ok(doc) => p.svg(&doc, r),
+        Err(e) => crate::log::debug(&format!("own logo: {e}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::painter::shot;
+
+    #[test]
+    fn windows_can_draw_our_own_logo() {
+        let px = shot::drawn(&shot::device(), (48, 48), 1.0, (0, 0), Rgba(0, 0, 0, 0), |p| own(p, RectF { x: 0.0, y: 0.0, w: 48.0, h: 48.0 }));
+        let at = |x: usize, y: usize| &px[(y * 48 + x) * 4..][..4];
+        assert_eq!(at(0, 0)[3], 0, "round corners");
+        assert!(at(24, 20)[..3].iter().all(|c| *c > 200), "the light island: {:?}", at(24, 20));
+        assert!(at(6, 42)[0] > at(6, 42)[2], "the water: {:?}", at(6, 42));
+    }
 
     #[test]
     fn windows_can_draw_every_logo() {

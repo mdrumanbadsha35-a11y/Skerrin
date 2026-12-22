@@ -40,6 +40,17 @@ pub struct ClipItem {
     pub app: Option<String>,
 }
 
+/// Result of merging disk-loaded clipboard history with early in-memory captures.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MergeResult {
+    /// `(old_id, new_id)` pairs for early items whose IDs changed during merge.
+    pub rekeyed_ids: Vec<(u64, u64)>,
+    /// Next unique item ID strictly greater than all merged and loaded IDs.
+    pub next_id: u64,
+    /// Image filenames dropped due to pre-load clear/skip or capacity pruning.
+    pub dropped_images: Vec<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct ClipStore {
     /// Newest first.
@@ -152,6 +163,68 @@ impl ClipStore {
             .collect();
         let json = serde_json::to_vec(&items).map_err(io::Error::other)?;
         kept::write(path, json)
+    }
+
+    /// Merges disk-loaded `loaded` items with any early captures already in
+    /// `self.items` (newest first). Preserves pinned items, deduplicates using
+    /// `same_content`, enforces `max_unpinned` and `MAX_TOTAL_TEXT_BYTES`, and
+    /// guarantees unique IDs strictly above all loaded IDs.
+    pub fn merge_loaded(
+        &mut self,
+        loaded: Vec<ClipItem>,
+        max_unpinned: usize,
+        cleared_unpinned: bool,
+        skipped_apps: &[String],
+    ) -> MergeResult {
+        let early = std::mem::take(&mut self.items);
+        let loaded_max_id = loaded.iter().map(|i| i.id).max().unwrap_or(0);
+        let mut dropped_images = Vec::new();
+
+        let mut base_loaded = Vec::with_capacity(loaded.len());
+        for item in loaded {
+            let drop_for_clear = cleared_unpinned && !item.pinned;
+            let drop_for_skip = !item.pinned
+                && item.app.as_deref().is_some_and(|a| skipped_apps.iter().any(|s| s.eq_ignore_ascii_case(a)));
+            if drop_for_clear || drop_for_skip {
+                dropped_images.extend(item.image_file);
+            } else {
+                base_loaded.push(item);
+            }
+        }
+
+        self.items = base_loaded;
+        self.max_unpinned = max_unpinned;
+        dropped_images.extend(self.prune());
+
+        let mut next_id = loaded_max_id + 1;
+        let mut rekeyed_ids = Vec::new();
+        for mut item in early.into_iter().rev() {
+            let old_id = item.id;
+            if let Some(top) = self.items.first_mut()
+                && same_content(top, &item)
+            {
+                top.at_ms = item.at_ms;
+                if item.pinned {
+                    top.pinned = true;
+                }
+                if old_id != top.id {
+                    rekeyed_ids.push((old_id, top.id));
+                }
+                continue;
+            }
+            if item.id <= loaded_max_id || self.items.iter().any(|i| i.id == item.id) {
+                item.id = next_id;
+                next_id += 1;
+                rekeyed_ids.push((old_id, item.id));
+            } else {
+                next_id = next_id.max(item.id + 1);
+            }
+            dropped_images.extend(self.add(item));
+        }
+
+        let max_present = self.items.iter().map(|i| i.id).max().unwrap_or(0);
+        next_id = next_id.max(max_present + 1);
+        MergeResult { rekeyed_ids, next_id, dropped_images }
     }
 
     /// A missing or unreadable file gives an empty history.
@@ -385,6 +458,105 @@ mod tests {
         std::fs::write(&path, "{not json").unwrap();
         assert!(ClipStore::load(&path, 10).items.is_empty());
         assert!(ClipStore::load(&d.join("missing.json"), 10).items.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn merge_loaded_orders_newest_first_deduplicates_and_keeps_unique_next_id() {
+        let mut s = ClipStore::new(10);
+        // Two early captures (oldest = dup of disk top, newest = brand new).
+        s.add(ClipItem { id: 1, at_ms: 200, ..text(1, "disk-top") });
+        s.add(ClipItem { id: 2, at_ms: 300, ..text(2, "early-new") });
+
+        let loaded = vec![
+            ClipItem { id: 10, at_ms: 100, ..text(10, "disk-top") },
+            ClipItem { id: 4, at_ms: 50, ..text(4, "disk-old") },
+        ];
+        let res = s.merge_loaded(loaded, 10, false, &[]);
+
+        let texts: Vec<&str> = s.items.iter().filter_map(|i| i.text.as_deref()).collect();
+        assert_eq!(texts, ["early-new", "disk-top", "disk-old"]);
+        // Duplicate bumped top's timestamp instead of creating a duplicate card.
+        assert_eq!(s.items[1].id, 10);
+        assert_eq!(s.items[1].at_ms, 200);
+        // New early item got a strictly unique ID > loaded_max_id (10).
+        assert_eq!(s.items[0].id, 11);
+        assert_eq!(res.next_id, 12);
+        assert!(res.rekeyed_ids.contains(&(1, 10)));
+        assert!(res.rekeyed_ids.contains(&(2, 11)));
+    }
+
+    #[test]
+    fn merge_loaded_preserves_pinned_respects_max_items_and_20mib_text_cap() {
+        // Part 1: configured max_items + pinned preservation.
+        let mut s = ClipStore::new(2);
+        s.add(ClipItem { id: 1, at_ms: 500, ..text(1, "early") });
+        let loaded = vec![
+            ClipItem { id: 5, at_ms: 400, ..text(5, "u1") },
+            ClipItem { id: 4, pinned: true, at_ms: 100, ..text(4, "pinned-disk") },
+            ClipItem { id: 3, at_ms: 200, ..image(3, "3.png") },
+        ];
+        let res = s.merge_loaded(loaded, 2, false, &[]);
+        let texts: Vec<&str> = s.items.iter().filter_map(|i| i.text.as_deref()).collect();
+        assert_eq!(texts, ["early", "u1", "pinned-disk"]);
+        assert_eq!(res.dropped_images, vec!["3.png".to_string()]);
+
+        // Part 2: 20 MiB text cap during merge keeps pinned + newest unpinned.
+        let mut big = ClipStore::new(100);
+        let chunk = "x".repeat(MAX_TEXT_BYTES);
+        let mut loaded_big = Vec::new();
+        for i in 1..=25u64 {
+            let mut it = text(i, &format!("{i}:{chunk}"));
+            it.pinned = i == 25;
+            loaded_big.push(it);
+        }
+        big.merge_loaded(loaded_big, 100, false, &[]);
+        let total: usize = big.items.iter().filter_map(|i| i.text.as_ref()).map(String::len).sum();
+        assert!(total <= MAX_TOTAL_TEXT_BYTES);
+        assert!(big.items.iter().any(|i| i.id == 25 && i.pinned));
+    }
+
+    #[test]
+    fn preload_clear_unpinned_and_skip_app_apply_to_loaded_history_safely() {
+        let mut s = ClipStore::new(10);
+        s.add(ClipItem { id: 1, pinned: true, app: Some("keep.exe".into()), ..text(1, "early-pinned") });
+        let loaded = vec![
+            ClipItem { id: 10, pinned: true, app: Some("bad.exe".into()), ..text(10, "disk-pinned") },
+            ClipItem { id: 9, pinned: false, app: Some("bad.exe".into()), ..image(9, "9.png") },
+            ClipItem { id: 8, pinned: false, app: Some("good.exe".into()), ..image(8, "8.png") },
+        ];
+        // ClearUnpinned drops all unpinned loaded items and returns their images.
+        let mut s_clear = ClipStore::new(10);
+        s_clear.items = s.items.clone();
+        let res_clear = s_clear.merge_loaded(loaded.clone(), 10, true, &[]);
+        assert_eq!(s_clear.items.len(), 2);
+        assert!(s_clear.items.iter().all(|i| i.pinned));
+        assert_eq!(res_clear.dropped_images, vec!["9.png".to_string(), "8.png".to_string()]);
+
+        // SkipApp drops only unpinned loaded items from skipped apps.
+        let res_skip = s.merge_loaded(loaded, 10, false, &["BAD.EXE".to_string()]);
+        assert_eq!(s.items.len(), 3);
+        assert!(s.items.iter().any(|i| i.id == 10 && i.pinned));
+        assert!(s.items.iter().any(|i| i.id == 8));
+        assert_eq!(res_skip.dropped_images, vec!["9.png".to_string()]);
+    }
+
+    #[test]
+    fn dpapi_private_entries_round_trip_through_load_and_merge() {
+        let d = temp_dir("dpapi-merge");
+        let path = d.join("history.json");
+        let mut disk = ClipStore::new(10);
+        disk.add(ClipItem { id: 7, private: true, ..text(7, "top-secret-password") });
+        disk.save(&path).unwrap();
+
+        let loaded = ClipStore::load(&path, 10).items;
+        let mut target = ClipStore::new(10);
+        target.add(text(1, "public-early"));
+        target.merge_loaded(loaded, 10, false, &[]);
+
+        assert_eq!(target.items.len(), 2);
+        let secret = target.items.iter().find(|i| i.private).unwrap();
+        assert_eq!(secret.text.as_deref(), Some("top-secret-password"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

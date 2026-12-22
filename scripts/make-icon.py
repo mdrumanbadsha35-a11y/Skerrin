@@ -1,90 +1,128 @@
-# Draws the app icon: a blue-violet glass tile with a black island pill near
-# the top (a small cyan light at its right end). Writes res/pixelperch.ico
-# (every size Windows asks for, each drawn on its own so small ones stay
-# crisp) and the package logos.
+# Draws the app icon: a small glowing island floating over a curve of water.
+# Writes res/islet.ico (every size Windows asks for, each drawn on its own so
+# small ones stay crisp) and the packages' logos. Plain Python, no packages.
 #
 #   python scripts/make-icon.py
+import math
 import os
-
-from PIL import Image, ImageDraw
+import struct
+import sys
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
-SS = 8  # supersampling
 
-TOP = (98, 132, 255)
-BOTTOM = (124, 66, 246)
-PILL = (10, 10, 16)
-LIGHT = (54, 227, 240)
+SKY_TOP, SKY_LOW = (13, 27, 62), (22, 84, 128)
+WATER_TOP, WATER_LOW = (72, 232, 216), (18, 120, 170)
+PILL_TOP, PILL_LOW = (255, 255, 255), (206, 246, 255)
+GLOW = (120, 236, 255)
 
 
-def lerp(a, b, t):
-    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+def mix(a, b, t):
+    t = min(1.0, max(0.0, t))
+    return tuple(x + (y - x) * t for x, y in zip(a, b))
+
+
+def box(x, y, cx, cy, hw, hh, r):
+    """How far (x, y) is outside a rounded box; below 0 inside."""
+    dx, dy = abs(x - cx) - hw + r, abs(y - cy) - hh + r
+    return math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - r
+
+
+def colour(x, y, small):
+    """The picture at (x, y), both 0 to 1, or None outside the tile."""
+    pad = 0.0 if small else 0.06
+    half = 0.5 - pad
+    if box(x, y, 0.5, 0.5, half, half, half * 0.48) > 0:
+        return None
+    c = mix(SKY_TOP, SKY_LOW, y / 0.75)
+    # The water: a shallow arch, highest in the middle.
+    d = x - 0.5
+    line = (0.70 if small else 0.685) + 0.42 * d * d
+    if y > line:
+        c = mix(WATER_TOP, WATER_LOW, (y - line) / 0.27)
+        if not small:
+            # What the island throws onto it, broken into two strokes.
+            for at, w in ((0.775, 0.15), (0.845, 0.085)):
+                far = box(x, y, 0.5, at, w, 0.0145, 0.0145)
+                if far < 0:
+                    c = mix(c, (255, 255, 255), 0.62)
+    # The island and its light.
+    hw, hh = (0.30, 0.115) if small else (0.262, 0.092)
+    cy = 0.42 if small else 0.43
+    far = box(x, y, 0.5, cy, hw, hh, hh)
+    if far < 0:
+        return mix(PILL_TOP, PILL_LOW, (y - cy + hh) / (2 * hh))
+    c = mix(c, GLOW, 0.62 * math.exp(-far / (0.045 if small else 0.062)))
+    # Glass: a soft shine over the top.
+    return mix(c, (255, 255, 255), max(0.0, 0.13 * (1 - y / 0.4)))
 
 
 def draw(size):
-    n = size * SS
-    pad = max(1, round(size * 0.06)) * SS if size >= 24 else SS // 2
-    tile = (pad, pad, n - pad, n - pad)
-    w = tile[2] - tile[0]
-    radius = round(w * 0.24)
+    """RGBA rows of the icon, `size` square."""
+    n = 8 if size <= 48 else 4 if size <= 150 else 3
+    small = size <= 24
+    rows = []
+    for py in range(size):
+        row = bytearray()
+        for px in range(size):
+            r = g = b = hits = 0
+            for sy in range(n):
+                for sx in range(n):
+                    c = colour((px + (sx + 0.5) / n) / size, (py + (sy + 0.5) / n) / size, small)
+                    if c:
+                        r, g, b, hits = r + c[0], g + c[1], b + c[2], hits + 1
+            row += bytes((round(r / hits), round(g / hits), round(b / hits), round(255 * hits / n / n))) if hits else bytes(4)
+        rows.append(bytes(row))
+    return rows
 
-    # Diagonal gradient, clipped to the rounded tile.
-    grad = Image.new("RGBA", (n, n))
-    px = grad.load()
-    for y in range(n):
-        for x in range(n):
-            px[x, y] = lerp(TOP, BOTTOM, (x + y) / (2 * n)) + (255,)
-    mask = Image.new("L", (n, n), 0)
-    ImageDraw.Draw(mask).rounded_rectangle(tile, radius, fill=255)
-    img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    img.paste(grad, (0, 0), mask)
 
-    # Glass sheen over the top half.
-    sheen = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(sheen)
-    half = tile[1] + w // 2
-    for y in range(tile[1], half):
-        a = round(46 * (1 - (y - tile[1]) / (half - tile[1])))
-        sd.line([(tile[0], y), (tile[2], y)], fill=(255, 255, 255, a))
-    clipped = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    clipped.paste(sheen, (0, 0), mask)
-    img = Image.alpha_composite(img, clipped)
+def png(rows):
+    size = len(rows)
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    head = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", head) + part(b"IDAT", zlib.compress(b"".join(b"\0" + r for r in rows), 9)) + part(b"IEND", b"")
 
-    # The island: a black pill hanging near the top, with its light.
-    d = ImageDraw.Draw(img)
-    pw, ph = round(w * 0.58), max(round(w * 0.19), 3 * SS)
-    px0 = tile[0] + (w - pw) // 2
-    py0 = tile[1] + round(w * 0.17)
-    d.rounded_rectangle((px0, py0, px0 + pw, py0 + ph), ph // 2, fill=PILL + (255,))
-    if size >= 20:
-        r = round(ph * 0.26)
-        cx, cy = px0 + pw - ph // 2, py0 + ph // 2
-        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=LIGHT + (255,))
-    return img.resize((size, size), Image.LANCZOS)
+
+def ico(pictures):
+    at, heads = 6 + 16 * len(pictures), b""
+    for size, data in pictures:
+        heads += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(data), at)
+        at += len(data)
+    return struct.pack("<HHH", 0, 1, len(pictures)) + heads + b"".join(d for _, d in pictures)
 
 
 def main():
-    frames = [draw(s) for s in ICO_SIZES]
-    big = frames[-1]
-    big.save(os.path.join(ROOT, "res", "pixelperch.ico"), sizes=[(s, s) for s in ICO_SIZES], append_images=frames[:-1])
-    assets = os.path.join(ROOT, "package", "content", "Assets")
-    draw(150).save(os.path.join(assets, "logo.png"))
-    draw(256).save(os.path.join(assets, "logo44.png"))
-    store()
-    print("icon written:", ICO_SIZES)
+    kept = {}
 
+    def logo(size):
+        if size not in kept:
+            kept[size] = png(draw(size))
+        return kept[size]
 
-def store():
-    """The Microsoft Store package's logos, each at the sizes Windows asks for."""
-    to = os.path.join(ROOT, "package", "store", "Assets")
-    os.makedirs(to, exist_ok=True)
+    def save(data, *path):
+        file = os.path.join(ROOT, *path)
+        os.makedirs(os.path.dirname(file), exist_ok=True)
+        with open(file, "wb") as f:
+            f.write(data)
+
+    if len(sys.argv) > 1:
+        # Only to look at: python make-icon.py out.png 256
+        with open(sys.argv[1], "wb") as f:
+            f.write(logo(int(sys.argv[2])))
+        return
+    save(ico([(s, logo(s)) for s in ICO_SIZES]), "res", "islet.ico")
+    save(logo(150), "package", "content", "Assets", "logo.png")
+    save(logo(256), "package", "content", "Assets", "logo44.png")
+    # The Microsoft Store package's logos, each at the sizes Windows asks for.
+    store = ("package", "store", "Assets")
     for name, size in [("StoreLogo", 50), ("Square44x44Logo", 44), ("Square150x150Logo", 150)]:
         for scale in (100, 200):
-            draw(size * scale // 100).save(os.path.join(to, f"{name}.scale-{scale}.png"))
+            save(logo(size * scale // 100), *store, f"{name}.scale-{scale}.png")
     for size in (16, 20, 24, 32, 40, 48, 64, 256):
         for kind in ("", "_altform-unplated", "_altform-lightunplated"):
-            draw(size).save(os.path.join(to, f"Square44x44Logo.targetsize-{size}{kind}.png"))
+            save(logo(size), *store, f"Square44x44Logo.targetsize-{size}{kind}.png")
+    print("icon written:", ICO_SIZES)
 
 
 if __name__ == "__main__":

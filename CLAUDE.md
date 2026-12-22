@@ -1,4 +1,4 @@
-# PixelPerch: notes for coding agents and contributors
+# Islet: notes for coding agents and contributors
 
 A Dynamic-Island-style notch and a taskbar replacement ("the dock") for
 Windows 11. One Rust program of about 3 MB, no framework, no web view. The
@@ -6,12 +6,21 @@ Windows 11. One Rust program of about 3 MB, no framework, no web view. The
 and what to watch out for. Keep it true: when you change something described
 here, change it here too.
 
+## Islet and PixelPerch
+
+Islet was PixelPerch until 2026-12-22: the same code (MIT, copyright Rover1218;
+keep `LICENSE`, the credit in the README and the "Support PixelPerch" link, which
+goes to that author) with a name, logo, package, repository and update key of its
+own. Issue numbers and dates before then are PixelPerch's. The program knows
+nothing of an installed PixelPerch: don't run both, each would hide the taskbar.
+
 ## Commands
 
 ```powershell
 cargo test --quiet                      # all tests; about half a minute
 cargo build --release                   # 1 to 4 minutes (LTO)
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1    # build, then install to .\app and start
+python scripts\make-icon.py             # the logo in every size (plain Python)
 python scripts\pictures.py              # draws docs\pictures again (needs Pillow)
 python scripts\film.py                  # the README's film, link.png and dist\film.mp4 (needs ffmpeg too)
 powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Version 1.2.3 -Notes "..." -Publish
@@ -63,6 +72,33 @@ What a tab keeps goes through `kept.rs`: a JSON file written whole or not at
 all, and put aside as `.bad` when it can't be read. Text is typed into a
 `Field` (one line) or a `TextBox` (several, with selection and undo).
 
+**Changing tabs.** The page has two surfaces (`panel`, `panel_back` in
+`render/island.rs`). `turn_panel` swaps them before the new tab is drawn, so the
+old page can leave while the new one comes in. A tab that fills the island isn't
+on them.
+
+**Music** (`music/`). Everything comes from Windows' media controls, so a
+browser's tab is a player like any other; there is nothing special for YouTube.
+What is redrawn while it moves (the wave, a new line of lyrics) is drawn with the
+display's frames (`Frames`) and timed with `glide::ticks_ms`: `SetTimer` and
+`GetTickCount64` both move in 16 ms steps, and it stumbled. A long title isn't
+redrawn at all: `ui/ticker.rs` works out its way, and `Slider` in
+`render/island.rs` lets Windows slide it, at whatever rate the screen has. After a seek the
+player reports the old place once more: `after_seek` holds the new one. Lyrics on
+the closed island keep it at `SizeClass::Music` for the whole song. Previous and
+next (`does` in `music/panel.rs`) go to the start and the end where a player
+offers neither; "previous" once more sends the browser back a page
+(`music/browser.rs`), only while that video's tab is in front. A video's own subtitles can't be read from outside the browser,
+so the Captions switch (`music/captions.rs`) runs Windows' Live captions with its
+window below every screen and shows its text. Hidden outright, that window no
+longer says what it writes; made see-through, it undoes that with the first word. It is in a job of ours, so it never goes on listening after us.
+
+**Quick Controls** (`controls/`): two rows of tiles a page, on purpose: three,
+and processor, memory and network numbers below them, were tried and looked
+crammed (Performance has those). `ui/battery.rs` draws the battery here and on
+the dock. Keep awake is a power request of the
+process; screen time doesn't take it for a video.
+
 **Config.** `data\config.toml` next to the exe. Every key is optional, unknown
 keys are reported, and edits take effect at once (`config/watch.rs`). The
 Settings window only changes single keys in the text (`settings/edit.rs`), so
@@ -90,7 +126,29 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
 - **Speed** (`[taskbar] speed`): `IslandVisual::set_pace` scales its springs
   and fades; the bars get it from the config, popups from the thread-local
   `taskbar::pace()`, the zoom from `Lens::step(pace)`.
+- **Going to full width** (`Widening` in `bar.rs`): glass and buttons are put
+  in place together, frame by frame. The window gets room for all of it at the
+  first step and keeps it afterwards, clipped to the dock: moving a window and
+  the glass in it reach the screen a frame apart. So a dock's place on screen is
+  `Bar::on_screen`, not its window's.
+- **The clock** is only there at full width, and grows in with it
+  (`with_clock_to_come`). Clicked, it opens the island's Calendar, or Windows'
+  when that tab is off. The hover highlight goes by the button's own cell
+  (`hover_shape`), never by the window: the dock doesn't start at its corner.
+- **Whole width** (`wants_full`) also counts two windows side by side
+  (`hide::side_by_side`).
+- **Previews** (`peek.rs`, `peekbar.rs`): one window along the whole dock, in
+  which the glass glides from button to button. Windows' pictures (DWM
+  thumbnails) follow neither our visuals' springs nor their clip, so `step`
+  moves everything and `cropped` cuts them off at the glass.
 
+- **Clicking an app with several windows** goes to the one used last, then round
+  (`click_action`); more windows than previews have room for open the list.
+  An app that would stay hidden behind another's always-on-top window gets it out
+  of the way (`uncover` in `winwatch.rs`): Claude's window once was one, and every
+  click on the dock seemed to do nothing.
+  Previews follow the pointer to another button only once it rests there
+  (`TIMER_AIM` in `peekbar.rs`): a slanted way up to them crosses others.
 - **Hiding Windows' taskbar** (`explorer.rs`): it is set to auto-hide and its
   windows are hidden. What it was before goes into `data\taskbar-hidden.txt`
   *first*, so every way out can restore it: quitting, the next start, and the
@@ -108,6 +166,14 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
   (`general.show_tray_icon`, on by default; its menu stays while shown). It
   is visible whenever the dock is off, whatever the switch says: then it is
   the only way to Settings and Quit.
+- **Our Start** (`startmenu.rs`): the grid scrolls on the island's own spring
+  (`Glide`), in DIP, and a wheel notch always ends on a whole row
+  (`wheel_target`). The dock never takes the focus, so Start doesn't notice a
+  click on it: `press_closes_start` closes it when the button goes down, and
+  that same click never minimises the app in front (`after_start`). Its own
+  button closes it on release.
+  Windows' tools and developers' consoles (`StartApp::tool`) are found by typing
+  only, manuals and web links not at all.
 - **Jump Lists** (`jumplist.rs`): read on demand when an app is right-clicked,
   capped in file size (2 MB) and time (120 ms). Recent and Frequent items come
   from `IApplicationDocumentLists` where Windows provides them; tasks, custom
@@ -175,14 +241,26 @@ There is **one exe with several jobs** (`src/setup/mod.rs`):
 Installing is per user: no administrator, an entry in `HKCU\...\Uninstall`, a
 Start menu shortcut, and the Run entry the app itself writes at its start.
 
+**Starting with Windows** (`autostart.rs`): a task at sign-in, which needs no
+administrator for one's own account. Windows works off the Run entries one
+after another and late, and once waited 30 seconds for another program before
+ours. (#109 was declined for
+needing an administrator; it doesn't.) The Run entry is only the fallback, and "off" in Task Manager is kept to.
+Started this early (`--at-sign-in`), the app waits for Explorer's window, and the
+dock for its taskbar (`sync_taskbar_at_start`).
+
+**Which graphics chip**: the one the main screen hangs on (`screens_adapter` in
+`render/device.rs`). On a laptop that is the frugal one; on a PC with a graphics
+card, pictures no longer cross from one chip to the other.
+
 **Package identity** (`setup/identity.rs`). Reading notifications needs one. A
-small signed package (`package\pixelperch.msix`) with an "external location"
+small signed package (`package\islet.msix`) with an "external location"
 gives it to the exe in its folder.
 
 - Windows ends every process of a package when the package is removed. So the
   setup must not belong to it: as built, the manifest names a package that
-  doesn't exist (`PixelPerch.SetupApp`), and installing writes the same bytes
-  with `PixelPerch.Personal`. Both names have the same length on purpose.
+  doesn't exist (`Islet.SetupApp`), and installing writes the same bytes
+  with `Islet.Personal`. Both names have the same length on purpose.
 - The certificate's key was destroyed after signing (`make-package.ps1`), so
   trusting it can't be abused. A new package therefore means a new certificate
   and one more administrator question for everybody. Avoid changing
@@ -198,14 +276,14 @@ is installed only on a click.
 
 - `signed_text` in `update/offer.rs` and the text in `scripts\sign-update.ps1`
   must stay the same.
-- To try updates without GitHub, build with `PIXELPERCH_FEED` set to an address
+- To try updates without GitHub, build with `ISLET_FEED` set to an address
   such as `http://127.0.0.1:8765/` and serve the two files there. `release.ps1`
   clears that variable.
 
 ## Making a release
 
 1. Everything committed, tests green, on the branch that is pushed.
-2. The update key is in `..\PixelPerch-Keys\update-key.txt`, next to the
+2. The update key is in `..\Islet-Keys\update-key.txt`, next to the
    repository, never inside it. **Never print, commit or upload it.** If it is
    lost, installed copies can't be updated any more. Don't run `make-keys.ps1`
    on a PC without it: that would make a different key.
@@ -215,17 +293,17 @@ is installed only on a click.
    both files. Without `-Publish` it only fills `dist\`.
 4. If it stops after the tag was pushed, create the release by hand with the
    files in `dist\`:
-   `gh release create vX.Y.Z dist\PixelPerch-Setup.exe dist\update.json --latest`.
+   `gh release create vX.Y.Z dist\Islet-Setup.exe dist\update.json --latest`.
 5. A release must always have both files, under exactly these names.
 
 ## The Microsoft Store's copy
 
-Live since 2026-12-08: https://apps.microsoft.com/detail/9P2959VB9726. A new
-version is a GitHub release and one upload there (Partner Center, **Start
-update**, Packages), which only the owner can do.
+Islet isn't in the Store yet: it needs an entry of its own in Partner Center,
+whose identity goes into `package\store\AppxManifest.xml`. After that a new
+version is a GitHub release and one upload there, which only the owner can do.
 
 `cargo --features store`, built and packed by `scripts\store.ps1` into
-`dist\PixelPerch-Store-<version>.msix`. It is unsigned: the Store signs it. What
+`dist\Islet-Store-<version>.msix`. It is unsigned: the Store signs it. What
 to fill in there is in `package\store\listing.md`; its pictures come from
 `python scripts\pictures.py store`. `src/store.rs` is the only new module;
 everywhere else, look for `STORE`. What is different, and why:
@@ -286,6 +364,10 @@ it.
 - **Also declined:** progress bars on dock icons (#13), an app drawer, our own
   Start or Search, one switch to hide all Windows banners (#24), and anything
   built on undocumented Windows parts that break with updates.
+- **Windows' banners** are only hidden as they come (`popups/banners.rs`,
+  `only_here`), never switched off in Windows, and only while the island shows
+  the same ones. A banner's window has no height when it appears, so it is hidden
+  as it grows; Windows shows it again by itself next time. Off at first: a call's buttons are on Windows' banner alone.
 - **New popups start off** (Wi-Fi, a Bluetooth device going away): sleep and
   wake would otherwise show them every time.
 - **Contributors' PRs are run locally and tried by the owner before merging.**
@@ -293,8 +375,7 @@ it.
   the tab row is full enough, and Windows and Search already cover sums.
 - **Declined in December 2026:** hover previews on the real desktop (Aero Peek,
   #75), more dock shortcuts and a default tab (#105: they make it messy), a
-  Fences-style organiser (#106), Windows 10 (#111), and starting before
-  Windows' own startup list (#109: it needs administrator rights). Files in
+  Fences-style organiser (#106) and Windows 10 (#111). Files in
   `package\` that sign or pack never come from a pull request.
   Also: a password for Notes (#125), a widget ecosystem (#126), dots for apps
   with several windows (#129), a Task View button (#132), moving the island or
@@ -354,8 +435,12 @@ When trying things in the running app on somebody's PC:
 - Names in a program's version resource may come with a wrong length; they end at
   the first zero (`first_string` in `taskmgr/sys.rs`).
 - `WM_CLOSE` to the app's windows is not "quit". `WM_APP_QUIT` is.
+- **The app ends itself with `TerminateProcess`** (`end` in `main.rs`). With a plain
+  exit, thread-locals let go of the graphics device after Windows has stopped the
+  driver's threads; Intel's driver then loops for ever, and not even Task Manager
+  can end it.
 - A running exe can be renamed but not deleted. Updating relies on that;
-  `pixelperch.old` is removed at the next start.
+  `islet.old` is removed at the next start.
 - The text painter centres vertically in its rectangle. Give text only the
   height of the lines it needs.
 - Text on a composition surface must sit at whole pixels, or it shakes from one
@@ -397,8 +482,7 @@ Since then, work follows GitHub issues: each fix is its own commit naming the
 issue, the issue is closed with "coming in the next update", and releases
 gather several days of fixes.
 
-Latest release: 1.3.0 (2026-12-16), the most stable one so far, and about 2.9 MB
-instead of 5.2. New in it, and where it is:
+Islet has no release yet. PixelPerch's last one was 1.3.0 (2026-12-16). New in it, and where it is:
 
 - **Opacity** (`[island] opacity`, 20 to 100): `Theme::with_opacity`. One the
   user chose skips the minimum `render::glass_tint` keeps when there is no blur.
@@ -416,11 +500,7 @@ instead of 5.2. New in it, and where it is:
 Updates come about once a week. Open issues and pull requests are looked at
 every 7 days. A pull request does one thing and names its issue (`Fixes #123`).
 
-The setup and the portable copy on GitHub stay free. The Microsoft Store's copy
-is changing to a one-time 1.99 USD: the same app with the same features, so
-never build anything for only one of them.
-
-The wiki is a git repository of its own (`PixelPerch.wiki.git`, branch
+The wiki is a git repository of its own (`Islet.wiki.git`, branch
 `master`); when the README or a decision changes, so does it.
 
 ## Not proven yet

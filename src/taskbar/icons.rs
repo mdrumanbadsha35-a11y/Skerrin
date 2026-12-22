@@ -2,7 +2,8 @@
 //! taskbar and Start show), cached per app.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, SIZE, WPARAM};
@@ -625,6 +626,22 @@ pub struct IconCache {
 }
 
 impl IconCache {
+    /// Whether an icon lookup for `key` at `px` is already cached.
+    pub fn contains(&self, key: &str, px: i32) -> bool {
+        self.map.contains_key(&(key.to_string(), px))
+    }
+
+    /// Keeps what an `IconLoader` has read; no icon is remembered too.
+    pub fn put(&mut self, dev: &RenderDevice, got: Loaded) {
+        let bmp = got.pixels.and_then(|(w, h, px)| upload_pbgra(dev, w, h, &px).ok());
+        self.map.insert((got.key, got.px), (vec![got.source], bmp));
+    }
+
+    /// Returns the cached icon for `key` at `px` without performing any shell or I/O lookup.
+    pub fn peek(&self, key: &str, px: i32) -> Option<ID2D1Bitmap1> {
+        self.map.get(&(key.to_string(), px)).and_then(|(_, v)| v.clone())
+    }
+
     /// The icon for `key`, from the first of `sources` that has one.
     pub fn get(&mut self, dev: &RenderDevice, key: &str, sources: &[String], px: i32) -> Option<ID2D1Bitmap1> {
         let k = (key.to_string(), px);
@@ -686,5 +703,116 @@ impl IconCache {
     pub fn clear(&mut self) {
         self.map.clear();
         self.waiting.clear();
+    }
+}
+
+/// Width, height and premultiplied BGRA.
+type Pixels = (u32, u32, Vec<u8>);
+
+/// An icon an `IconLoader` was asked for: `pixels` is `None` when it has none.
+pub struct Loaded {
+    pub key: String,
+    pub source: String,
+    pub px: i32,
+    pub pixels: Option<Pixels>,
+}
+
+/// Reads shell icons on a thread of its own (some take many milliseconds, and
+/// would hold up an animation). The thread starts with the first icon asked
+/// for and ends when this is dropped.
+pub struct IconLoader {
+    read: fn(&str, i32) -> Option<Pixels>,
+    thread: Option<(Sender<(String, String, i32)>, Receiver<Loaded>)>,
+    /// Asked for and not back yet.
+    asked: HashSet<(String, i32)>,
+}
+
+impl Default for IconLoader {
+    fn default() -> Self {
+        Self::reading_with(|source, px| icon_pixels(source, px).ok())
+    }
+}
+
+impl IconLoader {
+    fn reading_with(read: fn(&str, i32) -> Option<Pixels>) -> Self {
+        Self { read, thread: None, asked: HashSet::new() }
+    }
+
+    /// Whether icons are still on their way.
+    pub fn busy(&self) -> bool {
+        !self.asked.is_empty()
+    }
+
+    /// Asks for an icon; one already on its way is not asked for again.
+    pub fn ask(&mut self, key: &str, source: &str, px: i32) {
+        if !self.asked.insert((key.to_string(), px)) {
+            return;
+        }
+        let read = self.read;
+        let (tx, _) = self.thread.get_or_insert_with(|| start_reader(read));
+        let _ = tx.send((key.to_string(), source.to_string(), px));
+    }
+
+    /// The next icon that is ready.
+    pub fn take(&mut self) -> Option<Loaded> {
+        let got = self.thread.as_ref()?.1.try_recv().ok()?;
+        self.asked.remove(&(got.key.clone(), got.px));
+        Some(got)
+    }
+}
+
+fn start_reader(read: fn(&str, i32) -> Option<Pixels>) -> (Sender<(String, String, i32)>, Receiver<Loaded>) {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+    let (tx, wanted) = channel::<(String, String, i32)>();
+    let (ready, rx) = channel();
+    let spawned = std::thread::Builder::new().name("start-icons".into()).spawn(move || {
+        // Single-threaded, as the shell's icon handlers expect.
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        for (key, source, px) in wanted {
+            let pixels = read(&source, px);
+            // Nobody waits any more: what is still queued isn't needed either.
+            if ready.send(Loaded { key, source, px, pixels }).is_err() {
+                break;
+            }
+        }
+        if com.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+    });
+    if let Err(e) = spawned {
+        crate::log::debug(&format!("icon thread failed: {e}"));
+    }
+    (tx, rx)
+}
+
+#[cfg(test)]
+mod loader_tests {
+    use super::*;
+
+    /// Waits for the next icon, a few seconds at most.
+    fn next(l: &mut IconLoader) -> Loaded {
+        let start = Instant::now();
+        loop {
+            if let Some(got) = l.take() {
+                return got;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "no icon came");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn icons_are_read_in_order_and_asked_for_once() {
+        let mut l = IconLoader::reading_with(|source, px| (source != "none").then(|| (px as u32, 1, vec![0; 4])));
+        assert!(!l.busy() && l.take().is_none());
+        l.ask("a", "one", 32);
+        l.ask("a", "one", 32);
+        l.ask("b", "none", 32);
+        assert!(l.busy());
+        let (a, b) = (next(&mut l), next(&mut l));
+        assert_eq!((a.key.as_str(), a.source.as_str(), a.pixels), ("a", "one", Some((32, 1, vec![0; 4]))));
+        // One without an icon is answered too, or it would be waited for.
+        assert_eq!((b.key.as_str(), b.pixels), ("b", None));
+        assert!(!l.busy() && l.take().is_none());
     }
 }

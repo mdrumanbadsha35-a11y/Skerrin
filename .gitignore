@@ -5,3 +5,6 @@
 *.pfx
 /dist
 __pycache__/
+/.vs
+*.aps
+/Islet-Keys

@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, GetFore
 
 use super::{App, Log};
 use crate::calendar::dates::Day;
+use crate::events::{AppEvent, EventSender};
 use crate::taskbar::winwatch::{class_of, process_of};
 use crate::taskmgr::calc::display_fallback;
 use crate::taskmgr::sys::{ProcReader, exe_path, file_description};
@@ -47,6 +48,11 @@ struct State {
     log: Log,
     off: bool,
     dirty: bool,
+    /// True once the initial background load from disk has finished.
+    loaded: bool,
+    /// True if the user explicitly cleared Screen Time (prevents stale disk load
+    /// from resurrecting cleared history and authorizes saving the cleared log).
+    cleared: bool,
     saved_at: u64,
 }
 
@@ -61,7 +67,9 @@ fn locked(state: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 fn save(s: &mut State, file: &Path) {
-    if !s.dirty {
+    // Never overwrite existing disk history with an empty/unloaded log unless
+    // the user explicitly cleared it.
+    if !s.dirty || (!s.loaded && !s.cleared) {
         return;
     }
     s.saved_at = unsafe { GetTickCount64() };
@@ -71,13 +79,25 @@ fn save(s: &mut State, file: &Path) {
     }
 }
 
+/// Applies the disk log loaded on the worker thread into `State`.
+/// Returns `true` if newly loaded history was merged and the UI should refresh.
+fn apply_loaded(s: &mut State, disk: Log, today: i64) -> bool {
+    if s.off {
+        return false;
+    }
+    s.loaded = true;
+    if s.cleared {
+        return false;
+    }
+    s.log.merge(&disk, today);
+    true
+}
+
 impl Counter {
-    pub fn start(file: PathBuf) -> Counter {
-        let mut log: Log = kept::load(&file);
-        log.forget(Day::today().number());
-        let state = Arc::new(Mutex::new(State { log, saved_at: unsafe { GetTickCount64() }, ..State::default() }));
+    pub fn start(file: PathBuf, tx: Option<EventSender>) -> Counter {
+        let state = Arc::new(Mutex::new(State { saved_at: unsafe { GetTickCount64() }, ..State::default() }));
         let (shared, to) = (state.clone(), file.clone());
-        net::spawn("screen-time", move || run(&shared, &to));
+        net::spawn("screen-time", move || run(&shared, &to, tx));
         Counter { state, file }
     }
 
@@ -88,8 +108,20 @@ impl Counter {
     pub fn clear(&self) {
         let mut s = locked(&self.state);
         s.log = Log::default();
+        s.cleared = true;
         s.dirty = true;
         save(&mut s, &self.file);
+    }
+
+    #[cfg(test)]
+    fn wait_loaded(&self) {
+        for _ in 0..2000 {
+            if locked(&self.state).loaded {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("screen-time background load did not finish in time");
     }
 }
 
@@ -101,7 +133,23 @@ impl Drop for Counter {
     }
 }
 
-fn run(state: &Mutex<State>, file: &Path) {
+fn run(state: &Mutex<State>, file: &Path, tx: Option<EventSender>) {
+    if locked(state).off {
+        return;
+    }
+    // Load and parse outside the mutex so UI reads and shutdown never block on disk I/O.
+    let disk: Log = kept::load(file);
+    let notify = {
+        let mut s = locked(state);
+        if s.off {
+            return;
+        }
+        apply_loaded(&mut s, disk, Day::today().number())
+    };
+    if notify && let Some(tx) = &tx {
+        tx.send(AppEvent::ScreenTimeLoaded);
+    }
+
     let mut finder = Finder::default();
     let mut last = unsafe { GetTickCount64() };
     let (mut running, mut looks) = (BTreeSet::new(), 0);
@@ -149,8 +197,12 @@ fn idle_ms() -> u32 {
     if unsafe { GetLastInputInfo(&mut i) }.as_bool() { unsafe { GetTickCount() }.wrapping_sub(i.dwTime) } else { 0 }
 }
 
-/// Something keeps the screen on: a video, a game, a call.
+/// Something keeps the screen on: a video, a game, a call. Not our own Keep
+/// awake: that is for when nobody is there.
 fn playing() -> bool {
+    if crate::controls::system::awake() {
+        return false;
+    }
     let mut state = 0u32;
     let out = Some((&mut state as *mut u32).cast());
     let read = unsafe { CallNtPowerInformation(SystemExecutionState, None, 0, out, size_of::<u32>() as u32) };
@@ -276,7 +328,9 @@ mod tests {
     #[test]
     fn what_was_counted_is_kept_when_it_is_switched_off() {
         let file = kept::test_file("screentime");
-        let c = Counter::start(file.clone());
+        let _ = std::fs::remove_file(&file);
+        let c = Counter::start(file.clone(), None);
+        c.wait_loaded();
         let today = Day::today().number();
         {
             let mut s = locked(&c.state);
@@ -286,11 +340,60 @@ mod tests {
         let state = c.state.clone();
         drop(c);
         assert!(locked(&state).off);
-        let c = Counter::start(file.clone());
+        let c = Counter::start(file.clone(), None);
+        c.wait_loaded();
         assert_eq!(c.log().total(today..=today), 90_000);
         c.clear();
         drop(c);
         assert_eq!(kept::load::<Log>(&file), Log::default());
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn clear_before_background_load_finishes_does_not_resurrect_old_disk_data() {
+        let today = Day::today().number();
+        let mut disk = Log::default();
+        disk.add(today, &App { name: "old".into(), exe: "old.exe".into() }, 120_000);
+
+        let mut s = State { cleared: true, ..State::default() };
+        assert!(!apply_loaded(&mut s, disk, today));
+        assert!(s.loaded);
+        assert_eq!(s.log.total(today..=today), 0);
+    }
+
+    #[test]
+    fn runtime_samples_recorded_before_load_completes_are_preserved_on_merge() {
+        let today = Day::today().number();
+        let mut disk = Log::default();
+        disk.add(today - 1, &App { name: "yesterday".into(), exe: "y.exe".into() }, 60_000);
+        disk.add(today, &App { name: "browser".into(), exe: "b.exe".into() }, 40_000);
+
+        let mut s = State::default();
+        s.log.add(today, &App { name: "browser".into(), exe: "b.exe".into() }, 5_000);
+        s.dirty = true;
+
+        assert!(apply_loaded(&mut s, disk, today));
+        assert!(s.loaded);
+        assert!(s.dirty, "merged runtime samples remain dirty for persistence");
+        assert_eq!(s.log.total(today - 1..=today - 1), 60_000);
+        assert_eq!(s.log.total(today..=today), 45_000);
+    }
+
+    #[test]
+    fn early_shutdown_before_load_completes_never_overwrites_saved_file() {
+        let file = kept::test_file("screentime-early-drop");
+        let today = Day::today().number();
+        let mut saved = Log::default();
+        saved.add(today, &App { name: "saved".into(), exe: "saved.exe".into() }, 180_000);
+        kept::save(&file, &saved).unwrap();
+
+        // Simulate dirty state before initial load finishes, followed by Drop.
+        let mut s = State { dirty: true, loaded: false, cleared: false, ..State::default() };
+        s.off = true;
+        save(&mut s, &file);
+        assert_eq!(kept::load::<Log>(&file), saved);
+        // Late worker load arriving after shutdown must also be ignored.
+        assert!(!apply_loaded(&mut s, saved.clone(), today));
         std::fs::remove_file(file).unwrap();
     }
 

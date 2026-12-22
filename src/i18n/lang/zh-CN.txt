@@ -1,10 +1,10 @@
-# PixelPerch translations: 简体中文 (Chinese, Simplified) (zh-CN)
+# Islet translations: 简体中文 (Chinese, Simplified) (zh-CN)
 #
 # One entry per line: the English text, exactly as in keys.txt, then ONE TAB, then the translation.
 # Keep every {} : a number or a name goes there. You may move it within the sentence,
 # or write {0}, {1}... to put the values in another order.
 # Lines starting with # are comments. Text with no line here shows in English.
-# Don't translate PixelPerch, Windows, or names of other products.
+# Don't translate Islet, Windows, or names of other products.
 +{} background	+{} 后台
 +{} more	+{} 项
 0 min	0 分钟
@@ -329,13 +329,13 @@ On the island, 10 minutes before each one starts	在每个日程开始前 10 分
 On the left, under “Settings for my calendars”, pick a calendar.	在左侧“我的日历的设置”下，选择一个日历。
 One moment	请稍候
 Only icons on the buttons	按钮上仅显示图标
-Only read: PixelPerch never changes your calendar.	只读：PixelPerch 绝不会更改你的日历。
+Only read: Islet never changes your calendar.	只读：Islet 绝不会更改你的日历。
 Only that screen's	仅该屏幕上的
 Opacity	不透明度
 Open	打开
 Open Google Calendar's settings with the button below.	使用下面的按钮打开 Google 日历的设置。
 Open Outlook's shared calendar settings with the button below.	使用下面的按钮打开 Outlook 的共享日历设置。
-Open PixelPerch when you sign in	登录时打开 PixelPerch
+Open Islet when you sign in	登录时打开 Islet
 Open Todoist's integration settings with the button below.	使用下面的按钮打开 Todoist 的集成设置。
 Open after hovering	悬停后打开
 Open config file	打开配置文件
@@ -359,16 +359,16 @@ Photos	照片
 Pick an area or a window, from any app	在任何应用中选择区域或窗口
 Pin to taskbar	固定到任务栏
 Pinned items are always kept	已固定的项目始终保留
-PixelPerch Settings	PixelPerch 设置
-PixelPerch Setup	PixelPerch 安装程序
-PixelPerch is removed	PixelPerch 已卸载
-PixelPerch is running	PixelPerch 正在运行
-PixelPerch is still in use: {}	PixelPerch 仍在使用中：{}
-PixelPerch is still running and couldn't be closed: {}	PixelPerch 仍在运行，无法关闭：{}
-PixelPerch isn't in that folder any more	PixelPerch 已不在该文件夹中
-PixelPerch needs Windows 11.	PixelPerch 需要 Windows 11。
-PixelPerch's controls on the island, or Windows' quick settings	灵动岛上的 PixelPerch 控件，或 Windows 快速设置
-PixelPerch's own dock	PixelPerch 自己的程序坞
+Islet Settings	Islet 设置
+Islet Setup	Islet 安装程序
+Islet is removed	Islet 已卸载
+Islet is running	Islet 正在运行
+Islet is still in use: {}	Islet 仍在使用中：{}
+Islet is still running and couldn't be closed: {}	Islet 仍在运行，无法关闭：{}
+Islet isn't in that folder any more	Islet 已不在该文件夹中
+Islet needs Windows 11.	Islet 需要 Windows 11。
+Islet's controls on the island, or Windows' quick settings	灵动岛上的 Islet 控件，或 Windows 快速设置
+Islet's own dock	Islet 自己的程序坞
 Popup time	弹窗时长
 Popups	弹窗
 Power and battery	电源和电池
@@ -389,8 +389,8 @@ Recovery	恢复
 Reminder	提醒
 Remote Desktop	远程桌面
 Remove	卸载
-Remove PixelPerch	卸载 PixelPerch
-Remove PixelPerch from this PC?	要从此电脑卸载 PixelPerch 吗？
+Remove Islet	卸载 Islet
+Remove Islet from this PC?	要从此电脑卸载 Islet 吗？
 Removing. Windows may ask for your permission…	正在卸载。Windows 可能会请求你的许可…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	将指针停在屏幕顶部的灵动岛上即可打开。它会随 Windows 启动；此项及其他所有选项都在其设置中。
 Restart	重启
@@ -478,7 +478,6 @@ That time is over	该时间已过
 The dock sits in the middle of this edge	程序坞位于此边缘的中间
 The last ones show here	最近的截图会显示在这里
 The link didn't answer: check the internet connection, or copy it again.	链接无响应：请检查网络连接，或重新复制。
-The notch already shows the time when nothing is playing	未播放时，刘海已会显示时间
 The picture service didn't answer	图片服务无响应
 The shelf is full	文件架已满
 The update couldn't be put in place. Nothing has changed.	无法应用更新。未做任何更改。
@@ -501,7 +500,7 @@ This file can't be made into that format	此文件无法转换为该格式
 This file can't be read: {}	无法读取此文件：{}
 This file couldn't be converted	无法转换此文件
 This file isn't whole ({} names)	此文件不完整（{} 个名称）
-This is PixelPerch {}	这是 PixelPerch {}
+This is Islet {}	这是 Islet {}
 This is the newest	已是最新版本
 This needs Microsoft Office or LibreOffice	需要 Microsoft Office 或 LibreOffice
 Thunderstorm	雷暴
@@ -539,7 +538,7 @@ Update ready	更新已就绪
 Updated	已更新
 Updates	更新
 Updates come from the Microsoft Store	更新来自 Microsoft Store
-Use PixelPerch's taskbar	使用 PixelPerch 的任务栏
+Use Islet's taskbar	使用 Islet 的任务栏
 VPN	VPN
 Version {}	版本 {}
 Violet	紫罗兰
@@ -555,7 +554,7 @@ What the closed island shows	灵动岛收起时显示的内容
 What you copy, kept for later	保留你复制的内容，供以后使用
 Whatever you start shows up here	你启动的任何程序都会显示在这里
 When nothing is playing	未播放时
-Where PixelPerch goes	PixelPerch 的安装位置
+Where Islet goes	Islet 的安装位置
 Where things are kept, and the version	数据存放位置和版本
 Which monitor shows the island	在哪个显示器上显示灵动岛
 Which tabs the open island has, and their keys	灵动岛展开后的标签页及其快捷键
@@ -568,7 +567,7 @@ Windows Security	Windows 安全中心
 Windows Update	Windows 更新
 Windows accent colour	Windows 强调色
 Windows asks for your permission once	Windows 会请求一次你的许可
-Windows asks once; PixelPerch then restarts	Windows 会询问一次，随后 PixelPerch 将重启
+Windows asks once; Islet then restarts	Windows 会询问一次，随后 Islet 将重启
 Windows behind don't show through; music colours still do	后方窗口不会透出；音乐颜色仍会显示
 Windows can't read that picture	Windows 无法读取该图片
 Windows couldn't join {}	Windows 无法连接到 {}
@@ -718,3 +717,32 @@ Frequent	常用
 Pinned	已固定
 Tray icons	托盘图标
 Hidden	隐藏
+Charging	正在充电
+Click again: {}	再次点击：{}
+Dark mode	深色模式
+External display	外接显示器
+Image unavailable	图片不可用
+Keep awake	保持唤醒
+Lock	锁定
+Mirror on both screens	在两个屏幕上显示相同内容
+No matching apps	没有匹配的应用
+Plugged in	已接通电源
+Primary display	主显示器
+Search apps	搜索应用
+Search results	搜索结果
+Shut down	关机
+Sign out	注销
+Sleep	睡眠
+Use both as one desktop	将两者用作一个桌面
+Voice typing	语音输入
+Time and date, while the dock has its full width	程序坞占满整个宽度时显示时间和日期
+Lyrics	歌词
+Captions	字幕
+Lyrics on the closed island	在收起的灵动岛上显示歌词
+The line being sung, beside the cover	在封面旁显示正在演唱的歌词
+Hide Windows' banners	隐藏 Windows 横幅
+Notifications show only on the island. A banner's own buttons, as on a call, can't be pressed there.	通知只显示在灵动岛上。横幅自带的按钮（例如来电）在那里无法点击。
+Notifications are off in Windows	Windows 中的通知已关闭
+Apps send none until you turn them on there	在那里打开之前，应用不会发送通知
+Open Windows Settings	打开 Windows 设置
+Listening…	正在聆听…

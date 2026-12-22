@@ -36,6 +36,8 @@ const GLYPH_MUTE: char = '\u{E7ED}';
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NotifAction {
+    /// Windows' own page about them.
+    Settings,
     Open(u32),
     Dismiss(u32),
     DismissAll,
@@ -115,6 +117,17 @@ const APP_ICON: f32 = 28.0;
 /// Shown until the app's picture is ready, or when it has none.
 const GLYPH_NOTE: char = '\u{EA8F}';
 
+/// The one button under a message.
+fn draw_button(p: &mut Painter, area: RectF, label: &str, does: NotifAction, hits: &mut Vec<HitRegion>) {
+    let accent = p.theme.accent;
+    let st = TextStyle { size: 12.5, weight: 700, color: Rgba(0x10, 0x10, 0x12, 0xFF), align: Align::Center, ..TextStyle::default() };
+    let bw = (p.text_width(label, &st).ceil() + 28.0).max(92.0);
+    let b = RectF { x: area.x + (area.w - bw) / 2.0, y: area.y + area.h / 2.0 + 24.0, w: bw, h: 30.0 };
+    p.round_rect(b, 15.0, accent);
+    p.text(label, b, &st);
+    hits.push(HitRegion { rect: b, action: Action::Notif(does), drag: false });
+}
+
 pub struct NotifPanel {
     store: NotifStore,
     access: Access,
@@ -193,6 +206,12 @@ impl NotifPanel {
         if let Some(l) = &self.listener {
             l.dismiss(id);
         }
+    }
+
+    fn draw_all_off(&self, p: &mut Painter, list: RectF, hits: &mut Vec<HitRegion>) {
+        let above = RectF { h: list.h - 40.0, ..list };
+        self.draw_message(p, above, tr("Notifications are off in Windows"), tr("Apps send none until you turn them on there"));
+        draw_button(p, list, tr("Open Windows Settings"), NotifAction::Settings, hits);
     }
 
     fn draw_message(&self, p: &mut Painter, r: RectF, title: &str, sub: &str) {
@@ -283,16 +302,8 @@ impl Panel for NotifPanel {
         self.cards.clear();
         match self.access {
             Access::NoIdentity => {
-                self.draw_message(p, RectF { h: area.h - 40.0, ..area }, tr("Notifications need your permission"), tr("Windows asks once; PixelPerch then restarts"));
-                let accent = p.theme.accent;
-                let ink = Rgba(0x10, 0x10, 0x12, 0xFF);
-                let st = TextStyle { size: 12.5, weight: 700, color: ink, align: Align::Center, ..TextStyle::default() };
-                let label = tr("Set up");
-                let bw = (p.text_width(label, &st).ceil() + 28.0).max(92.0);
-                let b = RectF { x: area.x + (area.w - bw) / 2.0, y: area.y + area.h / 2.0 + 24.0, w: bw, h: 30.0 };
-                p.round_rect(b, 15.0, accent);
-                p.text(label, b, &st);
-                hits.push(HitRegion { rect: b, action: Action::Notif(NotifAction::SetUp), drag: false });
+                self.draw_message(p, RectF { h: area.h - 40.0, ..area }, tr("Notifications need your permission"), tr("Windows asks once; Islet then restarts"));
+                draw_button(p, area, tr("Set up"), NotifAction::SetUp, hits);
                 return;
             }
             Access::SettingUp => {
@@ -306,6 +317,9 @@ impl Panel for NotifPanel {
         let groups = self.store.grouped();
         self.draw_head(p, RectF { h: HEAD_H, ..area }, self.store.items.len(), hits);
         let list = RectF { y: area.y + HEAD_H + 8.0, h: area.h - HEAD_H - 8.0, ..area };
+        if groups.is_empty() && windows_settings::all_off() {
+            return self.draw_all_off(p, list, hits);
+        }
         if groups.is_empty() {
             return self.draw_message(p, list, tr("You're all caught up"), tr("New notifications from your apps show up here"));
         }
@@ -346,6 +360,10 @@ impl Panel for NotifPanel {
                 if let Err(e) = crate::settings::edit::save_key("notifications", "muted_apps", &crate::settings::edit::toml_array(&list)) {
                     crate::log::debug(&format!("mute failed: {e}"));
                 }
+            }
+            NotifAction::Settings => {
+                crate::controls::system::open("ms-settings:notifications");
+                ctx.tx.send(AppEvent::CloseIsland);
             }
             NotifAction::SetUp => {
                 self.access = Access::SettingUp;
@@ -517,6 +535,17 @@ mod tests {
         let (a, b) = (n(1, "A"), n(2, "A"));
         let g = vec![("A".to_string(), vec![&a, &b])];
         assert_eq!(list_height(&g), GROUP_H + 2.0 * (ITEM_H + GAP));
+    }
+
+    #[test]
+    #[ignore = "a picture to look at"]
+    fn picture_notifications_off_in_windows() {
+        let (tx, _rx) = crate::events::EventSender::new(Default::default());
+        let panel = NotifPanel::new(&tx);
+        crate::ui::painter::shot::tab_as("tab-notif-off", PanelId::Notifications, |p, area, hits| {
+            panel.draw_head(p, RectF { h: HEAD_H, ..area }, 0, hits);
+            panel.draw_all_off(p, RectF { y: area.y + HEAD_H + 8.0, h: area.h - HEAD_H - 8.0, ..area }, hits);
+        });
     }
 
     #[test]

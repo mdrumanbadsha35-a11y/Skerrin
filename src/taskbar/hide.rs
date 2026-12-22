@@ -70,6 +70,26 @@ pub fn cover_of(windows: &[Seen], screen: RectI, dock: RectI, mode: BarHide, gam
     }
 }
 
+/// Room between snapped windows that still counts as none (px): their borders
+/// can't be seen, and lie a little inside the screen's edge.
+const SEAM: i32 = 24;
+
+/// Whether snapped windows fill the screen between them, from one side to the
+/// other: then the dock belongs along all of it, as under a maximised one.
+pub fn side_by_side(windows: &[Seen], screen: RectI) -> bool {
+    let windows = windows.split(|w| is_desktop(&w.class)).next().unwrap_or_default();
+    let mut rows: Vec<RectI> = windows.iter().filter(|w| w.snapped && !w.maximised).map(|w| w.rect).collect();
+    rows.sort_by_key(|r| r.left);
+    let mut reached = screen.left;
+    for r in &rows {
+        if r.left > reached + SEAM {
+            return false;
+        }
+        reached = reached.max(r.right);
+    }
+    rows.len() > 1 && reached >= screen.right - SEAM
+}
+
 /// How many looks in a row must find the pointer away before the dock goes.
 const AWAY_LOOKS: u32 = 2;
 
@@ -161,6 +181,24 @@ mod tests {
 
     fn cover(windows: &[Seen], mode: BarHide) -> Cover {
         cover_of(windows, SCREEN, DOCK, mode, false)
+    }
+
+    #[test]
+    fn windows_side_by_side_count_as_one_that_fills_the_screen() {
+        let (w, h) = (SCREEN.right - SCREEN.left, SCREEN.bottom - SCREEN.top);
+        let at = |x0: i32, x1: i32, y0: i32, y1: i32, snapped| {
+            win(RectI { left: SCREEN.left + x0, right: SCREEN.left + x1, top: SCREEN.top + y0, bottom: SCREEN.top + y1 }, false, snapped)
+        };
+        let (left, right) = (at(-7, w / 2 + 7, 0, h, true), at(w / 2 - 7, w + 7, 0, h, true));
+        assert!(side_by_side(&[right.clone(), left.clone()], SCREEN));
+        // Two quarters beside a half.
+        assert!(side_by_side(&[left.clone(), at(w / 2, w, 0, h / 2, true), at(w / 2, w, h / 2, h, true)], SCREEN));
+        // One alone, two on the same side, or one that only happens to lie there.
+        assert!(!side_by_side(&[left.clone()], SCREEN) && !side_by_side(&[left.clone(), left.clone()], SCREEN));
+        assert!(!side_by_side(&[left.clone(), at(w / 2, w, 0, h, false)], SCREEN));
+        // Behind the desktop nothing can be seen.
+        let desktop = Seen { class: "WorkerW".into(), ..left.clone() };
+        assert!(!side_by_side(&[desktop, left, right], SCREEN));
     }
 
     #[test]

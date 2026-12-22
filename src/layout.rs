@@ -88,6 +88,9 @@ const POPUP_SIZE: (f32, f32) = (380.0, 60.0);
 /// The idle island's body, without shoulders.
 const IDLE_WIDTH: f32 = 148.0;
 const IDLE_HEIGHT: f32 = 30.0;
+/// Compact closed music pill body width (DIP), without shoulders, when showing
+/// only album art and waveform bars (no title preview and no clock).
+pub const COMPACT_MUSIC_WIDTH: f32 = 116.0;
 /// What the song's title and artist add to the closed island.
 pub const MUSIC_TITLE_W: f32 = 150.0;
 /// Open and narrower than this, the tabs' contents would overlap.
@@ -111,10 +114,32 @@ pub fn island_size_dip(cfg: &IslandCfg, size: SizeClass) -> (f32, f32) {
     }
 }
 
+/// Island size in DIPs for a state, using the compact live-music pill width
+/// when `compact_music` is true (`SizeClass::Collapsed` showing only artwork
+/// and equaliser bars, without a clock filling the middle).
+pub fn closed_size_dip(cfg: &IslandCfg, size: SizeClass, compact_music: bool) -> (f32, f32) {
+    if size == SizeClass::Collapsed && compact_music {
+        let w = (COMPACT_MUSIC_WIDTH + 2.0 * shoulder_dip(cfg, size)).min(cfg.collapsed_w);
+        return (w, cfg.collapsed_h);
+    }
+    island_size_dip(cfg, size)
+}
+
 /// The island's screen rectangle: horizontally centred on the monitor, at the top.
 pub fn island_rect(monitor: RectI, scale: f32, cfg: &IslandCfg, size: SizeClass) -> RectI {
-    let (w_dip, h_dip) = island_size_dip(cfg, size);
-    let w = (w_dip * scale).round() as i32;
+    closed_island_rect(monitor, scale, cfg, size, false)
+}
+
+/// `w`, or 1 px more when it couldn't be in the very middle of `room`: half a
+/// pixel to one side, the island wobbled as it changed size.
+fn centred_width(w: i32, room: i32) -> i32 {
+    w + (room - w).rem_euclid(2)
+}
+
+/// The island's screen rectangle for `size`, honouring `compact_music`.
+pub fn closed_island_rect(monitor: RectI, scale: f32, cfg: &IslandCfg, size: SizeClass, compact_music: bool) -> RectI {
+    let (w_dip, h_dip) = closed_size_dip(cfg, size, compact_music);
+    let w = centred_width((w_dip * scale).round() as i32, monitor.width());
     let h = (h_dip * scale).round() as i32;
     let top = match (cfg.shape, size) {
         (_, SizeClass::Slim) | (Shape::Hanging, _) => monitor.top,
@@ -289,6 +314,39 @@ mod tests {
         let narrow = IslandCfg { expanded_w: OPEN_WIDTH_MIN, collapsed_w: 500.0, ..cfg.clone() };
         assert_eq!(island_size_dip(&narrow, SizeClass::Music).0, OPEN_WIDTH_MIN);
         assert_eq!(corner_radius(&cfg, SizeClass::Music, 1.0), corner_radius(&cfg, SizeClass::Collapsed, 1.0));
+    }
+
+    #[test]
+    fn compact_music_collapsed_pill_is_genuinely_compact_and_centered() {
+        let m = RectI { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let floating = IslandCfg { shape: Shape::Floating, ..IslandCfg::default() };
+        let hanging = IslandCfg::default();
+        assert_eq!(closed_size_dip(&floating, SizeClass::Collapsed, true), (COMPACT_MUSIC_WIDTH, floating.collapsed_h));
+        assert_eq!(closed_size_dip(&hanging, SizeClass::Collapsed, true), (COMPACT_MUSIC_WIDTH + 2.0 * SHOULDER_DIP, hanging.collapsed_h));
+        // With the clock enabled (compact_music = false), full collapsed_w is preserved.
+        assert_eq!(closed_size_dip(&floating, SizeClass::Collapsed, false), (floating.collapsed_w, floating.collapsed_h));
+        // Compact pill is substantially narrower than both collapsed_w and Music preview, and fits in frame_rect.
+        let compact_r = closed_island_rect(m, 1.25, &floating, SizeClass::Collapsed, true);
+        let music_r = closed_island_rect(m, 1.25, &floating, SizeClass::Music, true);
+        let frame = frame_rect(m, 1.25, &floating);
+        assert!(compact_r.width() < music_r.width());
+        assert_eq!(compact_r.left + compact_r.right, m.width(), "compact pill stays horizontally centered");
+        assert_eq!(frame.union(&compact_r), frame);
+    }
+
+    #[test]
+    fn the_island_is_in_the_very_middle_at_every_size_and_scale() {
+        for right in [1920, 1366, 1707, 2560] {
+            let m = RectI { left: 0, top: 0, right, bottom: 1080 };
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                for size in SizeClass::ALL {
+                    for music in [false, true] {
+                        let r = closed_island_rect(m, scale, &IslandCfg::default(), size, music);
+                        assert_eq!(r.left + r.right, right, "{size:?} at {scale} on {right}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

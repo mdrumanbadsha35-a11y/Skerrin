@@ -1,4 +1,4 @@
-//! The few requests PixelPerch makes to the internet, each for something the
+//! The few requests Islet makes to the internet, each for something the
 //! user asked for (lyrics, weather, wallpapers). No cookies and nothing in
 //! Windows' web cache; what is kept, the callers keep in the data folder.
 
@@ -11,7 +11,7 @@ use windows::core::{HSTRING, Result};
 
 use crate::log;
 
-const USER_AGENT: &str = "PixelPerch";
+const USER_AGENT: &str = "Islet";
 /// Larger answers are refused.
 const MAX_BYTES: u32 = 40 * 1024 * 1024;
 

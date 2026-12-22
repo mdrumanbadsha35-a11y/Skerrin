@@ -10,7 +10,7 @@ pub mod watch;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Deserializer};
 
@@ -340,11 +340,13 @@ impl Default for PopupsCfg {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MusicCfg {
     /// Synced lyrics from LRCLIB. The only network feature; off by default.
     pub lyrics: bool,
+    /// With them on, the closed island shows the line being sung.
+    pub lyrics_closed: bool,
     /// The island takes on the music's colour while it plays.
     pub tint: bool,
     /// The player the island follows when several have music: its
@@ -355,6 +357,12 @@ pub struct MusicCfg {
     pub icons_only: bool,
     /// The time between the cover and the bars on the closed island (#57).
     pub clock: bool,
+}
+
+impl Default for MusicCfg {
+    fn default() -> Self {
+        Self { lyrics: false, lyrics_closed: true, tint: false, player: String::new(), icons_only: false, clock: false }
+    }
 }
 
 /// The AI tab (#27): which of the well-known assistants it shows, and the
@@ -416,11 +424,13 @@ pub struct NotificationsCfg {
     /// Pops up also for apps whose banners are off in Windows, so they
     /// show only on the island (#24).
     pub without_banners: bool,
+    /// Windows' own banners are hidden while the island shows them.
+    pub only_here: bool,
 }
 
 impl Default for NotificationsCfg {
     fn default() -> Self {
-        Self { enabled: true, muted_apps: Vec::new(), without_banners: false }
+        Self { enabled: true, muted_apps: Vec::new(), without_banners: false, only_here: false }
     }
 }
 
@@ -509,7 +519,7 @@ impl QuickButton {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum StartLogo {
-    /// In the accent colour, like the rest of PixelPerch.
+    /// In the accent colour, like the rest of Islet.
     #[default]
     Accent,
     /// Windows' own blue.
@@ -611,7 +621,8 @@ pub struct TaskbarCfg {
     pub start: bool,
     /// Fitted to its contents, or the screen's whole width (#21).
     pub width: BarWidth,
-    /// The time and date on the dock too (the notch shows them when idle).
+    /// The time and date on the dock, while it has its full width: the
+    /// notch, which shows them else, is slim then.
     pub clock: bool,
     /// The mouse wheel over the dock turns the volume.
     pub wheel_volume: bool,
@@ -660,7 +671,7 @@ impl Default for TaskbarCfg {
             start_logo: StartLogo::Accent,
             start: true,
             width: BarWidth::Fit,
-            clock: false,
+            clock: true,
             wheel_volume: false,
             height: 48.0,
             gap: 8.0,
@@ -922,15 +933,20 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
 
 /// `<dir of current exe>\data`, created if missing. Never under %APPDATA%,
 /// except for the copy from the Store, which has its own folder there.
+/// Cached once per process so startup avoids repeated `current_exe` / `create_dir_all` calls.
 pub fn data_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
     // Windows made that one; after an uninstall it must not come back.
     if let Some(dir) = crate::store::folder() {
         return dir;
     }
-    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("data")));
-    let dir = beside.unwrap_or_else(|| PathBuf::from("data"));
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    DIR.get_or_init(|| {
+        let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("data")));
+        let dir = beside.unwrap_or_else(|| PathBuf::from("data"));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    })
+    .clone()
 }
 
 pub fn config_path() -> PathBuf {
@@ -1133,7 +1149,7 @@ speed = \"quick\"
         let c = parse("").unwrap();
         assert_eq!(c.panels, PANELS);
         assert_eq!(c.theme, "glass");
-        assert!(!c.music.lyrics);
+        assert!(!c.music.lyrics && c.music.lyrics_closed);
         assert_eq!(c.clipboard.max_items, 200);
         assert_eq!(c.island.collapsed_w, 200.0);
         assert_eq!(c.island.shape, Shape::Hanging);

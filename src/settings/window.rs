@@ -48,7 +48,7 @@ use crate::update::Status;
 use crate::ui::painter::{Align, Painter, TextCache, TextStyle, draw_on};
 use crate::ui::touch;
 
-const CLASS: PCWSTR = w!("PixelPerchSettings");
+const CLASS: PCWSTR = w!("IsletSettings");
 const START_W: f32 = 940.0;
 const START_H: f32 = 660.0;
 const MIN_W: f32 = 780.0;
@@ -119,12 +119,13 @@ const TIMER_CHECK: usize = 1;
 /// Looks again while the apps on this PC are being read.
 const TIMER_APPS: usize = 2;
 const CHECK_MS: u32 = 250;
-/// Redraws a switch while it slides.
-const TIMER_SLIDE: usize = 3;
-const SLIDE_FRAME_MS: u32 = 15;
+/// Redraws a switch while it slides, once per frame of the display.
+const WM_SLIDE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
 
 struct Win {
     hwnd: HWND,
+    /// While a switch slides.
+    frames: Option<crate::ui::glide::Frames>,
     dev: RenderDevice,
     _target: DesktopWindowTarget,
     content: SpriteVisual,
@@ -214,7 +215,7 @@ fn create(dev: &RenderDevice) -> Result<()> {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
             CLASS,
-            &HSTRING::from(tr("PixelPerch Settings")),
+            &HSTRING::from(tr("Islet Settings")),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -315,6 +316,7 @@ impl Win {
         root.Children()?.InsertAtTop(&content)?;
         let surface = dev.create_surface(1.0, 1.0)?;
         Ok(Win {
+            frames: None,
             hwnd,
             dev,
             _target: target,
@@ -418,15 +420,15 @@ impl Win {
                 }
                 self.redraw();
             }
-            WM_TIMER if wparam.0 == TIMER_SLIDE => {
-                let done = self.view.flip.is_none_or(|(.., at)| at.elapsed() >= Duration::from_millis(widgets::SWITCH_MS));
-                if done {
+            WM_SLIDE => {
+                if self.view.flip.is_none_or(|(.., at)| at.elapsed() >= Duration::from_millis(widgets::SWITCH_MS)) {
                     self.view.flip = None;
-                    unsafe {
-                        let _ = KillTimer(Some(self.hwnd), TIMER_SLIDE);
-                    }
+                    self.frames = None;
                 }
                 self.redraw();
+                if let Some(f) = &self.frames {
+                    f.done();
+                }
             }
             WM_TIMER if wparam.0 == TIMER_CHECK => {
                 if feeds::check() != Check::Checking {
@@ -511,9 +513,7 @@ impl Win {
     /// Slides the switch for `table`.`key` over to `on`.
     fn start_slide(&mut self, table: &'static str, key: &'static str, on: bool) {
         self.view.flip = Some((table, key, on, Instant::now()));
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_SLIDE, SLIDE_FRAME_MS, None);
-        }
+        self.frames = Some(crate::ui::glide::Frames::start(self.hwnd.0 as isize, WM_SLIDE));
     }
 
     fn redraw(&mut self) {
@@ -678,7 +678,7 @@ impl Win {
     /// The title bar, in the current language.
     fn retitle(&self) {
         unsafe {
-            let _ = SetWindowTextW(self.hwnd, &HSTRING::from(tr("PixelPerch Settings")));
+            let _ = SetWindowTextW(self.hwnd, &HSTRING::from(tr("Islet Settings")));
         }
     }
 
@@ -1036,13 +1036,11 @@ fn nav_item(p: &mut Painter, r: RectF, look: Look, on: bool, colour: Rgba, glyph
     p.text(name, RectF { x: r.x + 44.0, w: r.w - 50.0, ..r }, &st);
 }
 
-/// The app's name over "Settings", beside its little notch.
+/// The app's name over "Settings", beside its logo.
 fn draw_brand(p: &mut Painter) {
-    let accent = p.theme.accent;
-    p.round_rect(RectF { x: 20.0, y: 32.0, w: 26.0, h: 10.0 }, 5.0, Rgba(0, 0, 0, 0xFF));
-    p.circle(41.0, 37.0, 2.0, accent);
+    crate::ui::brand::own(p, RectF { x: 18.0, y: 25.0, w: 30.0, h: 30.0 });
     let title = TextStyle { size: 14.0, weight: 600, color: WHITE, ..TextStyle::default() };
-    p.text("PixelPerch", RectF { x: 56.0, y: 22.0, w: 160.0, h: 20.0 }, &title);
+    p.text("Islet", RectF { x: 56.0, y: 22.0, w: 160.0, h: 20.0 }, &title);
     let sub = TextStyle { size: 12.0, color: faint(0xA8), ..TextStyle::default() };
     p.text(tr("Settings"), RectF { x: 56.0, y: 41.0, w: 160.0, h: 16.0 }, &sub);
 }

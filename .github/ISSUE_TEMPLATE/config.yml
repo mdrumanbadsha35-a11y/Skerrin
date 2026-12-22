@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Ask a question
-    url: https://github.com/Rover1218/PixelPerch/discussions/categories/q-a
+    url: https://github.com/mdrumanbadsha35-a11y/Islet/discussions/categories/q-a
     about: How do I...? Questions and help from the community.
   - name: Report a security problem
-    url: https://github.com/Rover1218/PixelPerch/security/advisories/new
+    url: https://github.com/mdrumanbadsha35-a11y/Islet/security/advisories/new
     about: Please report security problems privately, not as an issue.

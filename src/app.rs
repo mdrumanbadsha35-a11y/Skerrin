@@ -5,10 +5,11 @@
 //! poll watches the cursor and opens the island after it rests there for
 //! `hover_delay_ms`. The open island takes mouse input normally.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 
 use windows::Foundation::Numerics::Vector2;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_BACK, VK_LWIN};
@@ -24,9 +25,10 @@ use windows::core::{HSTRING, Result, w};
 use crate::i18n::{tr, trf};
 use crate::config::{self, Config, ConfigHolder, Dodge, FollowMode};
 use crate::events::{
-    AppEvent, EventSender, WM_APP_ANIM_DONE, WM_APP_EVENT, WM_APP_FOREGROUND, WM_APP_FRAME, WM_APP_PICKER, WM_APP_PREVIEW, WM_APP_QUIT, WM_APP_SHOW, WM_APP_TRAY,
+    AppEvent, EventSender, WM_APP_ANIM_DONE, WM_APP_CAPS_LOCK, WM_APP_EVENT, WM_APP_FOREGROUND, WM_APP_FRAME, WM_APP_PICKER, WM_APP_PREVIEW,
+    WM_APP_QUIT, WM_APP_SHOW, WM_APP_TRAY,
 };
-use crate::layout::{RectF, RectI, SizeClass, corner_radius, frame_rect, island_rect, island_size_dip};
+use crate::layout::{RectF, RectI, SizeClass, closed_island_rect, closed_size_dip, corner_radius, frame_rect, island_size_dip};
 use crate::log;
 use crate::monitors::{self, MonitorInfo};
 
@@ -45,7 +47,7 @@ use crate::taskbar::{self, clock};
 use crate::tools::{self, News, capture, picker::{self, Picked, Picker}};
 use crate::ui::hit::{Action, HitRegion, drag_action, drag_out, hit_test};
 use crate::ui::painter::{Align, Painter, TextCache, TextStyle, draw_on};
-use crate::ui::tabs::{TAB_ROW_HEIGHT, TabSlide, TabWheel, draw_tabs, draw_update, step_tab};
+use crate::ui::tabs::{TAB_ROW_HEIGHT, TabSlide, TabWheel, draw_tabs_with_press, draw_update, step_tab};
 use crate::ui::touch::{self, Lift, TouchDrag};
 use crate::update::{self, Finished, Status};
 use crate::window::tray::{Tray, TrayCommand};
@@ -54,6 +56,16 @@ use crate::window::{foreground, overlay};
 
 /// How strong the highlight under the pointer is (alpha of the text colour).
 const HOVER_ALPHA: u8 = 0x1C;
+/// Scroll velocity (DIP/s) and distance (DIP) above which transient hover
+/// activations under a stationary pointer are suppressed.
+const SCROLL_SUPPRESS_SPEED: f32 = 150.0;
+const SCROLL_SUPPRESS_REM: f32 = 18.0;
+/// Velocity and remaining distance below which hover smoothly blooms onto the
+/// destination control as scrolling settles.
+const SCROLL_RELEASE_SPEED: f32 = 90.0;
+const SCROLL_RELEASE_REM: f32 = 10.0;
+/// Deliberate mouse movement (DIP) during scrolling immediately restores hover.
+const POINTER_WAKE_DIP: f32 = 2.5;
 
 const TIMER_COLLAPSE: usize = 1;
 const TIMER_POLL: usize = 2;
@@ -92,6 +104,28 @@ const TIMER_AREA: usize = 13;
 /// Windows has changed its colours: a look at the accent once they have settled.
 const TIMER_ACCENT: usize = 15;
 const ACCENT_WAIT_MS: u32 = 300;
+const TIMER_HOVER_TAB: usize = 16;
+const HOVER_TAB_MS: u32 = 90;
+/// Initial guard period (ms) after opening before hover-to-switch-tab can arm.
+const OPEN_HOVER_GUARD_MS: u64 = 220;
+/// Deliberate pointer travel (DIP) from the opening anchor required to arm
+/// hover-to-switch-tab after the guard period settles.
+const OPEN_HOVER_MOVE_DIP: f32 = 9.0;
+/// Reveals closed content once a shrink spring has mostly settled (ms).
+const TIMER_REVEAL: usize = 17;
+const REVEAL_DELAY_MS: u32 = 155;
+/// Collapses the closed-island track-title preview back to compact mode (~6 s).
+const TIMER_TITLE_PREVIEW: usize = 18;
+const TITLE_PREVIEW_MS: u64 = 6_000;
+/// Advances the closed-island title marquee only while an overflowing title scrolls.
+const TIMER_TITLE_MARQUEE: usize = 19;
+/// One-shot staged startup timer that fires after the first compositor frame commits.
+const TIMER_STARTUP: usize = 20;
+/// Looks for Explorer's taskbar at sign-in, before the dock comes.
+const TIMER_DOCK: usize = 21;
+const DOCK_LOOK_MS: u32 = 50;
+const DOCK_WAIT_MOST: std::time::Duration = std::time::Duration::from_secs(60);
+const STARTUP_STAGE_DELAY_MS: u32 = 16;
 /// The pointer moving over a scrolling tab wakes its bar this often at most (ms).
 const BAR_WAKE_MS: u64 = 500;
 const AREA_AGAIN_MS: u32 = 400;
@@ -117,18 +151,22 @@ const LIVE_ART: f32 = 22.0;
 const LIVE_BARS_W: f32 = 19.5;
 const LIVE_BARS_H: f32 = 14.0;
 const LIVE_PAD: f32 = 7.0;
-const WM_INPUT: u32 = 0x00FF;
 const WM_POWERBROADCAST: u32 = 0x0218;
 /// Cursor poll while the island is visible: hover dwell and monitor follow.
 const POLL_MS: u32 = 100;
+/// Faster poll used only while the cursor is near or inside the closed island's
+/// hot zone so hover-to-open latency stays crisp and consistent.
+const POLL_FAST_MS: u32 = 25;
+/// Approach margin (DIP) around the closed hot zone that arms fast polling.
+const POLL_NEAR_DIP: f32 = 24.0;
 /// From Win32_UI_Controls; defined here to avoid pulling in that whole feature.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// One wheel notch: a finger's swipe turns the tabs by this much.
 const WHEEL_NOTCH: i32 = 120;
 /// Content fades: out fast when closing, in once the shape has mostly grown.
-const FADE_OUT_MS: i64 = 90;
-const FADE_IN_MS: i64 = 160;
-const FADE_IN_DELAY_MS: i64 = 90;
+const FADE_OUT_MS: i64 = 70;
+const FADE_IN_MS: i64 = 140;
+const FADE_IN_DELAY_MS: i64 = 35;
 
 pub struct App {
     pub cfg: ConfigHolder,
@@ -157,13 +195,31 @@ pub struct App {
     reserved: Option<RectI>,
     paused: bool,
     polling: bool,
+    poll_fast: bool,
     tracking_leave: bool,
     collapse_pending: bool,
     panels: Vec<Box<dyn Panel>>,
     active: usize,
     hits: Vec<HitRegion>,
+    /// Cached expanded-mode tab strip & panel hits/shapes so tab-only or
+    /// panel-only VSync frames avoid redundant redraws on the other surface.
+    tab_hits: Vec<HitRegion>,
+    tab_shapes: Vec<crate::ui::hover::Shape>,
+    panel_hits: Vec<HitRegion>,
+    panel_shapes: Vec<crate::ui::hover::Shape>,
+    panel_area: RectF,
     /// What the pointer is over in the open island, lit by the compositor.
     hover: crate::ui::hover::Hover,
+    /// Suppresses transient hover activations while controls rapidly pass
+    /// beneath a stationary pointer during scrolling.
+    scroll_hover_suppressed: bool,
+    scroll_anchor_pt: Option<(f32, f32)>,
+    /// Cached timer states so `update_tick` avoids redundant Win32 timer calls
+    /// on every scroll frame.
+    tick_armed: Option<u32>,
+    idle_armed: bool,
+    /// Lightweight per-glide frame interval telemetry: `(frames, sum_ms, max_ms, slow_gt_20ms)`.
+    glide_stats: (u32, f32, f32, u32),
     /// Where the wheel is taking the open tab's scroll, and the display's beat
     /// that moves it (only while it moves).
     glide: crate::ui::glide::Glide,
@@ -185,9 +241,25 @@ pub struct App {
     recheck_looks: u32,
     /// A tab pressed in the top row: which, where, and whether it has moved.
     tab_drag: Option<(PanelId, f32, bool)>,
+    hover_tab: Option<PanelId>,
+    /// Suppresses hover-to-switch-tab right after opening until the entrance
+    /// settles and the pointer deliberately moves.
+    open_hover_guard: Option<OpenHoverGuard>,
+    /// Animation generation awaiting closed-content reveal after a shrink.
+    pending_reveal: Option<u64>,
+    /// Brief closed-island track-title preview state (`[island] music_title`).
+    title_preview: TitlePreview,
+    /// Armed interval (ms) for `TIMER_TITLE_MARQUEE`, to avoid redundant timer calls.
+    title_marquee_armed: Option<u32>,
+    /// True once the user has viewed the expanded Music panel during the current
+    /// open session, so collapsing back to the closed island queues a fresh preview.
+    visited_music_while_open: bool,
     /// Something that can be dragged out is pressed (DIP point): moving
     /// 6 DIP does this.
     press: Option<(f32, f32, Action)>,
+    /// True once a press-and-drag gesture actually started a drag-out so the
+    /// following button-up is never treated as a click.
+    dragged_out: bool,
     /// The wheel over the tabs (or sideways) going from tab to tab.
     tab_wheel: TabWheel,
     tab_slide: TabSlide,
@@ -224,12 +296,27 @@ pub struct App {
     shot_whole: bool,
     /// The wallpaper section a new picture comes from every day.
     daily_from: Option<crate::wallpaper::sources::Section>,
-    /// The calendar was opened for want of music, not picked.
-    stood_in: bool,
     tray: Tray,
     taskbar_created: u32,
-    /// Single-instance mutex; released early on Restart.
-    mutex: HANDLE,
+    /// Staged post-first-frame startup phase (each stage runs at most once).
+    startup_stage: StartupStage,
+    /// Prevents redundant `taskbar::sync` if `apply_config` ran before Stage A.
+    taskbar_synced: bool,
+    /// Windows lets us read notifications.
+    reads_notifications: bool,
+    /// Process start timestamp for lightweight `log::debug` startup timing diagnostics.
+    started_at: std::time::Instant,
+}
+
+static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request_restart() {
+    RESTART_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+/// Returns whether a restart was requested before shutdown, clearing the flag.
+pub fn take_restart_requested() -> bool {
+    RESTART_REQUESTED.swap(false, Ordering::SeqCst)
 }
 
 /// Corner radius (px), whether the top is flush with the screen edge, and
@@ -279,17 +366,48 @@ fn live_title_area(full: RectF) -> RectF {
     RectF { x, w: (end - x).max(0.0), ..full }
 }
 
-/// The song's title over its artist, each cut short with "…".
-fn draw_live_title(p: &mut Painter, area: RectF, l: &crate::panels::Live, theme: &crate::config::Theme) {
+/// The song's title over its artist. Long titles smoothly scroll inside their
+/// clipped region during the closed-island preview without ellipsis truncation.
+/// Returns when to draw it again, and how long it takes to show it all.
+fn draw_live_title(
+    p: &mut Painter,
+    area: RectF,
+    l: &crate::panels::Live,
+    theme: &crate::config::Theme,
+    animate: bool,
+) -> u64 {
     let mid = area.y + area.h / 2.0;
     let title = TextStyle { size: 12.0, weight: 600, color: theme.text, ..TextStyle::default() };
-    if l.artist.is_empty() {
-        p.text(&l.title, RectF { y: mid - 8.0, h: 16.0, ..area }, &title);
-        return;
+    let title_rect = if l.artist.is_empty() {
+        RectF { y: mid - 8.0, h: 16.0, ..area }
+    } else {
+        RectF { y: mid - 14.5, h: 15.0, ..area }
+    };
+    let needs_ms = crate::ui::ticker::title(p, &l.title, title_rect, &title, crate::ui::ticker::Way::Once, animate).max(TITLE_PREVIEW_MS);
+    if !l.artist.is_empty() {
+        let artist = TextStyle { size: 11.0, color: theme.subtext, ..TextStyle::default() };
+        p.text(&l.artist, RectF { y: mid + 0.5, h: 14.0, ..area }, &artist);
     }
-    p.text(&l.title, RectF { y: mid - 15.0, h: 15.0, ..area }, &title);
-    let artist = TextStyle { size: 11.0, color: theme.subtext, ..TextStyle::default() };
-    p.text(&l.artist, RectF { y: mid, h: 14.0, ..area }, &artist);
+    needs_ms
+}
+
+/// The line being sung, on one or two lines; a new one rises into its place.
+/// Returns when to draw it again for that.
+fn draw_sung(p: &mut Painter, area: RectF, sung: &crate::panels::Sung, theme: &crate::config::Theme, animate: bool) -> Option<u32> {
+    const RISE: f32 = 6.0;
+    let k = crate::music::panel::line_in(sung.age_ms, animate);
+    let st = TextStyle { size: 11.5, weight: 600, color: theme.text, ..TextStyle::default() };
+    if let Some(text) = p.label(&sung.line, area.w, area.h - 3.0, &st) {
+        let y = area.y + (area.h - Painter::lines_height(&text)) / 2.0;
+        let crate::config::Rgba(r, g, b, a) = theme.text;
+        let c = crate::config::Rgba(r, g, b, (f32::from(a) * k) as u8);
+        if k < 1.0 {
+            p.draw_lines_smooth(&text, area.x, y + RISE * (1.0 - k), c);
+        } else {
+            p.draw_lines(&text, area.x, y.round(), c);
+        }
+    }
+    (k < 1.0).then_some(crate::music::MARQUEE_FRAME_MS)
 }
 
 /// The unread count on the closed island (#73): small, in the accent colour.
@@ -329,32 +447,50 @@ fn draw_indicator(p: &mut Painter, ind: &crate::panels::StripIndicator, slot: Re
     }
 }
 
+/// Replaces ASCII digits with `'0'` to measure a stable bounding width so
+/// ticking minutes or countdown seconds never jitter the idle pill horizontally.
+fn digit_mask(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect()
+}
+
 /// The closed island with nothing going on: the time, the day (or what is
 /// left of a running timer), and a dot for unread notifications.
 fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Option<crate::panels::StripIndicator>, countdown: Option<String>) {
     let time = clock::clock_text().0;
-    let soft_color = if countdown.is_some() { theme.accent } else { theme.subtext };
+    let has_countdown = countdown.is_some();
+    let soft_color = if has_countdown { theme.accent } else { theme.subtext };
     let day = countdown.unwrap_or_else(clock::day_text);
     let bold = TextStyle { size: IDLE_TEXT, weight: 600, color: theme.text, ..TextStyle::default() };
-    let soft = TextStyle { size: IDLE_TEXT, color: soft_color, ..TextStyle::default() };
+    let soft = TextStyle { size: IDLE_TEXT, weight: if has_countdown { 600 } else { 500 }, color: soft_color, ..TextStyle::default() };
     let mark = match &dot {
-        Some(d) => indicator_width(p, d, 12.0) + 2.0,
+        Some(d) => indicator_width(p, d, 12.0) + 4.0,
         None => 0.0,
     };
     let width = |p: &mut Painter, s: &str, st: &TextStyle| p.text_width(s, st).ceil() + 1.0;
-    let (tw, dw) = (width(p, &time, &bold), width(p, &day, &soft));
+    let stable_w = |p: &mut Painter, s: &str, st: &TextStyle| width(p, s, st).max(width(p, &digit_mask(s), st));
+    let tw0 = stable_w(p, &time, &bold);
+    let dw0 = if has_countdown { stable_w(p, &day, &soft) } else { width(p, &day, &soft) };
     // Longer words in some languages: smaller, then without the day (#47).
-    let (k, show_day) = idle_fit(area.w, tw, dw, mark);
+    let (k, show_day) = idle_fit(area.w, tw0, dw0, mark);
     let (bold, soft) = (TextStyle { size: IDLE_TEXT * k, ..bold }, TextStyle { size: IDLE_TEXT * k, ..soft });
-    let tw = width(p, &time, &bold);
-    let (gap, dw) = if show_day { (IDLE_GAP * k, width(p, &day, &soft)) } else { (0.0, 0.0) };
+    let tw = stable_w(p, &time, &bold);
+    let (gap, dw) = if show_day {
+        let d = if has_countdown { stable_w(p, &day, &soft) } else { width(p, &day, &soft) };
+        (IDLE_GAP * k, d)
+    } else {
+        (0.0, 0.0)
+    };
     let x = area.x + ((area.w - tw - gap - dw - mark) / 2.0).max(IDLE_PAD);
-    p.text(&time, RectF { x, y: area.y, w: tw, h: area.h }, &bold);
+    let time_style = TextStyle { align: if show_day { Align::Right } else { Align::Center }, ..bold };
+    p.text(&time, RectF { x, y: area.y, w: tw, h: area.h }, &time_style);
     if show_day {
+        // Subtle pixel-centred separator dot between time and day/countdown.
+        let sep_col = crate::config::Rgba(theme.subtext.0, theme.subtext.1, theme.subtext.2, 0x80);
+        p.circle(x + tw + gap * 0.5, area.y + area.h * 0.5, (1.15 * k).max(0.9), sep_col);
         p.text(&day, RectF { x: x + tw + gap, y: area.y, w: dw, h: area.h }, &soft);
     }
     if let Some(d) = dot {
-        draw_indicator(p, &d, RectF { x: x + tw + gap + dw + 2.0, y: area.y, w: mark - 2.0, h: area.h }, 9.0, theme.accent);
+        draw_indicator(p, &d, RectF { x: x + tw + gap + dw + 4.0, y: area.y, w: mark - 4.0, h: area.h }, 9.0, theme.accent);
     }
 }
 
@@ -373,7 +509,7 @@ fn idle_fit(w: f32, tw: f32, dw: f32, mark: f32) -> (f32, bool) {
     ((room / (tw + mark)).min(1.0), false)
 }
 
-fn make_panel(id: PanelId, tx: &EventSender) -> Box<dyn Panel> {
+fn make_panel(id: PanelId, tx: &EventSender, cfg: &Config) -> Box<dyn Panel> {
     match id {
         PanelId::Music => Box::new(MusicPanel::new(tx.clone())),
         PanelId::Ai => Box::new(crate::ai::panel::AiPanel::default()),
@@ -381,13 +517,13 @@ fn make_panel(id: PanelId, tx: &EventSender) -> Box<dyn Panel> {
         PanelId::Todo => Box::new(crate::todo::panel::TodoPanel::new()),
         PanelId::Notes => Box::new(crate::notes::panel::NotesPanel::new()),
         PanelId::Shelf => Box::new(crate::shelf::panel::ShelfPanel::new()),
-        PanelId::ScreenTime => Box::new(crate::screentime::panel::TimePanel::new()),
+        PanelId::ScreenTime => Box::new(crate::screentime::panel::TimePanel::new(tx.clone())),
         PanelId::Widgets => Box::new(crate::widgets::panel::WidgetsPanel::new()),
         PanelId::Wallpapers => Box::new(crate::wallpaper::panel::WallPanel::new()),
         PanelId::Search => Box::new(crate::search::panel::SearchPanel::new()),
         PanelId::Tools => Box::new(tools::panel::ToolsPanel::new()),
         PanelId::TaskMgr => Box::new(crate::taskmgr::panel::TaskPanel::new()),
-        PanelId::Clipboard => Box::new(crate::clipboard::panel::ClipPanel::new()),
+        PanelId::Clipboard => Box::new(crate::clipboard::panel::ClipPanel::new(tx.clone(), cfg.clipboard.max_items)),
         PanelId::Notifications => Box::new(crate::notifications::panel::NotifPanel::new(tx)),
         PanelId::Controls => Box::new(crate::controls::panel::ControlsPanel::new()),
     }
@@ -426,11 +562,11 @@ fn tray_visible(cfg: &Config) -> bool {
 
 /// Builds panels in config order, reusing existing ones (they keep their
 /// state and background services).
-fn arrange_panels(ids: &[PanelId], mut old: Vec<Box<dyn Panel>>, tx: &EventSender) -> Vec<Box<dyn Panel>> {
+fn arrange_panels(ids: &[PanelId], mut old: Vec<Box<dyn Panel>>, tx: &EventSender, cfg: &Config) -> Vec<Box<dyn Panel>> {
     ids.iter()
         .map(|id| match old.iter().position(|p| p.id() == *id) {
             Some(i) => old.swap_remove(i),
-            None => make_panel(*id, tx),
+            None => make_panel(*id, tx, cfg),
         })
         .collect()
 }
@@ -440,27 +576,50 @@ fn read_config_text() -> String {
 }
 
 impl App {
-    pub fn new(cfg: Config, tx: EventSender, rx: Receiver<AppEvent>, mutex: HANDLE) -> Result<Self> {
+    pub fn new(
+        cfg: Config,
+        config_text: String,
+        tx: EventSender,
+        rx: Receiver<AppEvent>,
+        started_at: std::time::Instant,
+    ) -> Result<Self> {
         let hwnd = tx.hwnd();
+        let t_dev = std::time::Instant::now();
         let dev = RenderDevice::new()?;
         let mut visual = IslandVisual::new(&dev, hwnd)?;
         visual.content_from_island();
+        visual.enable_glass_shell();
         visual.set_theme(cfg.active_theme())?;
-        let monitor = choose_monitor(&cfg).unwrap_or(MonitorInfo {
+        log::debug(&format!(
+            "startup: render device ready at {} ms (+{} ms)",
+            started_at.elapsed().as_millis(),
+            t_dev.elapsed().as_millis()
+        ));
+        let mons = monitors::enumerate();
+        let monitor_count = mons.len();
+        let monitor = choose_monitor_from(&cfg, &mons).unwrap_or(MonitorInfo {
             id: String::new(),
             rect: RectI { left: 0, top: 0, right: 1920, bottom: 1080 },
             scale: 1.0,
             primary: true,
         });
-        let tray = Tray::add(hwnd, tray_visible(&cfg));
+        let tray = Tray::deferred(hwnd);
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         crate::calendar::feeds::set_notes(cfg.calendar.notes);
         crate::music::session::set_player(&cfg.music.player);
-        let panels = arrange_panels(&panel_ids(&cfg), Vec::new(), &tx);
-        config::watch::spawn(config::data_dir(), tx.clone());
+        let t_panels = std::time::Instant::now();
+        let panels = arrange_panels(&panel_ids(&cfg), Vec::new(), &tx, &cfg);
+        let active = load_last_tab(&last_tab_path())
+            .and_then(|id| panels.iter().position(|p| p.id() == id))
+            .unwrap_or(0);
+        log::debug(&format!(
+            "startup: panels ready at {} ms (+{} ms)",
+            started_at.elapsed().as_millis(),
+            t_panels.elapsed().as_millis()
+        ));
         let mut app = App {
             cfg: ConfigHolder { current: cfg },
-            config_text: read_config_text(),
+            config_text,
             tx,
             rx,
             dev,
@@ -469,7 +628,7 @@ impl App {
             solid_now: false,
             text: TextCache::default(),
             monitor,
-            monitor_count: monitors::enumerate().len(),
+            monitor_count,
             size: SizeClass::Collapsed,
             presence: Presence::Normal,
             dwell: HoverDwell::default(),
@@ -479,12 +638,23 @@ impl App {
             reserved: None,
             paused: false,
             polling: false,
+            poll_fast: false,
             tracking_leave: false,
             collapse_pending: false,
             panels,
-            active: 0,
+            active,
             hits: Vec::new(),
+            tab_hits: Vec::new(),
+            tab_shapes: Vec::new(),
+            panel_hits: Vec::new(),
+            panel_shapes: Vec::new(),
+            panel_area: RectF::default(),
             hover: Default::default(),
+            scroll_hover_suppressed: false,
+            scroll_anchor_pt: None,
+            tick_armed: None,
+            idle_armed: false,
+            glide_stats: (0, 0.0, 0.0, 0),
             glide: Default::default(),
             frames: None,
             last_frame: None,
@@ -496,7 +666,14 @@ impl App {
             dragging: None,
             recheck_looks: 0,
             tab_drag: None,
+            hover_tab: None,
+            open_hover_guard: None,
+            pending_reveal: None,
+            title_preview: TitlePreview::default(),
+            title_marquee_armed: None,
+            visited_music_while_open: false,
             press: None,
+            dragged_out: false,
             tab_wheel: TabWheel::default(),
             tab_slide: TabSlide::default(),
             touch: None,
@@ -519,38 +696,116 @@ impl App {
             picker: None,
             shot_whole: false,
             daily_from: None,
-            stood_in: false,
             tray,
             taskbar_created,
-            mutex,
+            startup_stage: StartupStage::PendingCore,
+            taskbar_synced: false,
+            reads_notifications: false,
+            started_at,
         };
+        crate::ui::ticker::serve();
+        let t_frame = std::time::Instant::now();
         app.resize_content()?;
         overlay::set_click_through(hwnd, true);
-        taskbar::sync(&app.cfg.current, &app.dev, &app.tx);
         app.update_foreground_watch();
         app.presence = app.compute_presence();
         app.place(app.rest_size(), false)?;
         app.redraw();
         app.apply_visibility();
-        app.update_sources();
-        popup::osd::watch();
         app.tell_tabs();
-        crate::shelf::drop::accept(hwnd, app.tx.clone());
-        if let Err(e) = crate::clipboard::watch::listen(hwnd) {
-            log::debug(&format!("clipboard listener failed: {e}"));
-        }
-        app.apply_autostart();
-        app.look_at_wallpaper(false);
-        match update::finish() {
-            Some(Finished::New) => app.note(GLYPH_UPDATE, tr("Updated"), &trf("This is PixelPerch {}", &[&env!("CARGO_PKG_VERSION")])),
-            Some(Finished::Not) => app.push_popup(PopupKind::Error(tr("The update couldn't be put in place. Nothing has changed.").into())),
-            None => {}
-        }
+        log::debug(&format!(
+            "startup: first frame prepared at {} ms (+{} ms)",
+            app.started_at.elapsed().as_millis(),
+            t_frame.elapsed().as_millis()
+        ));
+        app.schedule_startup_stage();
         Ok(app)
+    }
+
+    /// Arms the low-priority one-shot startup timer so the message loop commits
+    /// the first compositor frame before deferred shell and background services run.
+    fn schedule_startup_stage(&self) {
+        if self.startup_stage != StartupStage::Done {
+            unsafe {
+                SetTimer(Some(self.hwnd()), TIMER_STARTUP, STARTUP_STAGE_DELAY_MS, None);
+            }
+        }
+    }
+
+    /// Executes the next deferred post-first-frame startup stage at most once.
+    fn run_startup_stage(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd()), TIMER_STARTUP);
+        }
+        let Some(stage) = self.startup_stage.take_next() else { return };
+        let t_stage = std::time::Instant::now();
+        match stage {
+            StartupStage::PendingCore => {
+                self.tray.set_visible(tray_visible(&self.cfg.current));
+                config::watch::spawn(config::data_dir(), self.tx.clone());
+                if !self.taskbar_synced {
+                    self.sync_taskbar_at_start();
+                }
+                // Re-evaluate foreground hook now that `taskbar::enabled()` reflects synced state.
+                self.update_foreground_watch();
+                popup::osd::watch();
+                crate::shelf::drop::accept(self.hwnd(), self.tx.clone());
+                if let Err(e) = crate::clipboard::watch::listen(self.hwnd()) {
+                    log::debug(&format!("clipboard listener failed: {e}"));
+                }
+                log::debug(&format!(
+                    "startup: stage A (tray/taskbar/shell) done at {} ms (+{} ms)",
+                    self.started_at.elapsed().as_millis(),
+                    t_stage.elapsed().as_millis()
+                ));
+                self.schedule_startup_stage();
+            }
+            StartupStage::PendingServices => {
+                self.update_sources();
+                self.apply_autostart();
+                self.look_at_wallpaper(false);
+                match update::finish() {
+                    Some(Finished::New) => self.note(GLYPH_UPDATE, tr("Updated"), &trf("This is Islet {}", &[&env!("CARGO_PKG_VERSION")])),
+                    Some(Finished::Not) => self.push_popup(PopupKind::Error(tr("The update couldn't be put in place. Nothing has changed.").into())),
+                    None => {}
+                }
+                log::debug(&format!(
+                    "startup: stage B (sources/watchers) done at {} ms (+{} ms)",
+                    self.started_at.elapsed().as_millis(),
+                    t_stage.elapsed().as_millis()
+                ));
+            }
+            StartupStage::Done => {}
+        }
+    }
+
+    /// The dock takes Explorer's place, so at sign-in it waits until Explorer
+    /// has made its taskbar: then that never shows, and tray icons find ours.
+    fn sync_taskbar_at_start(&mut self) {
+        let cfg = &self.cfg.current;
+        let wait = taskbar::takes_over(&cfg.taskbar) && taskbar::explorer::explorer_main_tray().is_none() && self.started_at.elapsed() < DOCK_WAIT_MOST;
+        unsafe {
+            if wait {
+                SetTimer(Some(self.hwnd()), TIMER_DOCK, DOCK_LOOK_MS, None);
+                return;
+            }
+            let _ = KillTimer(Some(self.hwnd()), TIMER_DOCK);
+        }
+        self.taskbar_synced = true;
+        taskbar::sync(cfg, &self.dev, &self.tx);
+        self.update_foreground_watch();
+    }
+
+    /// Windows' banners are only kept away while the island really shows what
+    /// they say.
+    fn sync_banners(&self) {
+        let c = &self.cfg.current;
+        popup::banners::set(self.reads_notifications && !self.paused && c.notifications.enabled && c.notifications.only_here && c.popups.notifications);
     }
 
     /// Starts/stops popup sources to match `popups.*` flags.
     fn update_sources(&mut self) {
+        self.sync_banners();
         let p = self.cfg.current.popups.clone();
         let hwnd = self.hwnd();
         let t = &self.cfg.current.taskbar;
@@ -565,7 +820,8 @@ impl App {
         }
         if p.caps_lock != self.caps_registered {
             if p.caps_lock {
-                self.caps_registered = sources::register_caps_lock(hwnd).is_ok();
+                sources::register_caps_lock(hwnd);
+                self.caps_registered = true;
             } else {
                 sources::unregister_caps_lock();
                 self.caps_registered = false;
@@ -737,7 +993,7 @@ impl App {
         } else if let Some(idx) = self.panels.iter().position(|p| p.id() == id) {
             // Straight onto the tab (expanding opens it).
             self.active = idx;
-            self.stood_in = false;
+            save_last_tab(&last_tab_path(), id);
             self.expand();
         }
         self.size == SizeClass::Expanded && self.panels[self.active].id() == id
@@ -771,7 +1027,7 @@ impl App {
     }
 
     fn now_ms() -> u64 {
-        unsafe { GetTickCount64() }
+        crate::ui::glide::ticks_ms()
     }
 
     /// Queues a popup and shows it unless the island is open, hidden or paused.
@@ -823,8 +1079,9 @@ impl App {
             return;
         };
         if self.size != size {
+            let anim = self.anim_on();
             let _ = self.visual.set_content_opacity(0.0);
-            let _ = self.visual.set_bars(None);
+            let _ = self.visual.set_bars_fading(None, anim);
             // A shrink (from the music's wider island) would show the popup at
             // its old place, on the left, until the shape settled.
             self.visual.snap_content_next_shape();
@@ -833,7 +1090,13 @@ impl App {
                 return;
             }
             self.redraw();
-            let _ = self.visual.fade_content(1.0, FADE_IN_MS, FADE_IN_DELAY_MS);
+            if anim {
+                let _ = self.visual.animate_content_enter(-3.5, self.monitor.scale, true);
+                let _ = self.visual.fade_content(1.0, FADE_IN_MS, FADE_IN_DELAY_MS);
+            } else {
+                let _ = self.visual.reset_content_motion();
+                let _ = self.visual.set_content_opacity(1.0);
+            }
         } else {
             self.redraw();
         }
@@ -845,11 +1108,20 @@ impl App {
         }
     }
 
+    fn anim_on(&self) -> bool {
+        crate::ui::hover::animations_on()
+    }
+
     /// Back to the closed island from a popup.
     fn close_popup(&mut self) {
-        let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
+        if self.anim_on() {
+            let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
+        }
+        self.activate_pending_title_preview(true);
         if let Err(e) = self.place(self.rest_size(), true) {
             log::debug(&format!("popup close failed: {e}"));
+        } else {
+            self.schedule_reveal();
         }
     }
 
@@ -862,10 +1134,163 @@ impl App {
         self.panels.iter().any(|p| p.live().is_some())
     }
 
+    /// Whether `SizeClass::Collapsed` uses the compact live-music pill width
+    /// (artwork + equaliser bars only, without a clock filling the middle).
+    fn compact_music(&self) -> bool {
+        self.is_live() && !self.cfg.current.music.clock
+    }
+
+    /// Current target dimensions (DIP) for `size`, matching `rect_for`.
+    fn size_dip(&self, size: SizeClass) -> (f32, f32) {
+        closed_size_dip(&self.cfg.current.island, size, self.compact_music())
+    }
+
+    /// Screen rectangle (physical px) for `size` within `area`.
+    fn rect_for(&self, area: RectI, size: SizeClass) -> RectI {
+        closed_island_rect(area, self.monitor.scale, &self.cfg.current.island, size, self.compact_music())
+    }
+
     /// The size the island takes while closed.
     fn rest_size(&self) -> SizeClass {
         let island = &self.cfg.current.island;
-        rest_size(self.presence, self.is_live(), island.idle, island.music_line, island.music_title)
+        let show_title = island.music_title && self.title_preview.is_active(Self::now_ms()) || self.sings();
+        rest_size(self.presence, self.is_live(), island.idle, island.music_line, show_title)
+    }
+
+    /// Whether the closed island shows the lyrics of what plays. Between two
+    /// verses too: it doesn't shrink and grow with them.
+    fn sings(&self) -> bool {
+        self.panels.iter().find_map(|p| p.live()).is_some_and(|l| l.sung.is_some())
+    }
+
+    /// Whether the title or the lyrics on the closed island still move.
+    fn title_moves(&self) -> bool {
+        self.size == SizeClass::Music
+            && !self.paused
+            && self.presence != Presence::Hidden
+            && (self.title_preview.is_active(Self::now_ms()) || self.sings())
+    }
+
+    /// The next look of the closed island's title or lyrics.
+    fn title_tick(&mut self) {
+        if self.title_moves() {
+            self.redraw();
+        } else {
+            self.arm_title_marquee(None);
+            if self.title_preview.expire(Self::now_ms()) {
+                self.refresh_rest();
+            }
+        }
+    }
+
+    /// When the closed island's title or lyrics are drawn again: with the
+    /// display's frames while they move, else by a timer. (A timer alone
+    /// comes after 16 or 31 ms, and the title stumbled along.)
+    fn arm_title_marquee(&mut self, next_ms: Option<u32>) {
+        let closed = self.size != SizeClass::Expanded;
+        let beat = closed && next_ms.is_some_and(|ms| ms <= crate::music::MARQUEE_FRAME_MS);
+        if next_ms == self.title_marquee_armed && (!beat || self.frames.is_some()) {
+            return;
+        }
+        self.title_marquee_armed = next_ms;
+        if beat {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd()), TIMER_TITLE_MARQUEE);
+            }
+            return self.start_glide();
+        }
+        if closed && self.frames.is_some() {
+            self.stop_glide();
+        }
+        unsafe {
+            match next_ms {
+                Some(ms) => {
+                    SetTimer(Some(self.hwnd()), TIMER_TITLE_MARQUEE, ms.max(16), None);
+                }
+                None => {
+                    let _ = KillTimer(Some(self.hwnd()), TIMER_TITLE_MARQUEE);
+                }
+            }
+        }
+    }
+
+    /// Whether the closed island can visibly show the track-title preview right
+    /// now. `leaving_overlay` is `true` while transitioning out of `Expanded` or
+    /// a popup back to the closed island.
+    fn can_show_title_preview(&self, leaving_overlay: bool) -> bool {
+        let island = &self.cfg.current.island;
+        !self.paused
+            && self.presence == Presence::Normal
+            && island.music_title
+            && !island.music_line
+            && (leaving_overlay || (self.size != SizeClass::Expanded && !self.size.is_popup()))
+    }
+
+    /// Queues a fresh closed-island title preview when leaving the expanded
+    /// Music player while a track is actively playing (deferred if the closed
+    /// island is currently `Slim`, `Hidden`, `paused`, or showing a popup).
+    fn queue_music_return_preview(&mut self) {
+        let live = self.panels.iter().find_map(|p| p.live());
+        let key = live.as_ref().map(|l| (l.title.as_str(), l.artist.as_str()));
+        let enabled = self.cfg.current.island.music_title && !self.cfg.current.island.music_line;
+        self.title_preview.queue_preview(key, enabled);
+        if self.title_preview.pending {
+            self.arm_title_marquee(None);
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd()), TIMER_TITLE_PREVIEW);
+            }
+        }
+    }
+
+    /// Promotes a deferred title preview once the closed island becomes visible
+    /// in `Presence::Normal` (e.g., leaving a maximized window or collapsing).
+    fn activate_pending_title_preview(&mut self, leaving_overlay: bool) {
+        if !self.can_show_title_preview(leaving_overlay) {
+            return;
+        }
+        let now = Self::now_ms();
+        if let Some(delay) = self.title_preview.activate_pending(now) {
+            self.arm_title_marquee(None);
+            unsafe {
+                SetTimer(Some(self.hwnd()), TIMER_TITLE_PREVIEW, delay, None);
+            }
+        }
+    }
+
+    /// Updates the closed-island 6-second title preview from current playback state.
+    /// Does not restart the timer on unrelated updates for the same playing track.
+    fn sync_title_preview(&mut self) {
+        let live = self.panels.iter().find_map(|p| p.live());
+        let key = live.as_ref().map(|l| (l.title.as_str(), l.artist.as_str()));
+        let enabled = self.cfg.current.island.music_title && !self.cfg.current.island.music_line;
+        let visible_now = self.can_show_title_preview(false);
+        let now = Self::now_ms();
+        if let Some(delay) = self.title_preview.sync(key, now, enabled, visible_now) {
+            self.arm_title_marquee(None);
+            unsafe {
+                SetTimer(Some(self.hwnd()), TIMER_TITLE_PREVIEW, delay, None);
+            }
+        } else if !self.title_preview.is_active(now) {
+            self.arm_title_marquee(None);
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd()), TIMER_TITLE_PREVIEW);
+            }
+        }
+    }
+
+    /// Starts a fresh 6-second title preview right away if music is playing
+    /// (used when `[island] music_title` is newly switched on in Settings).
+    fn trigger_title_preview(&mut self) {
+        let live = self.panels.iter().find_map(|p| p.live());
+        let key = live.as_ref().map(|l| (l.title.as_str(), l.artist.as_str()));
+        let visible_now = self.can_show_title_preview(false);
+        let now = Self::now_ms();
+        if let Some(delay) = self.title_preview.trigger_now(key, now, visible_now) {
+            self.arm_title_marquee(None);
+            unsafe {
+                SetTimer(Some(self.hwnd()), TIMER_TITLE_PREVIEW, delay, None);
+            }
+        }
     }
 
     /// Whether music started or ended while closed, for another size, or to
@@ -874,7 +1299,51 @@ impl App {
         let closed = self.size != SizeClass::Expanded && !self.size.is_popup();
         let rest = self.rest_size();
         let seen = !unseen(rest, self.is_live(), self.cfg.current.island.idle);
-        closed && !self.paused && self.presence != Presence::Hidden && (self.size != rest || self.visual.is_seen() != seen)
+        let target = self.rect_for(self.island_area(), rest);
+        closed && !self.paused && self.presence != Presence::Hidden && (self.size != rest || self.target_rect != target || self.visual.is_seen() != seen)
+    }
+
+    /// Transitions between closed island states (`Slim` <-> `Idle` <-> `Collapsed` <-> `Music`),
+    /// avoiding sideways clock jumps when growing and settling cleanly when shrinking.
+    fn transition_rest(&mut self, rest: SizeClass, animate: bool) {
+        let anim = animate && self.anim_on();
+        let (ow, oh) = self.island_draw_dip(self.size);
+        let (nw, nh) = self.size_dip(rest);
+        let growing = nw * nh >= ow * oh;
+        if !anim {
+            let _ = self.visual.set_bars_fading(None, false);
+            if let Err(e) = self.place(rest, false) {
+                log::debug(&format!("rest size failed: {e}"));
+                return;
+            }
+            let _ = self.visual.settle_content();
+            let _ = self.visual.reset_content_motion();
+            self.redraw();
+            let _ = self.visual.set_content_opacity(1.0);
+            self.update_bars();
+            let _ = self.visual.settle_shoulders();
+            return;
+        }
+        if growing {
+            let _ = self.visual.set_content_opacity(0.0);
+            let _ = self.visual.set_bars_fading(None, false);
+            if let Err(e) = self.place(rest, true) {
+                log::debug(&format!("rest size failed: {e}"));
+                return;
+            }
+            self.redraw();
+            let _ = self.visual.animate_content_enter(-3.0, self.monitor.scale, true);
+            let _ = self.visual.fade_content(1.0, FADE_IN_MS, FADE_IN_DELAY_MS);
+            self.update_bars();
+        } else {
+            let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
+            let _ = self.visual.set_bars_fading(None, true);
+            if let Err(e) = self.place(rest, true) {
+                log::debug(&format!("rest size failed: {e}"));
+            } else {
+                self.schedule_reveal();
+            }
+        }
     }
 
     /// The closed island takes its new size.
@@ -882,11 +1351,7 @@ impl App {
         if !self.rest_changed() {
             return;
         }
-        let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
-        let _ = self.visual.set_bars(None);
-        if let Err(e) = self.place(self.rest_size(), true) {
-            log::debug(&format!("rest size failed: {e}"));
-        }
+        self.transition_rest(self.rest_size(), true);
     }
 
     /// The content surface is always expanded-size; the island clip reveals part of it.
@@ -902,10 +1367,11 @@ impl App {
     /// the island springs to its new size and place inside it. The window
     /// moves only for another monitor or island settings.
     pub fn place(&mut self, size: SizeClass, animate: bool) -> Result<()> {
+        self.cancel_reveal();
         let island = &self.cfg.current.island;
         let scale = self.monitor.scale;
         let area = self.island_area();
-        let target = island_rect(area, scale, island, size);
+        let target = self.rect_for(area, size);
         let (radius, hang, shoulder) = shape_of(island, size, scale);
         let seen = !unseen(size, self.is_live(), island.idle);
         let tsize = Vector2 { x: target.width() as f32, y: target.height() as f32 };
@@ -917,8 +1383,10 @@ impl App {
             self.come_to_front();
         }
         let offset = Vector2 { x: (target.left - frame.left) as f32, y: (target.top - frame.top) as f32 };
-        self.visual.set_shape(tsize, offset, radius, hang, shoulder, animate && !moved)?;
-        self.visual.set_seen(seen, animate && !moved)?;
+        let anim = animate && !moved && self.anim_on();
+        self.visual.set_shape(tsize, offset, radius, hang, shoulder, anim)?;
+        self.visual.set_shell_frame(size != SizeClass::Slim, anim)?;
+        self.visual.set_seen(seen, anim)?;
         self.size = size;
         self.target_rect = target;
         self.area = area;
@@ -969,16 +1437,67 @@ impl App {
         Ok(())
     }
 
-    /// A shape animation finished: fade the closed island's content back in.
-    fn finish_shrink(&mut self) {
+    /// Schedules revealing the closed island's content once the shrink spring
+    /// has mostly arrived, instead of waiting for the full spring tail.
+    /// When Windows animations are disabled, reveals immediately.
+    fn schedule_reveal(&mut self) {
+        if !self.anim_on() {
+            self.cancel_reveal();
+            let _ = self.visual.settle_content();
+            let _ = self.visual.reset_content_motion();
+            if self.size != SizeClass::Expanded {
+                self.redraw();
+                let _ = self.visual.set_content_opacity(1.0);
+            }
+            self.update_bars();
+            let _ = self.visual.settle_shoulders();
+            return;
+        }
+        let seq = self.visual.anim_gen();
+        self.pending_reveal = Some(seq);
+        let delay = ((REVEAL_DELAY_MS as f32 * self.visual.pace()).round() as u32).max(1);
+        unsafe {
+            SetTimer(Some(self.hwnd()), TIMER_REVEAL, delay, None);
+        }
+    }
+
+    fn cancel_reveal(&mut self) {
+        if self.pending_reveal.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd()), TIMER_REVEAL);
+            }
+        }
+    }
+
+    /// Settles content to the closed island's corner and fades it in once per
+    /// shrink animation generation (never double-redraws).
+    fn reveal_closed_content(&mut self, seq: u64) {
+        if self.pending_reveal != Some(seq) {
+            return;
+        }
+        self.cancel_reveal();
         if let Err(e) = self.visual.settle_content() {
             log::debug(&format!("content settle failed: {e}"));
         }
+        let _ = self.visual.reset_content_motion();
         if self.size != SizeClass::Expanded {
             self.redraw();
-            let _ = self.visual.fade_content(1.0, FADE_IN_MS, 0);
+            if self.anim_on() {
+                let _ = self.visual.fade_content(1.0, FADE_IN_MS, 0);
+            } else {
+                let _ = self.visual.set_content_opacity(1.0);
+            }
         }
         self.update_bars();
+    }
+
+    /// A shape animation finished: ensure closed content is revealed and hide
+    /// any shoulders that faded out.
+    fn finish_shrink(&mut self, seq: u64) {
+        self.reveal_closed_content(seq);
+        if let Err(e) = self.visual.settle_shoulders() {
+            log::debug(&format!("shoulder settle failed: {e}"));
+        }
     }
 
     /// Where the island's top-left is in the window (pixels): the window has
@@ -987,32 +1506,238 @@ impl App {
         (self.target_rect.left - self.window_rect.left, self.target_rect.top - self.window_rect.top)
     }
 
+    /// Combines cached tab-strip and panel hit regions + hover shapes and
+    /// syncs the compositor hover highlight.
+    fn sync_expanded_hits(&mut self) {
+        self.hits.clear();
+        self.hits.reserve(self.tab_hits.len() + self.panel_hits.len());
+        self.hits.extend_from_slice(&self.tab_hits);
+        self.hits.extend_from_slice(&self.panel_hits);
+        let mut shapes = Vec::with_capacity(self.tab_shapes.len() + self.panel_shapes.len());
+        shapes.extend_from_slice(&self.tab_shapes);
+        shapes.extend_from_slice(&self.panel_shapes);
+        self.hover.set_shapes(shapes);
+        self.apply_hover();
+    }
+
+    /// Current island dimensions in DIPs, matching `place()`'s rounded physical
+    /// pixels so fractional DPI scales (125%, 150%, 175%) never drift by 0.5 px.
+    fn island_draw_dip(&self, size: SizeClass) -> (f32, f32) {
+        let s = self.monitor.scale;
+        if size == self.size && self.target_rect.width() > 0 && self.target_rect.height() > 0 && s > 0.0 {
+            (self.target_rect.width() as f32 / s, self.target_rect.height() as f32 / s)
+        } else {
+            self.size_dip(size)
+        }
+    }
+
+    fn pressed_tab(&self) -> Option<PanelId> {
+        self.tab_drag.and_then(|(id, _, moved)| (!moved).then_some(id))
+    }
+
+    /// Lightweight VSync redraw for the tab strip alone while `TabSlide` runs,
+    /// leaving the active panel untouched on its GPU-animated layer.
+    fn redraw_tabs(&mut self) {
+        if self.size != SizeClass::Expanded || self.panels[self.active].full_island() {
+            return;
+        }
+        let theme = self.cfg.current.active_theme().clone();
+        let (cw, ch) = self.island_draw_dip(SizeClass::Expanded);
+        let sh = crate::layout::shoulder_dip(&self.cfg.current.island, SizeClass::Expanded);
+        let full = RectF { x: sh, y: 0.0, w: cw - 2.0 * sh, h: ch };
+        let marker = self.tab_slide.frame(std::time::Instant::now());
+        let order: Vec<PanelId> = self.panels.iter().map(|p| p.id()).collect();
+        let active = self.active;
+        let pressed = self.pressed_tab();
+        let update_ready = matches!(update::status(), Status::Ready(_));
+        let mut tab_hits = Vec::new();
+        let mut tab_shapes = Vec::new();
+        let res = draw_on(self.visual.content_surface(), &self.dev.dwrite, &self.text, &theme, self.monitor.scale, |p| {
+            p.keep_shapes();
+            draw_tabs_with_press(p, full, &order, order[active], marker, pressed, &mut tab_hits);
+            if update_ready {
+                draw_update(p, full, order.len(), &mut tab_hits);
+            }
+            tab_shapes = p.take_shapes();
+        });
+        if let Err(e) = res {
+            log::debug(&format!("tab redraw failed: {e}"));
+        }
+        self.tab_hits = tab_hits;
+        self.tab_shapes = tab_shapes;
+        self.sync_expanded_hits();
+    }
+
+    /// Lightweight VSync redraw for the active panel alone while scrolling or
+    /// animating inside a tab, avoiding redundant tab-strip redraws.
+    fn redraw_panel(&mut self) {
+        if self.size != SizeClass::Expanded
+            || self.panels[self.active].full_island()
+            || self.tab_hits.is_empty()
+            || self.visual.panel_surface().is_none()
+        {
+            return self.redraw();
+        }
+        let theme = self.cfg.current.active_theme().clone();
+        let active = self.active;
+        let area = self.panel_area;
+        let panels = &mut self.panels;
+        let mut panel_hits = Vec::new();
+        let mut panel_shapes = Vec::new();
+        let surface = self.visual.panel_surface().unwrap();
+        let res = draw_on(surface, &self.dev.dwrite, &self.text, &theme, self.monitor.scale, |p| {
+            p.keep_shapes();
+            panels[active].draw(p, area, &mut panel_hits);
+            panel_shapes = p.take_shapes();
+        });
+        if let Err(e) = res {
+            log::debug(&format!("panel redraw failed: {e}"));
+        }
+        self.show_ticker(true);
+        let seen = crate::ui::scroll::take();
+        self.panel_hits = panel_hits;
+        self.panel_shapes = panel_shapes;
+        self.sync_expanded_hits();
+        self.sync_scrollbar(seen, false);
+        if let Some(i) = seen {
+            self.glide.limit(i.max());
+            if !self.glide.moving() {
+                self.glide.jump(i.offset);
+            }
+        }
+        if self.panels[self.active].tick_ms() == Some(8) {
+            self.start_glide();
+        }
+        self.update_tick();
+    }
+
+    /// Gives the long title the last drawing asked for to the compositor.
+    fn show_ticker(&mut self, on_page: bool) {
+        let want = crate::ui::ticker::take();
+        if let Err(e) = self.visual.set_ticker(&self.dev, &self.text, want, on_page, self.monitor.scale) {
+            log::debug(&format!("sliding title failed: {e}"));
+        }
+    }
+
     /// Redraws the content surface for the current state.
     fn redraw(&mut self) {
+        // While a shrink is fading out previous content, wait for its reveal so
+        // a background event cannot overwrite the fading frame mid-collapse.
+        if self.pending_reveal.is_some() && self.size != SizeClass::Expanded && !self.size.is_popup() {
+            return;
+        }
         let theme = self.cfg.current.active_theme().clone();
-        let (cw, ch) = island_size_dip(&self.cfg.current.island, self.size);
+        let (cw, ch) = self.island_draw_dip(self.size);
         // Draw inside the body: a hanging notch's shoulders take the outer columns.
         let sh = crate::layout::shoulder_dip(&self.cfg.current.island, self.size);
         let full = RectF { x: sh, y: 0.0, w: cw - 2.0 * sh, h: ch };
         let size = self.size;
         let active = self.active;
-        let marker = self.tab_slide.frame(Self::now_ms());
-        let order: Vec<PanelId> = self.panels.iter().map(|p| p.id()).collect();
-        let popup_kind = self.popups.current(Self::now_ms()).cloned();
-        let live = self.panels.iter().find_map(|p| p.live());
-        let glow = slim_glow(live.as_ref().map(|l| l.color), self.cfg.current.music.tint);
+        let pressed = self.pressed_tab();
+        let update_ready = size == SizeClass::Expanded && matches!(update::status(), Status::Ready(_));
+        let marker = self.tab_slide.frame(std::time::Instant::now());
+        let order: Vec<PanelId> = if size == SizeClass::Expanded {
+            self.panels.iter().map(|p| p.id()).collect()
+        } else {
+            Vec::new()
+        };
+        let popup_kind = if size.is_popup() {
+            self.popups.current(Self::now_ms()).cloned()
+        } else {
+            None
+        };
+        let need_live = size != SizeClass::Expanded || self.cfg.current.music.tint;
+        let live = if need_live { self.panels.iter().find_map(|p| p.live()) } else { None };
+        let glow = if size == SizeClass::Slim {
+            slim_glow(live.as_ref().map(|l| l.color), self.cfg.current.music.tint)
+        } else {
+            None
+        };
         // Without a picture there is no colour of its own to take.
-        self.follow_music_colour(live.as_ref().filter(|l| l.art.is_some()).map(|l| l.color));
+        if need_live {
+            self.follow_music_colour(live.as_ref().filter(|l| l.art.is_some()).map(|l| l.color));
+        } else {
+            self.follow_music_colour(None);
+        }
         let clock_on = self.cfg.current.music.clock;
+        let full_island = size == SizeClass::Expanded && self.panels[active].full_island();
+        if size == SizeClass::Expanded && !full_island && self.visual.panel_surface().is_some() {
+            let s = self.monitor.scale;
+            let clip_px = RectF { x: sh * s, y: TAB_ROW_HEIGHT * s, w: (cw - 2.0 * sh) * s, h: (ch - TAB_ROW_HEIGHT) * s };
+            if let Err(e) = self.visual.set_panel_layer(Some(clip_px)) {
+                log::debug(&format!("panel clip failed: {e}"));
+            }
+            let mut tab_hits = Vec::new();
+            let mut tab_shapes = Vec::new();
+            let mut area = RectF::default();
+            let tab_res = draw_on(self.visual.content_surface(), &self.dev.dwrite, &self.text, &theme, s, |p| {
+                p.keep_shapes();
+                area = draw_tabs_with_press(p, full, &order, order[active], marker, pressed, &mut tab_hits);
+                if update_ready {
+                    draw_update(p, full, order.len(), &mut tab_hits);
+                }
+                tab_shapes = p.take_shapes();
+            });
+            if let Err(e) = tab_res {
+                log::debug(&format!("tab redraw failed: {e}"));
+            }
+            let panels = &mut self.panels;
+            let mut panel_hits = Vec::new();
+            let mut panel_shapes = Vec::new();
+            let panel_surface = self.visual.panel_surface().unwrap();
+            let panel_res = draw_on(panel_surface, &self.dev.dwrite, &self.text, &theme, s, |p| {
+                p.keep_shapes();
+                panels[active].draw(p, area, &mut panel_hits);
+                panel_shapes = p.take_shapes();
+            });
+            if let Err(e) = panel_res {
+                log::debug(&format!("panel redraw failed: {e}"));
+            }
+            self.show_ticker(true);
+            let seen = crate::ui::scroll::take();
+            self.tab_hits = tab_hits;
+            self.tab_shapes = tab_shapes;
+            self.panel_hits = panel_hits;
+            self.panel_shapes = panel_shapes;
+            self.panel_area = area;
+            self.sync_expanded_hits();
+            self.sync_scrollbar(seen, false);
+            if let Some(i) = seen {
+                self.glide.limit(i.max());
+                if !self.glide.moving() {
+                    self.glide.jump(i.offset);
+                }
+            }
+            if self.panels[self.active].tick_ms() == Some(8) {
+                self.start_glide();
+            }
+            self.arm_title_marquee(None);
+            self.update_tick();
+            return;
+        }
+        let _ = self.visual.set_panel_layer(None);
+        self.tab_hits.clear();
+        self.tab_shapes.clear();
+        self.panel_hits.clear();
+        self.panel_shapes.clear();
+        let title_new = self.title_preview.is_active(Self::now_ms());
+        let mut title_needs = 0;
+        let anim_on = self.anim_on();
+        let mut title_marquee_next: Option<u32> = None;
         let panels = &mut self.panels;
         let mut hits = Vec::new();
         let mut shapes = Vec::new();
         let res = draw_on(self.visual.content_surface(), &self.dev.dwrite, &self.text, &theme, self.monitor.scale, |p| {
             match size {
+                SizeClass::Expanded if full_island => {
+                    p.keep_shapes();
+                    panels[active].draw(p, full, &mut hits);
+                    shapes = p.take_shapes();
+                }
                 SizeClass::Expanded => {
                     p.keep_shapes();
-                    let area = draw_tabs(p, full, &order, order[active], marker, &mut hits);
-                    if matches!(update::status(), Status::Ready(_)) {
+                    let area = draw_tabs_with_press(p, full, &order, order[active], marker, pressed, &mut hits);
+                    if update_ready {
                         draw_update(p, full, order.len(), &mut hits);
                     }
                     panels[active].draw(p, area, &mut hits);
@@ -1037,11 +1762,30 @@ impl App {
                     if let Some(l) = &live {
                         let r = RectF { x: full.x + LIVE_PAD, y: (full.h - LIVE_ART) / 2.0, w: LIVE_ART, h: LIVE_ART };
                         match &l.art {
-                            Some(bmp) => p.image(bmp, r, 7.0),
+                            Some(bmp) => {
+                                p.image(bmp, r, 7.0);
+                                let ring = if p.is_dark() {
+                                    crate::config::Rgba(0xFF, 0xFF, 0xFF, 0x26)
+                                } else {
+                                    crate::config::Rgba(0x00, 0x00, 0x00, 0x1A)
+                                };
+                                p.round_rect_stroke(r, 7.0, p.hairline(), ring);
+                            }
                             None => p.icon('\u{E8D6}', r, 13.0, l.color),
                         }
                         match live_middle(size, clock_on) {
-                            LiveMiddle::Title => draw_live_title(p, live_title_area(full), l, &theme),
+                            LiveMiddle::Title => {
+                                // The song's name first, then what is sung.
+                                let area = live_title_area(full);
+                                let next = match l.sung.as_ref().filter(|s| !title_new && !s.line.is_empty()) {
+                                    Some(s) => draw_sung(p, area, s, &theme, anim_on),
+                                    None => {
+                                        title_needs = draw_live_title(p, area, l, &theme, anim_on && title_new);
+                                        None
+                                    }
+                                };
+                                title_marquee_next = next.into_iter().chain(l.sung.as_ref().and_then(|s| s.next_ms)).min();
+                            }
                             LiveMiddle::Clock => {
                                 let dot = panels.iter().find_map(|p| p.strip_indicator());
                                 draw_idle(p, live_title_area(full), &theme, dot, panels.iter().find_map(|p| p.countdown()));
@@ -1066,16 +1810,27 @@ impl App {
         if let Err(e) = res {
             log::debug(&format!("redraw failed: {e}"));
         }
+        self.show_ticker(false);
         let seen = crate::ui::scroll::take();
         self.hits = hits;
         self.hover.set_shapes(shapes);
-        // What is under a pointer that stands still may have changed.
+        // What is under a pointer that stands still may have changed (including
+        // while scrolling so the highlight tracks moving tiles frame-for-frame).
         self.apply_hover();
         self.sync_scrollbar(seen, false);
         if let Some(i) = seen {
             self.glide.limit(i.max());
             if !self.glide.moving() {
                 self.glide.jump(i.offset);
+            }
+        }
+        if self.size == SizeClass::Expanded && self.panels[self.active].tick_ms() == Some(8) {
+            self.start_glide();
+        }
+        self.arm_title_marquee(title_marquee_next);
+        if title_new && let Some(left) = self.title_preview.extend(title_needs, Self::now_ms()) {
+            unsafe {
+                SetTimer(Some(self.hwnd()), TIMER_TITLE_PREVIEW, left, None);
             }
         }
         self.update_tick();
@@ -1089,18 +1844,27 @@ impl App {
         let thumb = now.and_then(|i| i.thumb());
         let moved = before.zip(now).is_some_and(|(a, b)| a.offset != b.offset || a.view != b.view);
         let near = now.zip(self.hover.pointer()).is_some_and(|(i, (x, y))| i.over(x, y));
-        let wake = thumb.is_some() && (moved || hovered || near || self.bar_drag.is_some());
+        let now_ms = Self::now_ms();
+        let wake = thumb.is_some()
+            && (hovered || near || self.bar_drag.is_some() || (moved && now_ms.saturating_sub(self.bar_woke) > BAR_WAKE_MS));
         if thumb == self.bar_shown && !wake {
             return;
         }
         if wake {
-            self.bar_woke = Self::now_ms();
+            self.bar_woke = now_ms;
         }
         self.bar_shown = thumb;
         let s = self.monitor.scale;
         let px = thumb.map(|t| RectF { x: t.x * s, y: t.y * s, w: t.w * s, h: t.h * s });
         let text = self.cfg.current.active_theme().text;
-        let col = crate::config::Rgba(text.0, text.1, text.2, 0x8C);
+        let alpha = if self.bar_drag.is_some() {
+            0x96
+        } else if now.is_some_and(|i| i.horizontal) {
+            0x5A
+        } else {
+            0x8C
+        };
+        let col = crate::config::Rgba(text.0, text.1, text.2, alpha);
         if let Err(e) = self.visual.set_scrollbar(px, crate::ui::scroll::THICK / 2.0 * s, col, wake, crate::ui::hover::animations_on()) {
             log::debug(&format!("scrollbar failed: {e}"));
         }
@@ -1111,40 +1875,110 @@ impl App {
         if self.frames.is_none() {
             self.glide_drawn = self.glide.pos();
             self.last_frame = Some(std::time::Instant::now());
+            self.glide_stats = (0, 0.0, 0.0, 0);
             self.frames = Some(crate::ui::glide::Frames::start(self.hwnd().0 as isize, WM_APP_FRAME));
         }
     }
 
     /// Nothing glides any more (or the tab changed): the beat ends.
     fn stop_glide(&mut self) {
+        let (n, sum, max, slow) = self.glide_stats;
+        if n > 2 {
+            log::debug(&format!("glide: {n} frames, avg {:.2} ms, max {:.2} ms, >20ms: {slow}", sum / n as f32, max));
+        }
+        self.glide_stats = (0, 0.0, 0.0, 0);
         self.frames = None;
         self.last_frame = None;
     }
 
-    /// One frame of the glide: the tab is scrolled to where it has got.
+    /// Suppresses transient hover activations when fast scrolling moves
+    /// controls beneath a stationary pointer.
+    fn maybe_suppress_scroll_hover(&mut self) {
+        if !self.glide.moving() {
+            return;
+        }
+        if self.glide.speed().abs() > SCROLL_SUPPRESS_SPEED || self.glide.remaining() > SCROLL_SUPPRESS_REM {
+            if !self.scroll_hover_suppressed {
+                self.scroll_hover_suppressed = true;
+                self.scroll_anchor_pt = self.hover.pointer();
+            }
+            if self.hover.clear_lit() {
+                let text = self.cfg.current.active_theme().text;
+                let fade_ms = if crate::ui::hover::animations_on() { 70 } else { 1 };
+                let _ = self.visual.set_hover_smooth(None, 0.0, crate::config::Rgba(text.0, text.1, text.2, HOVER_ALPHA), false, fade_ms);
+            }
+        }
+    }
+
+    /// One frame of the display-synced beat: advances scroll glide and/or tab slide.
     fn glide_frame(&mut self) {
+        // Acknowledge immediately so the next VBlank can post without a double-VBlank
+        // skip if `redraw()` overlaps the next vsync edge.
+        if let Some(f) = &self.frames {
+            f.ack();
+        }
         let now = std::time::Instant::now();
         let dt = self.last_frame.map_or(0.016, |t| now.duration_since(t).as_secs_f32());
         self.last_frame = Some(now);
-        if self.size != SizeClass::Expanded || !self.glide.moving() {
+        let dt_ms = dt * 1000.0;
+        self.glide_stats.0 += 1;
+        self.glide_stats.1 += dt_ms;
+        if dt_ms > self.glide_stats.2 {
+            self.glide_stats.2 = dt_ms;
+        }
+        if dt_ms > 20.0 {
+            self.glide_stats.3 += 1;
+        }
+        let gliding = self.glide.moving();
+        let sliding = self.tab_slide.running();
+        let panel_anim = self.panels[self.active].tick_ms() == Some(8);
+        if self.size != SizeClass::Expanded {
             self.glide = Default::default();
+            self.scroll_hover_suppressed = false;
+            self.scroll_anchor_pt = None;
+            if self.title_marquee_armed.is_some_and(|ms| ms <= crate::music::MARQUEE_FRAME_MS) {
+                return self.title_tick();
+            }
             return self.stop_glide();
         }
-        let at = self.glide.step(dt);
-        // Text sits at whole pixels: a move of less than half of one shows
-        // nothing, so the tab isn't drawn again for it.
-        if self.glide.moving() && (at - self.glide_drawn).abs() * self.monitor.scale < 0.5 {
-            if let Some(f) = &self.frames {
-                f.done();
+        if !gliding && !sliding && !panel_anim {
+            if self.scroll_hover_suppressed {
+                self.scroll_hover_suppressed = false;
+                self.scroll_anchor_pt = None;
+                self.apply_hover();
             }
-            return;
+            return self.stop_glide();
         }
-        self.glide_drawn = at;
-        self.panels[self.active].set_scroll(at);
-        self.redraw();
-        match &self.frames {
-            Some(f) if self.glide.moving() => f.done(),
-            _ => self.stop_glide(),
+        let mut need_panel = panel_anim;
+        let mut released_hover = false;
+        if gliding {
+            let at = self.glide.step(dt);
+            if self.scroll_hover_suppressed
+                && (!self.glide.moving()
+                    || (self.glide.speed().abs() < SCROLL_RELEASE_SPEED && self.glide.remaining() < SCROLL_RELEASE_REM))
+            {
+                self.scroll_hover_suppressed = false;
+                self.scroll_anchor_pt = None;
+                released_hover = true;
+            }
+            if !self.glide.moving() || (at - self.glide_drawn).abs() * self.monitor.scale >= 0.05 {
+                self.glide_drawn = at;
+                self.panels[self.active].set_scroll(at);
+                need_panel = true;
+            }
+        }
+        match (sliding, need_panel) {
+            (true, true) => self.redraw(),
+            (true, false) => self.redraw_tabs(),
+            (false, true) => self.redraw_panel(),
+            (false, false) => {
+                if released_hover {
+                    self.apply_hover();
+                }
+            }
+        }
+        if !(self.glide.moving() || self.tab_slide.running() || self.panels[self.active].tick_ms() == Some(8)) {
+            self.stop_glide();
         }
     }
 
@@ -1173,19 +2007,29 @@ impl App {
     /// Lights what the pointer is over (or puts the light out), from the hit
     /// regions of the last drawing.
     fn apply_hover(&mut self) {
+        use crate::ui::hover::HoverChange;
         if self.size != SizeClass::Expanded {
             self.hover.set_pointer(None);
+            self.scroll_hover_suppressed = false;
+            self.scroll_anchor_pt = None;
         }
-        let (cw, ch) = island_size_dip(&self.cfg.current.island, self.size);
+        if self.scroll_hover_suppressed {
+            return;
+        }
+        let (cw, ch) = self.size_dip(self.size);
         self.hover.set_area(RectF { x: 0.0, y: 0.0, w: cw, h: ch });
-        if !self.hover.sync(&self.hits) {
+        let change = self.hover.sync_change(&self.hits);
+        if change == HoverChange::Unchanged {
             return;
         }
         let s = self.monitor.scale;
         let text = self.cfg.current.active_theme().text;
         let lit = self.hover.lit().map(|(r, radius)| (RectF { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s }, radius * s));
         let (r, radius) = lit.unzip();
-        if let Err(e) = self.visual.set_hover(r, radius.unwrap_or(0.0), crate::config::Rgba(text.0, text.1, text.2, HOVER_ALPHA), crate::ui::hover::animations_on()) {
+        let anim = crate::ui::hover::animations_on();
+        let glide = anim && matches!(change, HoverChange::Switched { adjacent: true });
+        let fade_ms = if !anim { 1 } else { 115 };
+        if let Err(e) = self.visual.set_hover_smooth(r, radius.unwrap_or(0.0), crate::config::Rgba(text.0, text.1, text.2, HOVER_ALPHA), glide, fade_ms) {
             log::debug(&format!("hover failed: {e}"));
         }
     }
@@ -1199,23 +2043,32 @@ impl App {
     }
 
     /// Use the panel rate again as soon as the tab marker settles.
-    fn update_tick(&self) {
+    fn update_tick(&mut self) {
         let want = if self.size == SizeClass::Expanded {
-            let panel = self.panels[self.active].tick_ms();
-            if self.tab_slide.running() { Some(panel.unwrap_or(16).min(16)) } else { panel }
+            self.panels[self.active].tick_ms().filter(|&ms| ms > 8)
         } else {
             None
         };
-        unsafe {
-            if let Some(ms) = want {
-                SetTimer(Some(self.hwnd()), TIMER_TICK, ms, None);
-            } else {
-                let _ = KillTimer(Some(self.hwnd()), TIMER_TICK);
+        if want != self.tick_armed {
+            self.tick_armed = want;
+            unsafe {
+                if let Some(ms) = want {
+                    SetTimer(Some(self.hwnd()), TIMER_TICK, ms, None);
+                } else {
+                    let _ = KillTimer(Some(self.hwnd()), TIMER_TICK);
+                }
             }
-            if self.shows_clock() {
-                let counting = self.panels.iter().any(|p| p.countdown().is_some());
+        }
+        let clock = self.shows_clock();
+        if clock {
+            self.idle_armed = true;
+            let counting = self.panels.iter().any(|p| p.countdown().is_some());
+            unsafe {
                 SetTimer(Some(self.hwnd()), TIMER_IDLE, if counting { COUNTDOWN_MS } else { clock::delay_now() }, None);
-            } else {
+            }
+        } else if self.idle_armed {
+            self.idle_armed = false;
+            unsafe {
                 let _ = KillTimer(Some(self.hwnd()), TIMER_IDLE);
             }
         }
@@ -1224,17 +2077,20 @@ impl App {
     /// Equaliser bars on the closed pill while something plays.
     fn update_bars(&mut self) {
         let live = self.panels.iter().find_map(|p| p.live());
-        let show = matches!(self.size, SizeClass::Collapsed | SizeClass::Music) && !self.paused && self.presence != Presence::Hidden;
+        let show = matches!(self.size, SizeClass::Collapsed | SizeClass::Music)
+            && !self.paused
+            && self.presence != Presence::Hidden
+            && self.pending_reveal.is_none();
         let place = match (show, live) {
             (true, Some(l)) => {
-                let (w, h) = island_size_dip(&self.cfg.current.island, self.size);
+                let (w, h) = self.island_draw_dip(self.size);
                 let sh = crate::layout::shoulder_dip(&self.cfg.current.island, self.size);
                 let s = self.monitor.scale;
                 Some(((w - sh - LIVE_PAD - 4.0 - LIVE_BARS_W) * s, (h - LIVE_BARS_H) / 2.0 * s, LIVE_BARS_H * s, s, l.color))
             }
             _ => None,
         };
-        if let Err(e) = self.visual.set_bars(place) {
+        if let Err(e) = self.visual.set_bars_fading(place, self.anim_on()) {
             log::debug(&format!("bars failed: {e}"));
         }
     }
@@ -1249,6 +2105,9 @@ impl App {
             changed |= p.on_event(e, &mut ctx);
         }
         let after = self.panels.iter().find_map(|p| p.live()).map(|l| l.color);
+        if matches!(e, AppEvent::Media(_)) {
+            self.sync_title_preview();
+        }
         // About to change size: drawn again once it has.
         if !self.rest_changed() {
             if needs_redraw(self.size, changed, before, after) {
@@ -1267,23 +2126,36 @@ impl App {
         if self.paused || self.presence == Presence::Hidden || self.size == SizeClass::Expanded {
             return;
         }
+        self.set_poll_fast(false);
+        self.cancel_hover_tab();
+        self.arm_title_marquee(None);
         self.tab_slide = TabSlide::default();
         // Reminders behind the one showing come once it is closed again.
         self.waiting.extend(self.popups.clear());
         unsafe {
             let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP);
         }
+        let anim = self.anim_on();
         overlay::set_click_through(self.hwnd(), false);
         let _ = self.visual.set_content_opacity(0.0);
-        let _ = self.visual.set_bars(None);
+        let _ = self.visual.reset_panel_motion();
+        let _ = self.visual.set_bars_fading(None, anim);
         if let Err(e) = self.place(SizeClass::Expanded, true) {
             log::debug(&format!("expand failed: {e}"));
             return;
         }
+        self.open_hover_guard = Some(OpenHoverGuard::new(Self::now_ms(), self.cursor_dip()));
+        self.visited_music_while_open = self.panels[self.active].id() == PanelId::Music;
         self.with_active(|p, ctx| p.on_open(ctx));
         self.redraw();
         self.look_at_wallpaper(false);
-        let _ = self.visual.fade_content(1.0, FADE_IN_MS, FADE_IN_DELAY_MS);
+        if anim {
+            let _ = self.visual.animate_content_enter(-5.0, self.monitor.scale, true);
+            let _ = self.visual.fade_content(1.0, FADE_IN_MS, FADE_IN_DELAY_MS);
+        } else {
+            let _ = self.visual.reset_content_motion();
+            let _ = self.visual.set_content_opacity(1.0);
+        }
     }
 
     fn collapse(&mut self) {
@@ -1295,19 +2167,40 @@ impl App {
         overlay::set_click_through(self.hwnd(), true);
         self.dwell.block_until_leave();
         self.end_tab_drag();
+        self.cancel_hover_tab();
+        self.open_hover_guard = None;
         self.dragging = None;
         self.bar_drag = None;
         self.glide = Default::default();
+        self.scroll_hover_suppressed = false;
+        self.scroll_anchor_pt = None;
         self.stop_glide();
         self.press = None;
+        self.dragged_out = false;
         self.pressed_in = false;
+        self.tick_armed = None;
         unsafe {
             let _ = KillTimer(Some(self.hwnd()), TIMER_TICK);
+            let _ = KillTimer(Some(self.hwnd()), TIMER_COLLAPSE);
         }
-        let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
+        // Clear any active hover pill and scrollbar so keyboard/hotkey/dock
+        // collapses never leave orphaned highlights inside the shrinking shell.
+        self.hover.set_pointer(None);
+        self.apply_hover();
+        self.sync_scrollbar(None, false);
+        let _ = self.visual.reset_content_motion();
+        if self.anim_on() {
+            let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
+        }
         self.with_active(|p, ctx| p.on_close(ctx));
+        if std::mem::take(&mut self.visited_music_while_open) {
+            self.queue_music_return_preview();
+        }
+        self.activate_pending_title_preview(true);
         if let Err(e) = self.place(self.rest_size(), true) {
             log::debug(&format!("collapse failed: {e}"));
+        } else {
+            self.schedule_reveal();
         }
     }
 
@@ -1318,33 +2211,36 @@ impl App {
         f(self.panels[self.active].as_mut(), &mut ctx)
     }
 
-    /// The dock's battery was clicked: the notch's Quick Controls, or
-    /// Windows' own quick settings when the notch can't show them.
-    fn open_controls(&mut self) {
-        let tab = self.panels.iter().position(|p| p.id() == PanelId::Controls);
+    /// The dock's battery or clock was clicked: the notch's tab for it (Quick
+    /// Controls, Calendar), or Windows' own flyout (Win and `key`) when the
+    /// notch can't show it.
+    fn open_from_dock(&mut self, id: PanelId, key: u16) {
+        let tab = self.panels.iter().position(|p| p.id() == id);
         let can = tab.is_some() && !self.paused && self.presence != Presence::Hidden;
         let open = self.size == SizeClass::Expanded;
-        match (controls_action(can), tab) {
-            // A second click closes it, like Windows' own quick settings.
-            (ControlsAction::Notch, Some(idx)) if open && self.active == idx => self.collapse(),
-            (ControlsAction::Notch, Some(_)) if open => self.select_tab(PanelId::Controls),
-            (ControlsAction::Notch, Some(idx)) => {
+        match (dock_opens(can), tab) {
+            // A second click closes it, like Windows' own flyouts.
+            (DockOpens::Notch, Some(idx)) if open && self.active == idx => self.collapse(),
+            (DockOpens::Notch, Some(_)) if open => self.select_tab(id),
+            (DockOpens::Notch, Some(idx)) => {
                 // Collapsed: open straight onto the tab (expand opens it).
                 self.active = idx;
+                save_last_tab(&last_tab_path(), id);
                 self.expand();
                 if self.size == SizeClass::Expanded {
                     self.held_until = Some(unsafe { GetTickCount64() } + DOCK_HOLD_MS);
                 }
             }
-            _ => crate::controls::system::send_keys(&[VK_LWIN.0, u16::from(b'A')]),
+            _ => crate::controls::system::send_keys(&[VK_LWIN.0, key]),
         }
     }
 
-    /// Opened by the pointer: the calendar instead of an empty Music tab.
-    fn pick_first_tab(&mut self) {
-        let at = |id| self.panels.iter().position(|p| p.id() == id);
-        let playing = self.panels.iter().any(|p| p.live().is_some());
-        (self.active, self.stood_in) = first_tab(self.active, at(PanelId::Music), at(PanelId::Calendar), playing, self.stood_in);
+    /// Current cursor position in island-local DIPs, for the opening hover guard.
+    fn cursor_dip(&self) -> Option<(f32, f32)> {
+        let mut pt = POINT::default();
+        unsafe { GetCursorPos(&mut pt) }.ok()?;
+        let s = self.monitor.scale;
+        Some(((pt.x - self.target_rect.left) as f32 / s, (pt.y - self.target_rect.top) as f32 / s))
     }
 
     /// Wheel steps towards the next tab (`delta` > 0) or the one before.
@@ -1356,21 +2252,57 @@ impl App {
         }
     }
 
+    /// Cancels any pending hover-to-switch tab timer so clicks, drags, or
+    /// manual tab switches are never overridden by a stale hover event.
+    fn cancel_hover_tab(&mut self) {
+        if self.hover_tab.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd()), TIMER_HOVER_TAB);
+            }
+        }
+    }
+
     fn select_tab(&mut self, id: PanelId) {
-        self.stood_in = false;
+        self.cancel_hover_tab();
         let Some(idx) = self.panels.iter().position(|p| p.id() == id) else { return };
         if idx == self.active {
             return;
         }
+        let old = self.active;
+        let dir = if idx > old { 1.0 } else { -1.0 };
         self.with_active(|p, ctx| p.on_close(ctx));
         self.glide = Default::default();
-        self.stop_glide();
-        if !matches!(self.tab_drag, Some((_, _, true))) {
-            self.tab_slide.start(self.active, idx, Self::now_ms());
+        self.glide_drawn = 0.0;
+        self.scroll_hover_suppressed = false;
+        self.scroll_anchor_pt = None;
+        let dragging_tab = matches!(self.tab_drag, Some((_, _, true)));
+        let animate = !dragging_tab && crate::ui::hover::animations_on();
+        if animate {
+            self.tab_slide.start(old, idx, std::time::Instant::now(), self.visual.pace());
+            // Reuse the running Frames thread instead of tearing it down on every switch.
+            self.start_glide();
+        } else {
+            self.tab_slide = TabSlide::default();
+            if self.panels[idx].tick_ms() != Some(8) {
+                self.stop_glide();
+            }
         }
         self.active = idx;
+        if !dragging_tab {
+            save_last_tab(&last_tab_path(), id);
+        }
+        if self.size == SizeClass::Expanded && id == PanelId::Music {
+            self.visited_music_while_open = true;
+        }
         self.with_active(|p, ctx| p.on_open(ctx));
+        // A tab that fills the island isn't on the page layer: nothing to leave.
+        if animate && !self.panels[old].full_island() && let Err(e) = self.visual.turn_panel(&self.dev) {
+            log::debug(&format!("turning the page failed: {e}"));
+        }
         self.redraw();
+        if let Err(e) = self.visual.animate_panel_enter(dir, self.monitor.scale, animate) {
+            log::debug(&format!("panel enter animation failed: {e}"));
+        }
     }
 
     /// Moves the pressed tab to the place under the pointer.
@@ -1380,8 +2312,10 @@ impl App {
         if !moved && (x - start).abs() < 6.0 {
             return;
         }
+        self.cancel_hover_tab();
         self.tab_drag = Some((id, start, true));
         self.tab_slide = TabSlide::default();
+        let _ = self.visual.reset_panel_motion();
         // The dragged tab is the open one, so the island comes back to it.
         if !moved {
             self.select_tab(id);
@@ -1436,7 +2370,15 @@ impl App {
         let Some((r, base)) = &self.dragging else { return };
         let f = ((x - r.x) / r.w).clamp(0.0, 1.0);
         let a = drag_action(base, f, done);
-        self.panel_action(&a);
+        let moves = matches!(a, Action::SeekPreview(_));
+        if !moves {
+            return self.panel_action(&a);
+        }
+        // The thumb goes along with the display's frames while they run; the
+        // mouse can report ten times as often.
+        if self.with_active(|p, ctx| p.on_action(&a, ctx)) && self.frames.is_none() {
+            self.redraw_panel();
+        }
     }
 
     fn panel_action(&mut self, a: &Action) {
@@ -1446,7 +2388,7 @@ impl App {
         self.glide_request();
     }
 
-    /// A click that scrolls (the month buttons) glides there.
+    /// A click or fallback wheel that scrolls glides there.
     fn glide_request(&mut self) {
         use crate::ui::glide::Request;
         match self.panels[self.active].glide_request() {
@@ -1456,7 +2398,43 @@ impl App {
                     self.glide.jump(info.offset);
                 }
                 self.glide.shift(by, info.max());
-                self.start_glide();
+                if self.glide.moving() {
+                    self.maybe_suppress_scroll_hover();
+                    self.start_glide();
+                }
+            }
+            Some(Request::To(to)) => {
+                let Some(info) = self.scroll else { return };
+                if !self.glide.moving() {
+                    self.glide.jump(info.offset);
+                }
+                self.glide.go_to(to, info.max());
+                if self.glide.moving() {
+                    self.maybe_suppress_scroll_hover();
+                    self.start_glide();
+                }
+            }
+            Some(Request::Wheel(delta)) => {
+                let Some(info) = self.scroll else { return };
+                if !self.glide.moving() {
+                    self.glide.jump(info.offset);
+                }
+                self.glide.wheel(delta, info.step * crate::ui::glide::BOOST, info.max());
+                if self.glide.moving() {
+                    self.maybe_suppress_scroll_hover();
+                    self.start_glide();
+                }
+            }
+            Some(Request::WheelPage(delta)) => {
+                let Some(info) = self.scroll else { return };
+                if !self.glide.moving() {
+                    self.glide.jump(info.offset);
+                }
+                self.glide.wheel_pages(delta, info.step, info.max(), crate::ui::glide::now_ms());
+                if self.glide.moving() {
+                    self.maybe_suppress_scroll_hover();
+                    self.start_glide();
+                }
             }
             Some(Request::Stop) => self.glide = Default::default(),
             None => {}
@@ -1500,7 +2478,8 @@ impl App {
                 }
             }
             AppEvent::Run(cmd) => self.run_tray(cmd),
-            AppEvent::OpenControls => self.open_controls(),
+            AppEvent::OpenControls => self.open_from_dock(PanelId::Controls, u16::from(b'A')),
+            AppEvent::OpenCalendar => self.open_from_dock(PanelId::Calendar, u16::from(b'N')),
             AppEvent::CloseIsland => self.collapse(),
             AppEvent::Tool(n) => {
                 self.on_tool(&n);
@@ -1561,19 +2540,31 @@ impl App {
             }
             AppEvent::Media(_)
             | AppEvent::Lyrics { .. }
+            | AppEvent::Captions(_)
+            | AppEvent::Said(_)
             | AppEvent::Weather { .. }
             | AppEvent::TimerEnded(_)
             | AppEvent::ReminderDue
+            | AppEvent::RemindersLoaded(_)
             | AppEvent::CalendarsChanged
             | AppEvent::EventSoon { .. }
             | AppEvent::Wallpaper(_)
             | AppEvent::DailyWallpaper
             | AppEvent::Search(_)
             | AppEvent::TaskSample(_)
+            | AppEvent::ScreenTimeLoaded
             | AppEvent::ClipboardChanged
-            | AppEvent::Notifications(_)
-            | AppEvent::NotificationAccess(_)
+            | AppEvent::ClipboardLoaded(_)
             | AppEvent::Controls(_) => self.route_to_panels(&e),
+            AppEvent::NotificationAccess(ok) => {
+                self.reads_notifications = ok;
+                self.sync_banners();
+                self.route_to_panels(&e);
+            }
+            AppEvent::Notifications(_) => {
+                popup::banners::sweep();
+                self.route_to_panels(&e);
+            }
             AppEvent::Volume { .. }
             | AppEvent::MicMuted(_)
             | AppEvent::CapsLock(_)
@@ -1592,9 +2583,15 @@ impl App {
             return;
         }
         self.config_text = text;
+        let had_music_title = self.cfg.current.island.music_title;
         if let Err(e) = self.cfg.reload(&self.config_text) {
             self.on_event(AppEvent::ConfigError(e));
             return;
+        }
+        if !had_music_title && self.cfg.current.island.music_title {
+            self.trigger_title_preview();
+        } else if had_music_title && !self.cfg.current.island.music_title {
+            self.sync_title_preview();
         }
         self.apply_config();
         self.apply_autostart();
@@ -1630,9 +2627,13 @@ impl App {
     }
 
     fn apply_autostart(&self) {
-        if let Err(e) = crate::autostart::apply(self.cfg.current.general.start_with_windows) {
-            log::debug(&format!("start with windows failed: {e}"));
-        }
+        let on = self.cfg.current.general.start_with_windows;
+        // Task Scheduler takes its time to answer.
+        crate::net::spawn("autostart", move || {
+            if let Err(e) = crate::autostart::apply(on) {
+                log::debug(&format!("start with windows failed: {e}"));
+            }
+        });
     }
 
     /// The island's theme, its tint leaning towards the music's colour
@@ -1674,6 +2675,7 @@ impl App {
         crate::music::session::set_player(&self.cfg.current.music.player);
         self.tray.set_visible(tray_visible(&self.cfg.current));
         let cfg = &self.cfg.current;
+        self.taskbar_synced = true;
         taskbar::sync(cfg, &self.dev, &self.tx);
         let new_order = panel_ids(cfg);
         let old_order: Vec<PanelId> = self.panels.iter().map(|p| p.id()).collect();
@@ -1681,7 +2683,7 @@ impl App {
             self.tab_slide = TabSlide::default();
             let active_id = old_order.get(self.active).copied();
             let old = std::mem::take(&mut self.panels);
-            self.panels = arrange_panels(&new_order, old, &self.tx);
+            self.panels = arrange_panels(&new_order, old, &self.tx, &self.cfg.current);
             self.active = active_id.and_then(|id| self.panels.iter().position(|p| p.id() == id)).unwrap_or(0);
         }
         self.update_foreground_watch();
@@ -1698,12 +2700,22 @@ impl App {
 
     fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
+        self.sync_banners();
         taskbar::set_paused(paused);
         if paused {
             self.collapse();
+            self.cancel_reveal();
+            self.arm_title_marquee(None);
+            let _ = self.visual.set_bars_fading(None, false);
         }
         self.apply_visibility();
+        if !paused {
+            self.activate_pending_title_preview(false);
+        }
         self.refresh_rest();
+        if !paused {
+            self.update_bars();
+        }
     }
 
     /// Shows/hides the window for pause and fullscreen, and runs the poll only
@@ -1727,6 +2739,7 @@ impl App {
             return;
         }
         self.polling = on;
+        self.poll_fast = false;
         unsafe {
             if on {
                 SetTimer(Some(self.hwnd()), TIMER_POLL, POLL_MS, None);
@@ -1736,9 +2749,22 @@ impl App {
         }
     }
 
+    /// Switches cursor polling between 25 ms (only while approaching or resting
+    /// on the closed island hot zone) and the normal 100 ms idle cadence.
+    fn set_poll_fast(&mut self, fast: bool) {
+        if !self.polling || fast == self.poll_fast {
+            return;
+        }
+        self.poll_fast = fast;
+        unsafe {
+            SetTimer(Some(self.hwnd()), TIMER_POLL, if fast { POLL_FAST_MS } else { POLL_MS }, None);
+        }
+    }
+
     fn refresh_monitor(&mut self) {
-        self.monitor_count = monitors::enumerate().len();
-        if let Some(m) = choose_monitor(&self.cfg.current) {
+        let mons = monitors::enumerate();
+        self.monitor_count = mons.len();
+        if let Some(m) = choose_monitor_from(&self.cfg.current, &mons) {
             self.monitor = m;
         }
         if let Err(e) = self.resize_content().and_then(|_| self.place(self.size, false)) {
@@ -1779,18 +2805,17 @@ impl App {
         self.presence = new;
         if new == Presence::Hidden {
             self.collapse();
+            // Do not let a shrink reveal timer or equaliser loop run while hidden.
+            self.cancel_reveal();
+            self.arm_title_marquee(None);
+            self.set_poll_fast(false);
+            let _ = self.visual.set_bars_fading(None, false);
         } else if self.size != SizeClass::Expanded {
-            let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
-            // Coming back from hidden: jump, don't animate from a stale shape.
-            if let Err(e) = self.place(self.rest_size(), !was_hidden) {
-                log::debug(&format!("presence place failed: {e}"));
-            }
-            if was_hidden {
-                self.redraw();
-                let _ = self.visual.set_content_opacity(1.0);
-            }
+            // Coming back from fullscreen or a maximised window: promote any
+            // deferred title preview before sizing the closed island.
+            self.activate_pending_title_preview(false);
+            self.transition_rest(self.rest_size(), !was_hidden);
         }
-        let _ = self.visual.set_bars(None);
         self.apply_visibility();
     }
 
@@ -1802,17 +2827,20 @@ impl App {
             return;
         }
         if self.presence == Presence::Hidden {
+            self.set_poll_fast(false);
             // Hidden for a fullscreen app: only follow the cursor to a screen without one.
             self.follow_cursor();
             return;
         }
         if self.dragging.is_some() || self.bar_drag.is_some() || self.tab_drag.is_some() || self.pressed_in || self.picker.is_some() {
+            self.set_poll_fast(false);
             return;
         }
         let inside = self.hot_zone().contains(pt.x, pt.y);
         let now = unsafe { GetTickCount64() };
         let delay = self.cfg.current.island.hover_delay_ms;
         if self.size == SizeClass::Expanded {
+            self.set_poll_fast(false);
             self.dwell.update(inside, now, delay);
             if inside {
                 self.held_until = None;
@@ -1822,8 +2850,9 @@ impl App {
             }
             return;
         }
+        self.set_poll_fast(inside || self.near_hot_zone(pt.x, pt.y));
         if self.dwell.update(inside, now, delay) {
-            self.pick_first_tab();
+            self.set_poll_fast(false);
             let ids: Vec<PanelId> = self.panels.iter().map(|p| p.id()).collect();
             self.active = tab_on_open(self.popups.current(now), &ids, self.active);
             self.expand();
@@ -1868,15 +2897,10 @@ impl App {
         match cmd {
             TrayCommand::OpenSettings => self.open_settings(),
             TrayCommand::TogglePause => self.set_paused(!self.paused),
-            TrayCommand::Restart => unsafe {
-                // Release the single-instance mutex so the new copy can start.
-                let _ = CloseHandle(self.mutex);
-                self.mutex = HANDLE::default();
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).spawn();
-                }
+            TrayCommand::Restart => {
+                request_restart();
                 self.quit();
-            },
+            }
             TrayCommand::Quit => self.quit(),
             TrayCommand::Update => self.install_update(),
             TrayCommand::ShowWindowsTaskbar => match crate::settings::edit::save_key("taskbar", "enabled", "false") {
@@ -1957,6 +2981,23 @@ impl App {
         }
     }
 
+    /// Small approach band around the closed hot zone used to switch cursor
+    /// polling from 100 ms to 25 ms just before hover dwell begins.
+    fn near_hot_zone(&self, x: i32, y: i32) -> bool {
+        if self.size == SizeClass::Expanded || self.presence == Presence::Hidden {
+            return false;
+        }
+        let pad = (POLL_NEAR_DIP * self.monitor.scale).round() as i32;
+        let hz = self.hot_zone();
+        let near = RectI {
+            left: hz.left - pad,
+            top: (hz.top - pad).max(self.monitor.rect.top),
+            right: hz.right + pad,
+            bottom: hz.bottom + pad,
+        };
+        near.contains(x, y)
+    }
+
     fn cursor_inside(&self) -> bool {
         let mut pt = POINT::default();
         unsafe { GetCursorPos(&mut pt).is_ok() && self.hot_zone().contains(pt.x, pt.y) }
@@ -1990,6 +3031,7 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_SETTINGCHANGE => {
+                crate::ui::hover::refresh_animations();
                 // Transparency effects switched on/off: glass or dense tint.
                 self.set_island_theme();
                 // The colours changed (the accent too): look again in a moment.
@@ -2020,7 +3062,51 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_APP_ANIM_DONE => {
-                self.finish_shrink();
+                if self.visual.is_current_anim(wparam) {
+                    self.finish_shrink(wparam.0 as u64);
+                }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == TIMER_STARTUP => {
+                self.run_startup_stage();
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == TIMER_DOCK => {
+                if !self.taskbar_synced {
+                    self.sync_taskbar_at_start();
+                }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == TIMER_REVEAL => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd()), TIMER_REVEAL);
+                }
+                if let Some(seq) = self.pending_reveal {
+                    self.reveal_closed_content(seq);
+                }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == TIMER_TITLE_PREVIEW => {
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd()), TIMER_TITLE_PREVIEW);
+                }
+                let now = Self::now_ms();
+                if self.title_preview.expire(now) {
+                    self.arm_title_marquee(None);
+                    self.refresh_rest();
+                    // It stays for the lyrics, which now take the title's place.
+                    if self.title_moves() {
+                        self.redraw();
+                    }
+                } else if let Some(rem) = self.title_preview.remaining_ms(now) {
+                    unsafe {
+                        SetTimer(Some(self.hwnd()), TIMER_TITLE_PREVIEW, rem, None);
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            WM_TIMER if wparam.0 == TIMER_TITLE_MARQUEE => {
+                self.title_tick();
                 Some(LRESULT(0))
             }
             WM_APP_FOREGROUND => {
@@ -2051,13 +3137,16 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_LBUTTONDOWN => {
+                self.cancel_hover_tab();
+                self.dragged_out = false;
                 let (x, y) = self.dip_from_lparam(lparam);
                 // A mouse may drag a tab; a finger swipes between them.
-                if self.size == SizeClass::Expanded && y < TAB_ROW_HEIGHT && !touch::from_finger() {
+                if self.size == SizeClass::Expanded && !self.panels[self.active].full_island() && y < TAB_ROW_HEIGHT && !touch::from_finger() {
                     if let Some(Action::SelectTab(id)) = hit_test(&self.hits, x, y).map(|h| h.action.clone()) {
                         self.tab_drag = Some((id, x, false));
                         self.press = None;
                         self.touch = None;
+                        self.redraw_tabs();
                         unsafe {
                             SetCapture(self.hwnd());
                         }
@@ -2229,7 +3318,12 @@ impl App {
             }
             WM_KEYDOWN if self.size == SizeClass::Expanded => {
                 let key = VIRTUAL_KEY(wparam.0 as u16);
+                let was_full = self.panels[self.active].full_island();
                 if self.with_active(|p, ctx| p.on_key(key, ctx)) {
+                    if self.panels[self.active].full_island() != was_full {
+                        self.glide = Default::default();
+                        self.glide_drawn = 0.0;
+                    }
                     self.redraw();
                 }
                 Some(LRESULT(0))
@@ -2239,7 +3333,9 @@ impl App {
             // Sideways (a tilted wheel, two fingers on a touchpad) goes from tab
             // to tab anywhere on the island: right is the next one.
             WM_MOUSEHWHEEL if self.size == SizeClass::Expanded => {
-                self.turn_tabs(((wparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                if !self.panels[self.active].full_island() {
+                    self.turn_tabs(((wparam.0 >> 16) & 0xFFFF) as i16 as i32);
+                }
                 Some(LRESULT(0))
             }
             WM_MOUSEWHEEL if self.size == SizeClass::Expanded => {
@@ -2249,7 +3345,7 @@ impl App {
                 let s = self.monitor.scale;
                 let (x, y) = ((sx - self.target_rect.left) as f32 / s, (sy - self.target_rect.top) as f32 / s);
                 // Over the tabs it goes from tab to tab: down is the next one.
-                if y < TAB_ROW_HEIGHT {
+                if !self.panels[self.active].full_island() && y < TAB_ROW_HEIGHT {
                     self.turn_tabs(-delta);
                     return Some(LRESULT(0));
                 }
@@ -2266,12 +3362,16 @@ impl App {
                         // Pages (months, Quick Controls' tiles) snap one by one.
                         self.glide.wheel_pages(delta, info.step, info.max(), crate::ui::glide::now_ms());
                     }
-                    self.start_glide();
+                    if self.glide.moving() {
+                        self.maybe_suppress_scroll_hover();
+                        self.start_glide();
+                    }
                     return Some(LRESULT(0));
                 }
                 if self.panels[self.active].on_wheel(delta) {
                     self.redraw();
                 }
+                self.glide_request();
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE if self.touch.is_some() => {
@@ -2287,25 +3387,35 @@ impl App {
                     if self.panels[self.active].on_wheel(notches) {
                         self.redraw();
                     }
+                    self.glide_request();
                 }
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE if self.press.is_some() => {
                 let (x, y) = self.dip_from_lparam(lparam);
                 if let Some((_, _, a)) = self.press.take_if(|(px, py, _)| (x - *px).hypot(y - *py) >= DRAG_START_DIP) {
+                    self.dragged_out = true;
                     self.panel_action(&a);
                 }
                 Some(LRESULT(0))
             }
             // Taken away (another window came up): no button-up follows.
             WM_CAPTURECHANGED => {
+                self.cancel_hover_tab();
+                let had_tab = self.tab_drag.is_some();
                 self.end_tab_drag();
+                if had_tab && self.size == SizeClass::Expanded {
+                    self.redraw_tabs();
+                }
                 if std::mem::take(&mut self.pressed_in) && self.with_active(|p, ctx| p.on_press_end(false, ctx)) {
                     self.redraw();
                 }
-                self.dragging = None;
+                if self.dragging.take().is_some() && self.with_active(|p, ctx| p.on_action(&Action::SeekDropped, ctx)) {
+                    self.redraw();
+                }
                 self.bar_drag = None;
                 self.press = None;
+                self.dragged_out = false;
                 // A finger kept the island open; with it gone, close as a
                 // pointer that left would.
                 if self.touch.take().is_some() && !self.cursor_inside() {
@@ -2330,29 +3440,91 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE => {
-                self.collapse_pending = false;
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd()), TIMER_COLLAPSE);
-                }
-                self.track_leave();
-                if self.size == SizeClass::Expanded && !touch::from_finger() {
-                    let (x, y) = self.dip_from_lparam(lparam);
-                    self.hover.set_pointer(Some((x, y)));
-                    self.apply_hover();
-                    // The pointer over a scrolling tab shows its bar.
-                    if self.scroll.is_some_and(|i| i.over(x, y)) && Self::now_ms().saturating_sub(self.bar_woke) > BAR_WAKE_MS {
-                        self.sync_scrollbar(self.scroll, true);
-                    }
-                }
-                Some(LRESULT(0))
-            }
-            WM_MOUSELEAVE => {
-                self.tracking_leave = false;
-                self.hover.set_pointer(None);
-                self.apply_hover();
-                self.schedule_collapse();
-                Some(LRESULT(0))
-            }
+             self.collapse_pending = false;
+             unsafe {
+                 let _ = KillTimer(Some(self.hwnd()), TIMER_COLLAPSE);
+             }
+             self.track_leave();
+             if self.size == SizeClass::Expanded && !touch::from_finger() {
+                 let (x, y) = self.dip_from_lparam(lparam);
+                 let hover_switch_allowed = match &mut self.open_hover_guard {
+                     Some(guard) => {
+                         if guard.check(x, y, Self::now_ms()) {
+                             self.open_hover_guard = None;
+                             true
+                         } else {
+                             false
+                         }
+                     }
+                     None => true,
+                 };
+                 let hovered_tab = if !self.panels[self.active].full_island() && hover_switch_allowed && y < TAB_ROW_HEIGHT {
+                     match hit_test(&self.hits, x, y).map(|h| h.action.clone()) {
+                         Some(Action::SelectTab(id)) => Some(id),
+                         _ => None,
+                     }
+                 } else {
+                     None
+                 };
+                 if let Some(id) = hovered_tab {
+                     if self.panels[self.active].id() == id {
+                         self.cancel_hover_tab();
+                     } else if self.hover_tab != Some(id) {
+                         self.hover_tab = Some(id);
+                         unsafe {
+                             SetTimer(Some(self.hwnd()), TIMER_HOVER_TAB, HOVER_TAB_MS, None);
+                         }
+                     }
+                 } else {
+                     self.cancel_hover_tab();
+                 }
+                 if self.scroll_hover_suppressed {
+                     let moved = self
+                         .scroll_anchor_pt
+                         .is_none_or(|(ax, ay)| (x - ax).hypot(y - ay) >= POINTER_WAKE_DIP);
+                     if moved {
+                         self.scroll_hover_suppressed = false;
+                         self.scroll_anchor_pt = None;
+                     }
+                 }
+                 self.panels[self.active].on_hover(x, y);
+                 self.hover.set_pointer(Some((x, y)));
+                 self.apply_hover();
+                 // The pointer over a scrolling tab shows its bar.
+                 if self.scroll.is_some_and(|i| i.over(x, y)) && Self::now_ms().saturating_sub(self.bar_woke) > BAR_WAKE_MS {
+                     self.sync_scrollbar(self.scroll, true);
+                 }
+             }
+             Some(LRESULT(0))
+         }
+         WM_MOUSELEAVE => {
+             self.tracking_leave = false;
+             self.scroll_hover_suppressed = false;
+             self.scroll_anchor_pt = None;
+             self.cancel_hover_tab();
+             self.hover.set_pointer(None);
+             self.apply_hover();
+             self.schedule_collapse();
+             Some(LRESULT(0))
+         }
+         WM_TIMER if wparam.0 == TIMER_HOVER_TAB => {
+             unsafe {
+                 let _ = KillTimer(Some(self.hwnd()), TIMER_HOVER_TAB);
+             }
+             if self.size == SizeClass::Expanded
+                 && self.open_hover_guard.is_none()
+                 && self.tab_drag.is_none()
+                 && self.dragging.is_none()
+                 && !self.pressed_in
+             {
+                 if let Some(id) = self.hover_tab.take() {
+                     self.select_tab(id);
+                 }
+             } else {
+                 self.hover_tab = None;
+             }
+             Some(LRESULT(0))
+         }
             WM_TIMER if wparam.0 == TIMER_COLLAPSE => {
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd()), TIMER_COLLAPSE);
@@ -2371,12 +3543,9 @@ impl App {
                 self.show_current_popup();
                 Some(LRESULT(0))
             }
-            WM_INPUT => {
-                if let Some(on) = sources::caps_lock_from_raw_input(lparam) {
-                    self.on_event(AppEvent::CapsLock(on));
-                }
-                // DefWindowProc must still run for WM_INPUT cleanup.
-                None
+            WM_APP_CAPS_LOCK => {
+                self.on_event(AppEvent::CapsLock(sources::caps_lock_state()));
+                Some(LRESULT(0))
             }
             WM_POWERBROADCAST => {
                 if let Some(b) = sources::brightness_from_broadcast(wparam, lparam) {
@@ -2405,6 +3574,7 @@ impl App {
             WM_LBUTTONUP => {
                 if self.tab_drag.is_some() {
                     // Saved before letting go, as with sliders below.
+                    let before = self.active;
                     let moved = self.end_tab_drag();
                     unsafe {
                         let _ = ReleaseCapture();
@@ -2412,6 +3582,9 @@ impl App {
                     if !moved {
                         let (x, y) = self.island_px(lparam);
                         self.on_click(x, y);
+                        if self.active == before && self.size == SizeClass::Expanded {
+                            self.redraw_tabs();
+                        }
                     } else if !self.cursor_inside() {
                         self.schedule_collapse();
                     }
@@ -2452,6 +3625,9 @@ impl App {
                     return Some(LRESULT(0));
                 }
                 self.press = None;
+                if std::mem::take(&mut self.dragged_out) {
+                    return Some(LRESULT(0));
+                }
                 if std::mem::take(&mut self.pressed_in) {
                     let redraw = self.with_active(|p, ctx| p.on_press_end(true, ctx));
                     unsafe {
@@ -2472,8 +3648,23 @@ impl App {
                 }
                 Some(LRESULT(0))
             }
-            // The tray icon's menu, also when that icon is hidden (#22).
+            // Right-click on an interactive panel item (e.g. clipboard full-island
+            // preview) takes priority; elsewhere opens the tray/app menu (#22).
             WM_RBUTTONUP => {
+                if self.size == SizeClass::Expanded {
+                    let (x, y) = self.dip_from_lparam(lparam);
+                    if let Some(hit) = hit_test(&self.hits, x, y).cloned() {
+                        let was_full = self.panels[self.active].full_island();
+                        if self.with_active(|p, ctx| p.on_right_click(&hit.action, ctx)) {
+                            if self.panels[self.active].full_island() != was_full {
+                                self.glide = Default::default();
+                                self.glide_drawn = 0.0;
+                            }
+                            self.redraw();
+                            return Some(LRESULT(0));
+                        }
+                    }
+                }
                 self.show_app_menu();
                 Some(LRESULT(0))
             }
@@ -2503,6 +3694,13 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        if let Some(p) = self.panels.get(self.active) {
+            save_last_tab(&last_tab_path(), p.id());
+        }
+        self.startup_stage.cancel();
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd()), TIMER_STARTUP);
+        }
         taskbar::shutdown();
         tools::convert::end();
         foreground::stop();
@@ -2510,11 +3708,27 @@ impl Drop for App {
         if let Some(h) = self.brightness.take() {
             sources::unregister_brightness(h);
         }
-        if !self.mutex.is_invalid() {
-            unsafe {
-                let _ = CloseHandle(self.mutex);
-            }
-        }
+    }
+}
+
+fn last_tab_path() -> std::path::PathBuf {
+    crate::config::data_dir().join("last_tab.json")
+}
+
+fn load_last_tab(path: &std::path::Path) -> Option<PanelId> {
+    let name: String = crate::kept::load(path);
+    if name.is_empty() {
+        return None;
+    }
+    PanelId::from_config_name(&name)
+}
+
+fn save_last_tab(path: &std::path::Path, id: PanelId) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = crate::kept::save(path, &id.config_name()) {
+        log::debug(&format!("last tab save failed: {e}"));
     }
 }
 
@@ -2553,17 +3767,16 @@ fn joined(half: &mut Option<u16>, unit: u16) -> Option<char> {
     char::decode_utf16(first.into_iter().chain([unit])).last()?.ok()
 }
 
-fn choose_monitor(cfg: &Config) -> Option<MonitorInfo> {
-    let list = monitors::enumerate();
+fn choose_monitor_from(cfg: &Config, list: &[MonitorInfo]) -> Option<MonitorInfo> {
     let cursor = monitors::cursor_monitor().map(|m| m.id);
-    monitors::pick_monitor(cfg.general.follow, cfg.general.fixed_monitor.as_deref(), cursor.as_deref(), &list).cloned()
+    monitors::pick_monitor(cfg.general.follow, cfg.general.fixed_monitor.as_deref(), cursor.as_deref(), list).cloned()
 }
 
 /// Opens config.toml in the default editor, creating an empty one if missing.
 fn open_settings_file() {
     let path = config::config_path();
     if !path.exists() {
-        let _ = std::fs::write(&path, "# PixelPerch settings. Empty = all defaults. See README for every option.\n");
+        let _ = std::fs::write(&path, "# Islet settings. Empty = all defaults. See README for every option.\n");
     }
     unsafe {
         ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_os_str()), None, None, SW_SHOWNORMAL);
@@ -2578,11 +3791,41 @@ fn colours_changed(lparam: LPARAM) -> bool {
     unsafe { windows::core::PCWSTR(lparam.0 as *const u16).to_string().is_ok_and(|s| s == "ImmersiveColorSet") }
 }
 
-/// Loads config at startup; on error returns defaults plus the error.
-pub fn load_startup_config() -> (Config, Option<config::ConfigError>) {
-    match config::parse(&read_config_text()) {
-        Ok(c) => (c, None),
-        Err(e) => (Config::default(), Some(e)),
+/// Loads config once at startup; returns `(config, raw_text, optional_error)`.
+pub fn load_startup_config() -> (Config, String, Option<config::ConfigError>) {
+    let text = read_config_text();
+    match config::parse(&text) {
+        Ok(c) => (c, text, None),
+        Err(e) => (Config::default(), text, Some(e)),
+    }
+}
+
+/// Staged post-first-frame initialization phases. Each stage executes at most
+/// once; quitting before completion cancels all remaining stages cleanly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupStage {
+    /// Waiting for the first compositor frame to commit before core shell init.
+    PendingCore,
+    /// Core shell init completed; waiting for the next turn before background sources.
+    PendingServices,
+    /// All deferred startup work completed (or cancelled on shutdown).
+    Done,
+}
+
+impl StartupStage {
+    /// Advances to the next stage and returns which stage should execute now,
+    /// or `None` once all stages have already run or been cancelled.
+    fn take_next(&mut self) -> Option<StartupStage> {
+        let current = *self;
+        *self = match current {
+            StartupStage::PendingCore => StartupStage::PendingServices,
+            StartupStage::PendingServices | StartupStage::Done => StartupStage::Done,
+        };
+        (current != StartupStage::Done).then_some(current)
+    }
+
+    fn cancel(&mut self) {
+        *self = StartupStage::Done;
     }
 }
 
@@ -2600,28 +3843,181 @@ fn held_open(until: Option<u64>, now: u64) -> bool {
     until.is_some_and(|t| now < t)
 }
 
-/// The tab to open with `active` last used, and whether the calendar stands
-/// in for Music: it does while nothing plays, until music is back.
-fn first_tab(active: usize, music: Option<usize>, calendar: Option<usize>, playing: bool, stood_in: bool) -> (usize, bool) {
-    match (music, calendar) {
-        (Some(m), Some(c)) if active == m && !playing => (c, true),
-        (Some(m), Some(c)) if active == c && playing && stood_in => (m, false),
-        _ => (active, stood_in),
+/// Tracks the brief closed-island track-title preview (`[island] music_title`).
+/// Shows `SizeClass::Music` for ~6 seconds when playback starts, resumes, or the
+/// track changes, then lets the island return smoothly to compact mode. If the
+/// track begins while the closed island cannot display the title (e.g. `Slim`,
+/// `Expanded`, `Hidden`, `paused`, or a popup), the preview stays `pending`
+/// until the closed island becomes visible in `Presence::Normal`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TitlePreview {
+    last_live: Option<(String, String)>,
+    shown_at: Option<u64>,
+    until: Option<u64>,
+    pending: bool,
+}
+
+impl TitlePreview {
+    fn sync(&mut self, live: Option<(&str, &str)>, now_ms: u64, enabled: bool, visible_now: bool) -> Option<u32> {
+        let Some((title, artist)) = live else {
+            self.last_live = None;
+            self.shown_at = None;
+            self.until = None;
+            self.pending = false;
+            return None;
+        };
+        // Browsers often emit Playing before the track title populates: wait
+        // until a non-empty title arrives so we never burn the preview on blank text.
+        if title.trim().is_empty() {
+            return None;
+        }
+        let same = self.last_live.as_ref().is_some_and(|(t, a)| t == title && a == artist);
+        if same {
+            if !enabled {
+                self.shown_at = None;
+                self.until = None;
+                self.pending = false;
+            }
+            return None;
+        }
+        self.last_live = Some((title.to_string(), artist.to_string()));
+        if !enabled {
+            self.shown_at = None;
+            self.until = None;
+            self.pending = false;
+            return None;
+        }
+        if visible_now {
+            self.pending = false;
+            self.shown_at = Some(now_ms);
+            self.until = Some(now_ms + TITLE_PREVIEW_MS);
+            Some(TITLE_PREVIEW_MS as u32)
+        } else {
+            self.shown_at = None;
+            self.until = None;
+            self.pending = true;
+            None
+        }
+    }
+
+    /// Queues a fresh preview for the currently playing track (e.g. when
+    /// collapsing from the expanded Music player back to the closed island),
+    /// without starting any countdown until the closed island is visible.
+    fn queue_preview(&mut self, live: Option<(&str, &str)>, enabled: bool) {
+        let Some((title, artist)) = live else {
+            return;
+        };
+        if !enabled || title.trim().is_empty() {
+            return;
+        }
+        self.last_live = Some((title.to_string(), artist.to_string()));
+        self.shown_at = None;
+        self.until = None;
+        self.pending = true;
+    }
+
+    fn activate_pending(&mut self, now_ms: u64) -> Option<u32> {
+        if !self.pending || self.last_live.is_none() {
+            return None;
+        }
+        self.pending = false;
+        self.shown_at = Some(now_ms);
+        self.until = Some(now_ms + TITLE_PREVIEW_MS);
+        Some(TITLE_PREVIEW_MS as u32)
+    }
+
+    fn trigger_now(&mut self, live: Option<(&str, &str)>, now_ms: u64, visible_now: bool) -> Option<u32> {
+        let (title, artist) = live?;
+        if title.trim().is_empty() {
+            return None;
+        }
+        self.last_live = Some((title.to_string(), artist.to_string()));
+        if visible_now {
+            self.pending = false;
+            self.shown_at = Some(now_ms);
+            self.until = Some(now_ms + TITLE_PREVIEW_MS);
+            Some(TITLE_PREVIEW_MS as u32)
+        } else {
+            self.shown_at = None;
+            self.until = None;
+            self.pending = true;
+            None
+        }
+    }
+
+    /// Gives a long title the `needs_ms` it takes to slide by; the time left
+    /// when that is more than it had.
+    fn extend(&mut self, needs_ms: u64, now_ms: u64) -> Option<u32> {
+        let end = self.shown_at? + needs_ms;
+        if self.until.is_none_or(|u| end <= u) {
+            return None;
+        }
+        self.until = Some(end);
+        self.remaining_ms(now_ms)
+    }
+
+    fn expire(&mut self, now_ms: u64) -> bool {
+        if self.until.is_some_and(|u| now_ms >= u) {
+            self.shown_at = None;
+            self.until = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn is_active(&self, now_ms: u64) -> bool {
+        self.until.is_some_and(|u| now_ms < u)
+    }
+
+    fn remaining_ms(&self, now_ms: u64) -> Option<u32> {
+        self.until.filter(|&u| now_ms < u).map(|u| (u - now_ms).max(1).min(u32::MAX as u64) as u32)
     }
 }
 
-/// What a click on the dock's battery opens.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ControlsAction {
-    /// The notch, on its Quick Controls tab.
-    Notch,
-    /// Windows' quick settings (Win+A).
-    WindowsQuickSettings,
+/// Suppresses hover-to-switch-tab right after the island opens so a stationary
+/// (or slightly jittering) cursor over the top-center trigger zone never
+/// accidentally selects another tab. Arms only once the entrance settle window
+/// has elapsed and the pointer has deliberately moved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct OpenHoverGuard {
+    opened_at: u64,
+    anchor: Option<(f32, f32)>,
+    left_tabs: bool,
 }
 
-/// `notch_can`: the notch has its Quick Controls tab and can open now.
-fn controls_action(notch_can: bool) -> ControlsAction {
-    if notch_can { ControlsAction::Notch } else { ControlsAction::WindowsQuickSettings }
+impl OpenHoverGuard {
+    fn new(opened_at: u64, anchor: Option<(f32, f32)>) -> Self {
+        let left_tabs = anchor.is_some_and(|(_, y)| y >= TAB_ROW_HEIGHT);
+        Self { opened_at, anchor, left_tabs }
+    }
+
+    /// Feeds a pointer position (island DIPs) at `now_ms`. Returns `true` once
+    /// hover-to-switch-tab should arm; `false` while it must stay suppressed.
+    fn check(&mut self, x: f32, y: f32, now_ms: u64) -> bool {
+        let (ax, ay) = *self.anchor.get_or_insert((x, y));
+        if y >= TAB_ROW_HEIGHT {
+            self.left_tabs = true;
+        }
+        if now_ms.saturating_sub(self.opened_at) < OPEN_HOVER_GUARD_MS {
+            return false;
+        }
+        self.left_tabs || (x - ax).hypot(y - ay) >= OPEN_HOVER_MOVE_DIP
+    }
+}
+
+/// What a click on the dock's battery or clock opens.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DockOpens {
+    /// The notch, on its own tab for that.
+    Notch,
+    /// Windows' flyout: quick settings (Win+A) or its calendar (Win+N).
+    Windows,
+}
+
+/// `notch_can`: the notch has that tab and can open now.
+fn dock_opens(notch_can: bool) -> DockOpens {
+    if notch_can { DockOpens::Notch } else { DockOpens::Windows }
 }
 
 /// The music's colour the island takes (`[music] tint`): closed only, so
@@ -2821,20 +4217,132 @@ mod tests {
     }
 
     #[test]
-    fn the_calendar_stands_in_for_silent_music_only() {
-        let (m, c) = (Some(0), Some(1));
-        assert_eq!(first_tab(0, m, c, false, false), (1, true));
-        assert_eq!(first_tab(1, m, c, true, true), (0, false));
-        // Picked by hand, it stays; other tabs always do.
-        assert_eq!(first_tab(1, m, c, true, false), (1, false));
-        assert_eq!(first_tab(4, m, c, false, false), (4, false));
-        assert_eq!(first_tab(0, m, None, false, false), (0, false));
+    fn opening_hover_guard_blocks_stationary_cursor_and_arms_after_settle_and_move() {
+        let mut g = OpenHoverGuard::new(1_000, Some((300.0, 18.0)));
+        // During the entrance guard period, neither resting nor moving arms hover switching.
+        assert!(!g.check(300.0, 18.0, 1_010));
+        assert!(!g.check(320.0, 18.0, 1_000 + OPEN_HOVER_GUARD_MS - 1));
+        // After the settle window, a stationary or slightly jittering cursor stays guarded.
+        assert!(!g.check(300.0, 18.0, 1_000 + OPEN_HOVER_GUARD_MS));
+        assert!(!g.check(305.0, 20.0, 1_500));
+        // Deliberate pointer movement beyond threshold arms hover switching.
+        assert!(g.check(300.0 + OPEN_HOVER_MOVE_DIP, 18.0, 1_510));
+    }
+
+    #[test]
+    fn opening_hover_guard_arms_after_leaving_tab_row_and_returning() {
+        let mut g = OpenHoverGuard::new(2_000, Some((300.0, 18.0)));
+        // Moving down into the panel body records that the pointer left the tab row.
+        assert!(!g.check(300.0, TAB_ROW_HEIGHT + 20.0, 2_080));
+        // Returning even to the exact original tab coordinate arms once settled.
+        assert!(g.check(300.0, 18.0, 2_000 + OPEN_HOVER_GUARD_MS));
+    }
+
+    #[test]
+    fn opening_hover_guard_latches_anchor_when_initial_cursor_is_unavailable() {
+        let mut g = OpenHoverGuard::new(3_000, None);
+        assert!(!g.check(250.0, 16.0, 3_000 + OPEN_HOVER_GUARD_MS));
+        assert!(!g.check(254.0, 16.0, 3_400));
+        assert!(g.check(250.0 + OPEN_HOVER_MOVE_DIP, 16.0, 3_420));
+    }
+
+    #[test]
+    fn title_preview_starts_once_per_track_and_expires_after_six_seconds() {
+        let mut p = TitlePreview::default();
+        // Empty initial title from browser GSMTC does not burn the preview.
+        assert_eq!(p.sync(Some(("", "")), 500, true, true), None);
+        assert!(!p.is_active(500));
+        // Playback starts with real title: preview arms for 6 seconds.
+        assert_eq!(p.sync(Some(("Song A", "Artist")), 1_000, true, true), Some(TITLE_PREVIEW_MS as u32));
+        assert!(p.is_active(1_000));
+        assert!(p.is_active(6_999));
+        // Unrelated media updates for the same track do not restart the timer.
+        assert_eq!(p.sync(Some(("Song A", "Artist")), 3_000, true, true), None);
+        // Expires at 6 seconds and stays collapsed on subsequent same-track updates.
+        assert!(!p.expire(6_999));
+        assert!(p.expire(7_000));
+        assert!(!p.is_active(7_000));
+        assert_eq!(p.sync(Some(("Song A", "Artist")), 9_000, true, true), None);
+        assert!(!p.is_active(9_000));
+        // Rapid track changes restart the 6-second preview cleanly.
+        assert_eq!(p.sync(Some(("Song B", "Artist")), 10_000, true, true), Some(TITLE_PREVIEW_MS as u32));
+        assert_eq!(p.sync(Some(("Song C", "Artist")), 11_500, true, true), Some(TITLE_PREVIEW_MS as u32));
+        assert!(p.is_active(17_499));
+        // Pause clears preview; resume triggers a fresh preview.
+        assert_eq!(p.sync(None, 12_000, true, true), None);
+        assert!(!p.is_active(12_000));
+        assert_eq!(p.sync(Some(("Song C", "Artist")), 15_000, true, true), Some(TITLE_PREVIEW_MS as u32));
+        assert!(p.is_active(20_999));
+    }
+
+    #[test]
+    fn a_long_title_is_shown_until_it_has_slid_by() {
+        let mut p = TitlePreview::default();
+        p.sync(Some(("A very long title", "Artist")), 1_000, true, true);
+        assert_eq!(p.extend(5_000, 1_100), None, "it never gets less");
+        assert_eq!(p.extend(9_000, 1_100), Some(8_900));
+        assert_eq!(p.extend(9_000, 1_200), None, "once is enough");
+        assert!(p.is_active(9_999) && p.expire(10_000));
+    }
+
+    #[test]
+    fn title_preview_defers_while_closed_island_is_not_visible() {
+        let mut p = TitlePreview::default();
+        // Playback begins while browser is maximised (Slim) or island is Expanded.
+        assert_eq!(p.sync(Some(("Song D", "Artist")), 1_000, true, false), None);
+        assert!(!p.is_active(1_000));
+        // 15 seconds pass before returning to desktop: preview was not burned invisibly.
+        assert_eq!(p.activate_pending(16_000), Some(TITLE_PREVIEW_MS as u32));
+        assert!(p.is_active(16_000));
+        assert!(p.is_active(21_999));
+        // Second call does not double-activate.
+        assert_eq!(p.activate_pending(17_000), None);
+    }
+
+    #[test]
+    fn returning_from_expanded_music_rearms_preview_repeatedly_and_respects_deferral() {
+        let mut p = TitlePreview::default();
+        // Initial playback shows preview once and expires at 6 s.
+        assert_eq!(p.sync(Some(("Song E", "Artist")), 1_000, true, true), Some(TITLE_PREVIEW_MS as u32));
+        assert!(p.expire(7_000));
+        assert!(!p.is_active(7_000));
+        // Unrelated updates on the same track stay compact.
+        assert_eq!(p.sync(Some(("Song E", "Artist")), 9_000, true, true), None);
+        assert!(!p.is_active(9_000));
+        // User opens expanded Music player and collapses back to visible closed island -> fresh 6 s preview.
+        p.queue_preview(Some(("Song E", "Artist")), true);
+        assert_eq!(p.activate_pending(10_000), Some(TITLE_PREVIEW_MS as u32));
+        assert!(p.is_active(10_000));
+        assert!(p.is_active(15_999));
+        assert!(p.expire(16_000));
+        assert!(!p.is_active(16_000));
+        // Repeating the open/close cycle arms a fresh preview again even on the same track.
+        p.queue_preview(Some(("Song E", "Artist")), true);
+        // If closing into Slim/Hidden, it stays pending rather than burning invisibly, then activates when visible.
+        assert!(!p.is_active(20_000));
+        assert_eq!(p.activate_pending(25_000), Some(TITLE_PREVIEW_MS as u32));
+        assert!(p.is_active(25_000));
+        assert!(p.is_active(30_999));
+        assert!(p.expire(31_000));
+        // Paused playback does not queue a stale preview.
+        p.sync(None, 32_000, true, true);
+        p.queue_preview(None, true);
+        assert_eq!(p.activate_pending(33_000), None);
+    }
+
+    #[test]
+    fn reopening_preserves_the_last_selected_tab_including_music() {
+        let ids = [PanelId::Music, PanelId::Calendar, PanelId::Controls];
+        // No notification popup: every active tab index (including Music at 0) stays intact.
+        for active in 0..ids.len() {
+            assert_eq!(tab_on_open(None, &ids, active), active);
+        }
     }
 
     #[test]
     fn battery_opens_the_notch_tab_or_windows_quick_settings() {
-        assert_eq!(controls_action(true), ControlsAction::Notch);
-        assert_eq!(controls_action(false), ControlsAction::WindowsQuickSettings);
+        assert_eq!(dock_opens(true), DockOpens::Notch);
+        assert_eq!(dock_opens(false), DockOpens::Windows);
     }
 
     #[test]
@@ -2849,6 +4357,26 @@ mod tests {
     }
 
     #[test]
+    fn startup_stages_run_in_order_once_and_cancel_cleanly_on_shutdown() {
+        let mut s = StartupStage::PendingCore;
+        assert_eq!(s.take_next(), Some(StartupStage::PendingCore));
+        assert_eq!(s, StartupStage::PendingServices);
+        assert_eq!(s.take_next(), Some(StartupStage::PendingServices));
+        assert_eq!(s, StartupStage::Done);
+        // Subsequent fires are guaranteed no-ops.
+        assert_eq!(s.take_next(), None);
+        assert_eq!(s.take_next(), None);
+
+        // Early shutdown before Stage A or Stage B cancels all remaining work.
+        let mut early = StartupStage::PendingCore;
+        early.cancel();
+        assert_eq!(early.take_next(), None);
+        let mut mid = StartupStage::PendingServices;
+        mid.cancel();
+        assert_eq!(mid.take_next(), None);
+    }
+
+    #[test]
     fn slim_line_redraws_when_the_music_colour_changes() {
         let (a, b) = (Some(Rgba(1, 2, 3, 255)), Some(Rgba(9, 9, 9, 255)));
         assert!(needs_redraw(SizeClass::Slim, true, a, b));
@@ -2856,6 +4384,43 @@ mod tests {
         assert!(!needs_redraw(SizeClass::Slim, true, a, a));
         assert!(needs_redraw(SizeClass::Collapsed, true, a, a));
         assert!(!needs_redraw(SizeClass::Expanded, false, a, b));
+    }
+
+    #[test]
+    fn last_selected_tab_persists_across_restarts() {
+        let f = crate::kept::test_file("last-tab");
+        let _ = std::fs::remove_file(&f);
+        assert_eq!(load_last_tab(&f), None);
+        save_last_tab(&f, PanelId::Clipboard);
+        assert_eq!(load_last_tab(&f), Some(PanelId::Clipboard));
+        save_last_tab(&f, PanelId::Music);
+        assert_eq!(load_last_tab(&f), Some(PanelId::Music));
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    #[ignore = "a picture for the README"]
+    fn picture_closed_title_and_lyrics() {
+        use crate::ui::painter::shot;
+        let theme = crate::config::Theme::default();
+        let live = |line: &str| crate::panels::Live {
+            art: None,
+            color: theme.accent,
+            playing: true,
+            title: "Evening over the hills, the long version from the summer tour".into(),
+            artist: "The Paper Lanterns".into(),
+            sung: Some(crate::panels::Sung { line: line.into(), age_ms: 1_000, next_ms: None }),
+        };
+        let full = RectF { x: 0.0, y: 0.0, w: 350.0, h: 34.0 };
+        let area = live_title_area(full);
+        shot::take("pill-title", 350, 34, |p| {
+            draw_live_title(p, area, &live(""), &theme, true);
+        });
+        for (name, line) in [("short", "And the lights come on below"), ("long", "And the lights come on below, one by one by one, until the whole valley is awake")] {
+            shot::take(&format!("pill-sung-{name}"), 350, 34, |p| {
+                draw_sung(p, area, live(line).sung.as_ref().unwrap(), &theme, true);
+            });
+        }
     }
 
     #[test]

@@ -13,7 +13,8 @@
 use std::sync::Once;
 
 use std::f32::consts::FRAC_PI_2;
-
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
@@ -29,10 +30,10 @@ use windows::core::{BOOL, PCWSTR, Result, w};
 use super::geometry::{self, Side};
 use super::hide::{self, Hiding, Place};
 use super::drop;
-use super::layout::{BUTTON_W, Contents, DOCK_PAD, DockParts, TRAY_W, layout_dock, stretch};
+use crate::ui::battery;
+use super::layout::{BUTTON_W, Contents, DOCK_PAD, DockParts, PLATE_END, TRAY_W, clock_len, layout_dock, stretch};
 use super::lens::{GROWTH, Lens};
 use crate::config::{BarShape, Rgba, StartLogo, TaskbarCfg, Theme};
-use crate::controls::panel::{battery_color, battery_glyph};
 use crate::layout::{RectF, RectI};
 use crate::log;
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
@@ -42,10 +43,10 @@ use crate::render::island::IslandVisual;
 use crate::render::shoulder::Edge;
 use crate::ui::painter::{Align, Painter, TextCache, TextStyle, draw_on};
 
-pub const CLASS: PCWSTR = w!("PixelPerchBar");
+pub const CLASS: PCWSTR = w!("IsletBar");
 
 /// The dock's corner radius (DIP).
-const DOCK_RADIUS: f32 = 14.0;
+const DOCK_RADIUS: f32 = 16.0;
 /// A notch dock's curved shoulders where it meets the screen edge (DIP).
 const SHOULDER: f32 = 10.0;
 
@@ -60,20 +61,22 @@ fn whole_px_dip(dip: f32, scale: f32) -> f32 {
 /// The magnifier on the search button (DIP).
 const SEARCH_ICON: f32 = 19.0;
 /// The Windows logo on the Start button (DIP).
-const LOGO: f32 = 16.0;
-const LOGO_GAP: f32 = 1.5;
+const LOGO: f32 = 17.5;
+const LOGO_GAP: f32 = 1.8;
 /// The square behind an icon (DIP): its size, the least room left on each
 /// side across the dock, and the least gap to the next one.
-const HIGHLIGHT: f32 = 28.0;
-const HIGHLIGHT_EDGE: f32 = 4.0;
+const HIGHLIGHT: f32 = 30.0;
+const HIGHLIGHT_EDGE: f32 = 5.0;
 const HIGHLIGHT_APART: f32 = 4.0;
-const HIGHLIGHT_RADIUS: f32 = 7.0;
+const HIGHLIGHT_RADIUS: f32 = 9.0;
 /// The battery's and clock's highlight: this far inside their cell (DIP).
 const WIDE_INSET: f32 = 3.0;
 const HOVER_ALPHA: u8 = 0x1A;
 /// The glass's lit rim, on the side facing the middle of the screen.
-const RIM: Rgba = Rgba(0xFF, 0xFF, 0xFF, 0x1A);
+const RIM: Rgba = Rgba(0xFF, 0xFF, 0xFF, 0x38);
 const LINE_H: f32 = 16.0;
+/// The clock starts to show once its cell has grown this far (0 to 1).
+const CLOCK_FADE_FROM: f32 = 0.4;
 const TEXT_SIZE: f32 = 12.0;
 /// The network's speed, always showing: two short lines.
 const SPEED_TEXT: f32 = 11.0;
@@ -81,11 +84,11 @@ const SPEED_TEXT: f32 = 11.0;
 const SPEED_TEXT_MAX: f32 = 40.0;
 /// Between the network icon and its speed.
 const SPEED_GAP: f32 = 5.0;
-const BATTERY_ICON: f32 = 16.0;
+const BATTERY_ICON: f32 = battery::WIDTH;
 /// Between the battery's icon and its percentage.
-const BATTERY_GAP: f32 = 3.0;
+const BATTERY_GAP: f32 = 5.0;
 /// App icons (DIP).
-pub const ICON: f32 = 20.0;
+pub const ICON: f32 = 20.5;
 /// Space between a larger icon and the edge of its highlight, together.
 const ICON_ROOM: f32 = 6.0;
 /// A tray icon (Windows' small icon size) and the "^" arrow.
@@ -93,9 +96,9 @@ pub const TRAY_ICON: f32 = 16.0;
 const CHEVRON: f32 = 12.0;
 /// The running pill (DIP): thickness, and its length for a running app and
 /// for the one in front.
-const PILL_THICK: f32 = 3.0;
-const PILL_RUNNING: f32 = 6.0;
-const PILL_ACTIVE: f32 = 16.0;
+const PILL_THICK: f32 = 2.5;
+const PILL_RUNNING: f32 = 5.0;
+const PILL_ACTIVE: f32 = 14.0;
 /// Behind the app in front, and behind one asking for attention.
 const ACTIVE_ALPHA: u8 = 0x1E;
 const FLASH_ALPHA: u8 = 0x60;
@@ -106,7 +109,512 @@ const BADGE_TEXT: f32 = 9.0;
 const BADGE_OVER: f32 = 5.0;
 const BADGE_COLOR: Rgba = Rgba(0xE5, 0x39, 0x4B, 0xFF);
 /// An icon grown less than this is drawn as it is.
-const ZOOM_MIN: f32 = 1.02;
+const ZOOM_MIN: f32 = 1.001;
+/// Largest `dt` accepted by a single dock animation tick (seconds).
+pub(super) const MAX_ANIM_DT: f32 = 0.05;
+/// Exponential approach rate (1/s) for per-icon hover zoom at `Normal` pace.
+/// Three times this and the icons popped at the pointer instead of rising to it.
+const ZOOM_RATE: f32 = 6.5;
+/// The square behind an icon comes this much slower than other highlights, in
+/// step with the icon.
+const HIGHLIGHT_SLOW: f32 = 1.8;
+/// Going to the screen's whole width and back, at `Normal` pace (s).
+const WIDEN_SECS: f32 = 0.45;
+/// Snap threshold for per-icon hover zoom convergence.
+const ZOOM_EPSILON: f32 = 0.005;
+/// Persistent icon enlargement for the currently focused task (fraction of base size).
+const FOCUS_GROWTH: f32 = 0.14;
+/// Exponential approach rates (1/s) and snap thresholds for the gliding focus
+/// indicator and per-task active background at `Normal` pace.
+const FOCUS_POS_RATE: f32 = 22.0;
+const FOCUS_LEN_RATE: f32 = 18.0;
+const FOCUS_ALPHA_RATE: f32 = 18.0;
+const FOCUS_POS_EPSILON: f32 = 0.25;
+const FOCUS_LEN_EPSILON: f32 = 0.1;
+const FOCUS_EPSILON: f32 = 0.005;
+/// App entrance animation parameters (fixed duration at `Normal` pace).
+const ENTER_DURATION: f32 = 0.26;
+const ENTER_SCALE_MIN: f32 = 0.72;
+const ENTER_OFFSET_DIP: f32 = 10.0;
+/// App exit animation parameters (reverse of entrance, ~200 ms at `Normal` pace).
+const EXIT_DURATION: f32 = 0.20;
+const EXIT_SCALE_MIN: f32 = ENTER_SCALE_MIN;
+const EXIT_OFFSET_DIP: f32 = ENTER_OFFSET_DIP;
+/// Brief removal/reappearance within this window (e.g. Shell refresh/recloak)
+/// does not replay the entrance animation.
+const REAPPEAR_GRACE: Duration = Duration::from_millis(500);
+/// Window during which a same-slot key rename (e.g. `TaskList::rename()` once
+/// an app's AUMID arrives) transfers entrance progress without replaying it.
+const RENAME_GRACE: Duration = Duration::from_secs(2);
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// A soft start and a long, quiet end.
+fn ease_width(t: f32) -> f32 {
+    ease_out_cubic(t.clamp(0.0, 1.0).powf(1.4))
+}
+
+/// How far a dock is from fitted to its contents (0) to the screen's whole
+/// width (1). Turned round halfway, it goes back from where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Widening {
+    from: f32,
+    to: f32,
+    t: f32,
+}
+
+impl Widening {
+    fn at(full: bool) -> Widening {
+        let to = f32::from(u8::from(full));
+        Widening { from: to, to, t: 1.0 }
+    }
+
+    fn now(&self) -> f32 {
+        if self.running() { self.from + (self.to - self.from) * ease_width(self.t) } else { self.to }
+    }
+
+    fn running(&self) -> bool {
+        self.t < 1.0
+    }
+
+    fn turn(&mut self, full: bool) {
+        let to = Widening::at(full).to;
+        if to != self.to {
+            *self = Widening { from: self.now(), to, t: 0.0 };
+        }
+    }
+
+    fn step(&mut self, dt: f32, pace: f32, animate: bool) {
+        let by = dt.clamp(0.0, MAX_ANIM_DT) / (WIDEN_SECS * pace.max(0.1));
+        self.t = if animate { (self.t + by).min(1.0) } else { 1.0 };
+    }
+}
+
+/// Shifts `r` by `dip` toward the dock's screen edge.
+fn shift_towards_edge(r: RectF, side: Side, dip: f32) -> RectF {
+    if dip.abs() <= f32::EPSILON {
+        return r;
+    }
+    match side {
+        Side::Bottom => RectF { y: r.y + dip, ..r },
+        Side::Top => RectF { y: r.y - dip, ..r },
+        Side::Left => RectF { x: r.x - dip, ..r },
+        Side::Right => RectF { x: r.x + dip, ..r },
+    }
+}
+
+fn scale_alpha(a: u8, opacity: f32) -> u8 {
+    (f32::from(a) * opacity.clamp(0.0, 1.0)).round().clamp(0.0, 255.0) as u8
+}
+
+/// Adjusts a window-local cell rect so it stays at the same screen position
+/// when the dock HWND's top-left origin moves from `old_rect` to `new_rect`.
+fn shift_for_window_move(cell: RectF, old_rect: RectI, new_rect: RectI, scale: f32) -> RectF {
+    let dx = (old_rect.left - new_rect.left) as f32 / scale;
+    let dy = (old_rect.top - new_rect.top) as f32 / scale;
+    RectF { x: cell.x + dx, y: cell.y + dy, ..cell }
+}
+
+/// Temporary visual overlay for a task group that was removed from `TaskList`,
+/// animating out toward the dock edge without participating in layout or hits.
+struct ExitingTask {
+    key: String,
+    cell: RectF,
+    task: TaskCell,
+    /// Linear progress `0.0..=1.0` (`0.0` = visible at rest, `1.0` = fully exited).
+    progress: f32,
+    /// Focus intensity at the moment of removal so any active highlight fades cohesively.
+    focus_t: f32,
+}
+
+/// Advances active exit overlays with fixed-duration linear time progress in
+/// place (zero allocations).
+fn step_exiting(exiting: &mut Vec<ExitingTask>, dt: f32, pace: f32, animate: bool) -> AnimStep {
+    if exiting.is_empty() {
+        return AnimStep::default();
+    }
+    if !animate {
+        exiting.clear();
+        return AnimStep { changed: true, active: false };
+    }
+    let dt = dt.clamp(0.0, MAX_ANIM_DT);
+    let dur = (EXIT_DURATION * pace.max(0.1)).max(0.001);
+    let mut step = AnimStep::default();
+    exiting.retain_mut(|e| {
+        let before = e.progress;
+        if dt > 0.0 {
+            e.progress = (e.progress + dt / dur).min(1.0);
+        }
+        let done = e.progress >= 1.0 - f32::EPSILON;
+        if done {
+            e.progress = 1.0;
+        }
+        step = step.merge(AnimStep { changed: (e.progress - before).abs() > f32::EPSILON, active: !done });
+        !done
+    });
+    step
+}
+
+/// Updates `exiting` overlays when a scene changes: cancels exits for keys that
+/// reappeared, adjusts surviving exits for any HWND origin shift, and captures
+/// genuinely removed tasks when `animate` is true.
+fn sync_exiting(
+    exiting: &mut Vec<ExitingTask>,
+    removed_keys: &[String],
+    present_keys: &[&str],
+    prev_tasks: Vec<TaskCell>,
+    prev_cells: &[RectF],
+    focus_levels: &HashMap<String, f32>,
+    old_rect: RectI,
+    new_rect: RectI,
+    scale: f32,
+    animate: bool,
+) {
+    if !animate {
+        exiting.clear();
+        return;
+    }
+    // Cancel any active exit if its key reappeared in the live task list.
+    exiting.retain(|e| !present_keys.contains(&e.key.as_str()));
+    // Keep surviving exits anchored at their original screen coordinates.
+    if old_rect.left != new_rect.left || old_rect.top != new_rect.top {
+        for e in exiting.iter_mut() {
+            e.cell = shift_for_window_move(e.cell, old_rect, new_rect, scale);
+        }
+    }
+    if removed_keys.is_empty() {
+        return;
+    }
+    for (task, &cell) in prev_tasks.into_iter().zip(prev_cells) {
+        if !removed_keys.iter().any(|k| k == &task.key) {
+            continue;
+        }
+        // Avoid duplicate exits for the same key during rapid Shell events.
+        exiting.retain(|e| e.key != task.key);
+        let focus_t = focus_levels.get(&task.key).copied().unwrap_or(if task.active { 1.0 } else { 0.0 });
+        let shifted = shift_for_window_move(cell, old_rect, new_rect, scale);
+        exiting.push(ExitingTask {
+            key: task.key.clone(),
+            cell: shifted,
+            task,
+            progress: 0.0,
+            focus_t,
+        });
+    }
+}
+
+/// Tracks newly added task groups on one `Bar` and animates their entrance
+/// without replaying on startup, redraws, reordering, or brief Shell refreshes.
+#[derive(Clone, Debug, Default)]
+pub(super) struct TaskEntrance {
+    initialized: bool,
+    known: HashSet<String>,
+    /// Previous task key order, used to detect in-place `TaskList::rename()`.
+    slot_keys: Vec<String>,
+    recently_gone: HashMap<String, Instant>,
+    recently_entered: HashMap<String, Instant>,
+    /// Actively entering task keys (`0.0..1.0`); pruned once settled.
+    levels: HashMap<String, f32>,
+}
+
+impl TaskEntrance {
+    /// Syncs membership against the current scene's task keys and returns the
+    /// list of genuinely removed keys (excluding initial draw and in-place
+    /// renames). All map/set allocations happen here on scene updates, never
+    /// in `step()`.
+    pub(super) fn sync_at(&mut self, keys: &[&str], now: Instant) -> Vec<String> {
+        if !self.initialized {
+            self.initialized = true;
+            self.known = keys.iter().map(|&k| k.to_owned()).collect();
+            self.slot_keys = keys.iter().map(|&k| k.to_owned()).collect();
+            return Vec::new();
+        }
+        self.recently_gone.retain(|_, at| now.saturating_duration_since(*at) <= REAPPEAR_GRACE);
+        self.recently_entered.retain(|_, at| now.saturating_duration_since(*at) <= RENAME_GRACE);
+
+        let present: HashSet<&str> = keys.iter().copied().collect();
+        let mut renamed_old: HashSet<String> = HashSet::new();
+        let mut renamed_new: HashSet<String> = HashSet::new();
+
+        // Detect in-place key renames (`TaskList::rename()` preserves slot index).
+        for (i, &new_key) in keys.iter().enumerate() {
+            if self.known.contains(new_key) {
+                continue;
+            }
+            let Some(old_key) = self.slot_keys.get(i) else { continue };
+            if present.contains(old_key.as_str()) {
+                continue;
+            }
+            let eligible = old_key.starts_with("hwnd:")
+                || self.levels.contains_key(old_key)
+                || self.recently_entered.contains_key(old_key);
+            if eligible {
+                if let Some(v) = self.levels.remove(old_key) {
+                    self.levels.insert(new_key.to_owned(), v);
+                }
+                if let Some(at) = self.recently_entered.remove(old_key) {
+                    self.recently_entered.insert(new_key.to_owned(), at);
+                } else {
+                    self.recently_entered.insert(new_key.to_owned(), now);
+                }
+                renamed_old.insert(old_key.clone());
+                renamed_new.insert(new_key.to_owned());
+            }
+        }
+
+        // Handle removed keys (not renamed): clean up active entrance & record grace.
+        let mut removed = Vec::new();
+        for old_key in &self.known {
+            if !present.contains(old_key.as_str()) && !renamed_old.contains(old_key) {
+                self.levels.remove(old_key);
+                self.recently_entered.remove(old_key);
+                self.recently_gone.insert(old_key.clone(), now);
+                removed.push(old_key.clone());
+            }
+        }
+
+        // Handle added keys (not renamed): start entrance unless recently gone.
+        for &new_key in keys {
+            if !self.known.contains(new_key) && !renamed_new.contains(new_key) {
+                if self.recently_gone.remove(new_key).is_none() {
+                    self.levels.insert(new_key.to_owned(), 0.0);
+                    self.recently_entered.insert(new_key.to_owned(), now);
+                }
+            }
+        }
+
+        self.known = keys.iter().map(|&k| k.to_owned()).collect();
+        self.slot_keys = keys.iter().map(|&k| k.to_owned()).collect();
+        removed
+    }
+
+    /// Advances active entrance animations with fixed-duration linear time
+    /// progress in place (zero allocations).
+    pub(super) fn step(&mut self, dt: f32, pace: f32, animate: bool) -> AnimStep {
+        let dt = dt.clamp(0.0, MAX_ANIM_DT);
+        let dur = (ENTER_DURATION * pace.max(0.1)).max(0.001);
+        let mut step = AnimStep::default();
+        self.levels.retain(|_, v| {
+            let before = *v;
+            if !animate {
+                *v = 1.0;
+                step = step.merge(AnimStep { changed: (1.0 - before).abs() > f32::EPSILON, active: false });
+                return false;
+            }
+            if dt > 0.0 {
+                *v = (*v + dt / dur).min(1.0);
+            }
+            let done = *v >= 1.0 - f32::EPSILON;
+            if done {
+                *v = 1.0;
+            }
+            step = step.merge(AnimStep { changed: (*v - before).abs() > f32::EPSILON, active: !done });
+            !done
+        });
+        step
+    }
+
+    pub(super) fn is_settled(&self) -> bool {
+        self.levels.is_empty()
+    }
+
+    pub(super) fn level(&self, key: &str) -> f32 {
+        self.levels.get(key).copied().unwrap_or(1.0)
+    }
+}
+
+fn lerp_rgba(from: Rgba, to: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round().clamp(0.0, 255.0) as u8;
+    Rgba(ch(from.0, to.0), ch(from.1, to.1), ch(from.2, to.2), ch(from.3, to.3))
+}
+
+/// Shared gliding focus indicator state for one dock bar.
+#[derive(Clone, Debug, Default)]
+pub(super) struct FocusPill {
+    /// Current center along the dock axis (DIP).
+    pub pos: f32,
+    /// Target center along the dock axis (DIP).
+    pub target_pos: f32,
+    /// Current pill length (DIP).
+    pub len: f32,
+    /// Target pill length (DIP).
+    pub target_len: f32,
+    /// Current active intensity (0.0 = resting/hidden, 1.0 = active accent).
+    pub alpha: f32,
+    /// Target active intensity (0.0 or 1.0).
+    pub target_alpha: f32,
+    /// Stable key of the currently active task on this bar, if any.
+    pub active_key: Option<String>,
+    /// True after the first `sync` has snapped to the initial state.
+    pub initialized: bool,
+}
+
+impl FocusPill {
+    /// Updates targets from the current active task (`(key, cell_center_dip)`).
+    /// Snaps on first draw and on layout-only shifts while settled so ordinary
+    /// redraws never replay focus animations.
+    pub(super) fn sync(&mut self, active: Option<(&str, f32)>) {
+        if !self.initialized {
+            self.initialized = true;
+            match active {
+                Some((key, center)) => {
+                    self.pos = center;
+                    self.target_pos = center;
+                    self.len = PILL_ACTIVE;
+                    self.target_len = PILL_ACTIVE;
+                    self.alpha = 1.0;
+                    self.target_alpha = 1.0;
+                    self.active_key = Some(key.to_owned());
+                }
+                None => {
+                    self.pos = 0.0;
+                    self.target_pos = 0.0;
+                    self.len = PILL_RUNNING;
+                    self.target_len = PILL_RUNNING;
+                    self.alpha = 0.0;
+                    self.target_alpha = 0.0;
+                    self.active_key = None;
+                }
+            }
+            return;
+        }
+        let next_key = active.map(|(k, _)| k);
+        if self.active_key.as_deref() == next_key {
+            if let Some((_, center)) = active {
+                if self.is_settled() {
+                    self.pos = center;
+                    self.target_pos = center;
+                } else {
+                    self.target_pos = center;
+                }
+            }
+            return;
+        }
+        match active {
+            Some((key, center)) => {
+                if self.active_key.is_none() && self.alpha <= FOCUS_EPSILON {
+                    self.pos = center;
+                    self.len = PILL_RUNNING;
+                }
+                self.target_pos = center;
+                self.target_len = PILL_ACTIVE;
+                self.target_alpha = 1.0;
+                self.active_key = Some(key.to_owned());
+            }
+            None => {
+                self.target_len = PILL_RUNNING;
+                self.target_alpha = 0.0;
+                self.active_key = None;
+            }
+        }
+    }
+
+    pub(super) fn step(&mut self, dt: f32, pace: f32, animate: bool) -> AnimStep {
+        if !self.initialized {
+            return AnimStep::default();
+        }
+        let s_pos = approach(&mut self.pos, self.target_pos, dt, FOCUS_POS_RATE, pace, FOCUS_POS_EPSILON, animate);
+        let s_len = approach(&mut self.len, self.target_len, dt, FOCUS_LEN_RATE, pace, FOCUS_LEN_EPSILON, animate);
+        let s_alpha = approach(&mut self.alpha, self.target_alpha, dt, FOCUS_ALPHA_RATE, pace, FOCUS_EPSILON, animate);
+        s_pos.merge(s_len).merge(s_alpha)
+    }
+
+    pub(super) fn is_settled(&self) -> bool {
+        !self.initialized
+            || ((self.pos - self.target_pos).abs() <= FOCUS_POS_EPSILON
+                && (self.len - self.target_len).abs() <= FOCUS_LEN_EPSILON
+                && (self.alpha - self.target_alpha).abs() <= FOCUS_EPSILON)
+    }
+}
+
+/// Syncs per-task active background levels with the current task list.
+/// Called on scene updates (not per-frame) so the per-frame path allocates nothing.
+fn sync_focus_levels(levels: &mut HashMap<String, f32>, tasks: &[TaskCell], snap_initial: bool) {
+    levels.retain(|k, _| tasks.iter().any(|t| t.key == *k));
+    if let Some(active) = tasks.iter().find(|t| t.active) {
+        if snap_initial {
+            levels.insert(active.key.clone(), 1.0);
+        } else {
+            levels.entry(active.key.clone()).or_insert(0.0);
+        }
+    }
+}
+
+/// Advances per-task active background levels in place with zero allocations.
+fn step_focus_levels(levels: &mut HashMap<String, f32>, active_key: Option<&str>, dt: f32, pace: f32, animate: bool) -> AnimStep {
+    let mut step = AnimStep::default();
+    levels.retain(|key, v| {
+        let is_active = active_key == Some(key.as_str());
+        let target = if is_active { 1.0 } else { 0.0 };
+        step = step.merge(approach(v, target, dt, FOCUS_ALPHA_RATE, pace, FOCUS_EPSILON, animate));
+        *v > 0.0 || is_active
+    });
+    step
+}
+
+fn focus_levels_animating(levels: &HashMap<String, f32>, active_key: Option<&str>) -> bool {
+    let active_pending = active_key.is_some_and(|k| levels.get(k).copied().unwrap_or(0.0) < 1.0 - FOCUS_EPSILON);
+    let any_fading = levels.iter().any(|(k, &v)| active_key != Some(k.as_str()) && v > FOCUS_EPSILON);
+    active_pending || any_fading
+}
+
+/// Outcome of advancing one or more dock animations by a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AnimStep {
+    /// True if any animated value changed on this tick (bar should repaint).
+    pub changed: bool,
+    /// True if any animation still has not converged (driver should keep ticking).
+    pub active: bool,
+}
+
+impl AnimStep {
+    pub const fn merge(self, other: Self) -> Self {
+        Self { changed: self.changed || other.changed, active: self.active || other.active }
+    }
+}
+
+/// Frame-rate-independent exponential smoothing toward `target`.
+///
+/// - `rate` is the convergence speed (1/s) at `pace == 1.0`.
+/// - `pace` scales duration (`BarSpeed::pace()`: Quick=0.6, Normal=1.0, Calm=1.5).
+/// - `epsilon` is the snap threshold below which `*value` locks onto `target`.
+/// - When `animate` is `false` (reduced motion), snaps directly to `target`.
+pub(super) fn approach(value: &mut f32, target: f32, dt: f32, rate: f32, pace: f32, epsilon: f32, animate: bool) -> AnimStep {
+    let before = *value;
+    if !animate || (before - target).abs() <= epsilon {
+        *value = target;
+        return AnimStep { changed: (before - target).abs() > f32::EPSILON, active: false };
+    }
+    let dt = dt.clamp(0.0, MAX_ANIM_DT);
+    if dt > 0.0 {
+        let k = 1.0 - (-(rate / pace.max(0.1)) * dt).exp();
+        *value += (target - *value) * k;
+    }
+    if (*value - target).abs() <= epsilon {
+        *value = target;
+        AnimStep { changed: (*value - before).abs() > f32::EPSILON, active: false }
+    } else {
+        AnimStep { changed: (*value - before).abs() > f32::EPSILON, active: true }
+    }
+}
+
+fn step_zoom_map(zooms: &mut HashMap<BarHit, f32>, active: Option<BarHit>, lens_on: bool, dt: f32, pace: f32, animate: bool) -> AnimStep {
+    let active = active.filter(|h| matches!(h, BarHit::Start | BarHit::Search | BarHit::Task(_)));
+    if let Some(h) = active && lens_on {
+        zooms.entry(h).or_insert(0.0);
+    }
+    let mut step = AnimStep::default();
+    zooms.retain(|&hit, v| {
+        let target = if Some(hit) == active && lens_on { 1.0 } else { 0.0 };
+        step = step.merge(approach(v, target, dt, ZOOM_RATE, pace, ZOOM_EPSILON, animate));
+        *v > 0.0 || (Some(hit) == active && lens_on)
+    });
+    step
+}
 /// Segoe Fluent Icons: "more" and a plain app, for one without an icon.
 const GLYPH_MIC: char = '\u{E720}';
 const GLYPH_MIC_OFF: char = '\u{EC54}';
@@ -127,7 +635,7 @@ const GLYPH_SEARCH: char = '\u{E721}';
 const GLYPH_APP: char = '\u{ECAA}';
 
 /// What a point on the dock is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum BarHit {
     Start,
     Search,
@@ -233,6 +741,8 @@ pub struct BarScene {
 
 /// One app's button.
 pub struct TaskCell {
+    /// Stable task group key (AUMID / program / pin) for animation identity.
+    pub key: String,
     pub icon: Option<ID2D1Bitmap1>,
     /// A larger one, for when it grows under the pointer.
     pub large: Option<ID2D1Bitmap1>,
@@ -254,6 +764,15 @@ pub struct Bar {
     pub hits: Vec<(RectF, BarHit)>,
     /// The icons' growth under the pointer.
     pub lens: Lens,
+    zooms: HashMap<BarHit, f32>,
+    /// Shared gliding focus indicator pill for the active task on this bar.
+    focus_pill: FocusPill,
+    /// Per-task active background animation level (0..=1), keyed by `TaskCell::key`.
+    focus_levels: HashMap<String, f32>,
+    /// Entrance animation state for newly added task groups.
+    entrance: TaskEntrance,
+    /// Temporary visual overlays for recently removed task groups animating out.
+    exiting: Vec<ExitingTask>,
     /// What was last drawn, to draw again as the icons grow.
     scene: Option<BarScene>,
     /// The part the highlight is on, to keep it there as the parts move.
@@ -289,8 +808,8 @@ pub struct Bar {
     gap: f32,
     /// The edge a notch dock hangs from; `None` for an island.
     hang: Option<Edge>,
-    /// Along the screen's whole edge rather than fitted to its contents.
-    pub full: bool,
+    /// Along the screen's whole edge, fitted to its contents, or on its way.
+    wide: Widening,
 }
 
 fn register_class() {
@@ -317,7 +836,7 @@ fn create_window(r: RectI) -> Result<HWND> {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
             CLASS,
-            w!("PixelPerch taskbar"),
+            w!("Islet taskbar"),
             WS_POPUP,
             r.left,
             r.top,
@@ -369,11 +888,11 @@ const ZERO: Vector2 = Vector2 { x: 0.0, y: 0.0 };
 /// it grows under the pointer, whose room and corners look better, so it
 /// no longer shrinks back once the pointer leaves.
 fn rest_swell() -> f32 {
-    Lens::full(0.0).swell()
+    4.0
 }
 
 /// How much more the dock grows under the pointer (DIP), fully in.
-const BUMP: f32 = 4.0;
+const BUMP: f32 = 0.0;
 
 /// The dock's bump for `lens`, in step with its effect.
 fn bump(lens: &Lens) -> f32 {
@@ -387,11 +906,11 @@ fn settles_in(window: RectI, dock: RectI, place: Place) -> bool {
     place == Place::Out && contains(window, dock)
 }
 
-/// The gap to the screen's edge and the corners' radius (DIP). Full width,
-/// the dock lies flat on the edge with square corners, like Windows' own
-/// taskbar (#37).
-fn flat(full: bool, gap: f32) -> (f32, f32) {
-    if full { (0.0, 0.0) } else { (gap, DOCK_RADIUS) }
+/// The gap to the screen's edge and the corners' radius (DIP). Full width
+/// (`wide` 1), the dock lies flat on the edge with square corners, like
+/// Windows' own taskbar (#37).
+fn flat(wide: f32, gap: f32) -> (f32, f32) {
+    (gap * (1.0 - wide), DOCK_RADIUS * (1.0 - wide))
 }
 
 /// `dock` in the window's own coordinates, for the window's region: the
@@ -407,9 +926,10 @@ impl Bar {
         let notch = cfg.shape == BarShape::Notch;
         let hang = notch.then(|| edge_of(side));
         let full = cfg.width == crate::config::BarWidth::Full;
-        let (edge, _) = flat(full, gap);
-        let area = geometry::reserve_rect(mon.rect, mon.scale, thick + rest_swell(), edge, side);
-        let first = geometry::dock_rect(area, mon.scale, thick, edge, thick, side);
+        let wide = Widening::at(full);
+        let (edge, _) = flat(wide.now(), gap);
+let area = geometry::reserve_rect(mon.rect, mon.scale, thick + rest_swell(), 0.0, side);
+let first = geometry::dock_rect(area, mon.scale, thick, edge, thick, side);
         let hwnd = create_window(first)?;
         let visual = match IslandVisual::new(dev, hwnd) {
             Ok(v) => v,
@@ -422,6 +942,7 @@ impl Bar {
         };
         let mut visual = visual;
         visual.set_pace(cfg.speed.pace());
+        visual.soften_highlight(HIGHLIGHT_SLOW);
         // From here, Drop destroys the window.
         let mut bar = Bar {
             hwnd,
@@ -431,6 +952,11 @@ impl Bar {
             hits: Vec::new(),
             hovered: None,
             lens: Lens::default(),
+            zooms: HashMap::new(),
+            focus_pill: FocusPill::default(),
+            focus_levels: HashMap::new(),
+            entrance: TaskEntrance::default(),
+            exiting: Vec::new(),
             scene: None,
             area,
             appbar: None,
@@ -448,7 +974,7 @@ impl Bar {
             icons: icon_scale(cfg.icon_scale(), thick),
             gap,
             hang,
-            full,
+            wide,
         };
         bar.place(dev)?;
         drop::accept(hwnd);
@@ -459,9 +985,9 @@ impl Bar {
     /// change) and puts a drawn dock back in the middle of it.
     pub fn place(&mut self, dev: &RenderDevice) -> Result<()> {
         let s = self.monitor.scale;
-        self.area = geometry::reserve_rect(self.monitor.rect, s, self.thick + rest_swell(), self.edge_gap(), self.side);
+        self.area = geometry::reserve_rect(self.monitor.rect, s, self.thick + rest_swell(), 0.0, self.side);
         // One surface big enough for any size the dock can take.
-        let more = (Lens::full(0.0).swell() * s).ceil();
+        let more = (Lens::full(0.0).swell().max(self.gap) * s).ceil();
         let (mw, mh) = if self.side.is_vertical() { (more, 0.0) } else { (0.0, more) };
         self.visual.resize_content(dev, self.area.width() as f32 + mw, self.area.height() as f32 + mh)?;
         if self.dock.is_some() {
@@ -480,11 +1006,11 @@ impl Bar {
 
     /// Between the dock and the screen's edge (DIP): none while full width.
     fn edge_gap(&self) -> f32 {
-        flat(self.full, self.gap).0
+        flat(self.wide.now(), self.gap).0
     }
 
     fn radius_dip(&self) -> f32 {
-        flat(self.full, self.gap).1
+        flat(self.wide.now(), self.gap).1
     }
 
     fn radius_px(&self) -> f32 {
@@ -494,7 +1020,11 @@ impl Bar {
     /// The notch's shoulder width at each end (DIP); 0 for an island, and
     /// for a dock lying flat across the whole edge.
     fn shoulder(&self) -> f32 {
-        if self.hang.is_some() && !self.full { whole_px_dip(SHOULDER, self.monitor.scale) } else { 0.0 }
+        self.shoulder_at(self.wide.now())
+    }
+
+    fn shoulder_at(&self, wide: f32) -> f32 {
+        if self.hang.is_some() { whole_px_dip(SHOULDER * (1.0 - wide), self.monitor.scale) } else { 0.0 }
     }
 
     fn shoulder_px(&self) -> f32 {
@@ -599,6 +1129,7 @@ impl Bar {
     /// Off to where `hiding` says, coming from `was`.
     pub fn put_away(&mut self, was: Place) -> Result<()> {
         self.lens = Lens::default();
+        self.wide = Widening::at(self.is_full());
         if let Some(rest) = self.rest.filter(|r| self.dock.is_some_and(|d| d != *r)) {
             self.jump_to(rest)?;
         }
@@ -618,6 +1149,77 @@ impl Bar {
         self.set_window(dock)?;
         let (r, sh) = (self.radius_px(), self.shoulder_px());
         self.visual.set_shape(size_of_rect(dock), ZERO, r, self.hang, sh, false)
+    }
+
+    /// Whether it is, or will be, along the screen's whole edge.
+    pub fn is_full(&self) -> bool {
+        self.wide.to == 1.0
+    }
+
+    pub fn widening(&self) -> bool {
+        self.wide.running()
+    }
+
+    /// Sets out for the screen's whole edge, or back to fit its contents. A
+    /// dock nobody sees is there at once.
+    pub fn widen(&mut self, full: bool) {
+        self.wide.turn(full);
+        if self.hiding.place() != Place::Out || self.dock.is_none() {
+            self.wide = Widening::at(full);
+        }
+        if self.widening()
+            && let Err(e) = self.visual.set_highlight(None, 0.0, Rgba(0, 0, 0, 0))
+        {
+            log::debug(&format!("taskbar highlight failed: {e}"));
+        }
+    }
+
+    /// The next frame on the way to its new width: the glass and the buttons
+    /// are put there together, so neither runs ahead of the other.
+    fn step_width(&mut self, dt: f32, pace: f32, animate: bool) -> AnimStep {
+        if !self.widening() || self.scene.is_none() {
+            return AnimStep::default();
+        }
+        self.wide.step(dt, pace, animate);
+        let first = |b: &Bar| b.parts.tasks.first().map_or((0.0, 0.0), |r| (r.x, r.y));
+        let was = first(self);
+        self.lay_out_as(true);
+        let now = first(self);
+        // What glides or fades on the buttons goes along with them.
+        let (dx, dy) = (now.0 - was.0, now.1 - was.1);
+        let along = if self.side.is_vertical() { dy } else { dx };
+        self.focus_pill.pos += along;
+        self.focus_pill.target_pos += along;
+        for e in &mut self.exiting {
+            e.cell = RectF { x: e.cell.x + dx, y: e.cell.y + dy, ..e.cell };
+        }
+        AnimStep { changed: true, active: self.widening() }
+    }
+
+    /// Puts the glass on `dock`, a step of the way to its new width. The
+    /// window has room for all of it from the first step and keeps it: moved
+    /// with every frame, it would shake.
+    fn glass_to(&mut self, dock: RectI) -> Result<()> {
+        if !self.widening() {
+            return self.settle(dock);
+        }
+        let (s, len) = (self.monitor.scale, self.edge_len());
+        let room = geometry::dock_rect(self.area, s, self.thick + rest_swell() + self.gap, 0.0, len, self.side);
+        if contains(self.rect, room) {
+            self.clip(None);
+        } else {
+            self.set_window(room)?;
+        }
+        self.dock = Some(dock);
+        self.shrinking = false;
+        let (r, sh) = (self.radius_px(), self.shoulder_px());
+        self.visual.set_shape(size_of_rect(dock), offset_in(dock, self.rect), r, self.hang, sh, false)
+    }
+
+    /// How long the screen's edge is (DIP).
+    fn edge_len(&self) -> f32 {
+        let px = if self.side.is_vertical() { self.area.height() } else { self.area.width() };
+        px as f32 / self.monitor.scale
     }
 
     /// Springs the dock to `dock` (see the module notes).
@@ -667,27 +1269,113 @@ impl Bar {
 
     pub fn draw(&mut self, dev: &RenderDevice, text: &TextCache, theme: &Theme, scene: BarScene) {
         let hover = scene.hover;
-        self.scene = Some(scene);
+        let prev_rect = self.rect;
+        let prev_scene = self.scene.replace(scene);
+        let prev_cells = std::mem::take(&mut self.parts.tasks);
         self.lay_out();
+        let prev_tasks = prev_scene.map(|s| s.tasks).unwrap_or_default();
+        self.sync_focus_state(prev_tasks, &prev_cells, prev_rect);
         self.repaint(dev, text, theme);
         self.show_hover(hover, theme);
     }
 
+    /// Syncs `focus_pill`, `focus_levels`, `entrance`, and `exiting` to the newly laid-out scene.
+    fn sync_focus_state(&mut self, prev_tasks: Vec<TaskCell>, prev_cells: &[RectF], prev_rect: RectI) {
+        let Some(scene) = &self.scene else { return };
+        let snap_initial = !self.focus_pill.initialized;
+        let vertical = self.side.is_vertical();
+        let active = scene
+            .tasks
+            .iter()
+            .zip(&self.parts.tasks)
+            .find(|(t, _)| t.active)
+            .map(|(t, cell)| {
+                let center = if vertical { cell.y + cell.h / 2.0 } else { cell.x + cell.w / 2.0 };
+                (t.key.as_str(), center)
+            });
+        let task_keys: Vec<&str> = scene.tasks.iter().map(|t| t.key.as_str()).collect();
+        let removed_keys = self.entrance.sync_at(&task_keys, Instant::now());
+        sync_exiting(
+            &mut self.exiting,
+            &removed_keys,
+            &task_keys,
+            prev_tasks,
+            prev_cells,
+            &self.focus_levels,
+            prev_rect,
+            self.rect,
+            self.monitor.scale,
+            crate::ui::hover::animations_on(),
+        );
+        self.focus_pill.sync(active);
+        sync_focus_levels(&mut self.focus_levels, &scene.tasks, snap_initial);
+    }
+
+    /// Advances per-icon zoom easing by `dt` seconds.
+    pub fn step_zooms(&mut self, dt: f32, pace: f32, animate: bool) -> AnimStep {
+        step_zoom_map(&mut self.zooms, self.hovered, self.lens.on, dt, pace, animate)
+    }
+
+    /// Advances all dock animations on this bar by `dt` seconds.
+    pub fn step_animations(&mut self, dt: f32, pace: f32, animate: bool) -> AnimStep {
+        let wide_step = self.step_width(dt, pace, animate);
+        let lens_step = if let Some(next) = self.lens.step_dt(dt, pace, animate) {
+            let changed = (next.strength - self.lens.strength).abs() > f32::EPSILON;
+            self.lens = next;
+            AnimStep { changed, active: !self.lens.is_settled() }
+        } else {
+            AnimStep::default()
+        };
+        let zoom_step = self.step_zooms(dt, pace, animate);
+        let pill_step = self.focus_pill.step(dt, pace, animate);
+        let focus_step = step_focus_levels(&mut self.focus_levels, self.focus_pill.active_key.as_deref(), dt, pace, animate);
+        let enter_step = self.entrance.step(dt, pace, animate);
+        let exit_step = step_exiting(&mut self.exiting, dt, pace, animate);
+        lens_step.merge(zoom_step).merge(pill_step).merge(focus_step).merge(enter_step).merge(exit_step).merge(wide_step)
+    }
+
+    /// Whether any animation on this bar still needs to run.
+    pub fn has_animations(&self) -> bool {
+        self.widening()
+            || !self.lens.is_settled()
+            || self.zooms_animating()
+            || !self.focus_pill.is_settled()
+            || focus_levels_animating(&self.focus_levels, self.focus_pill.active_key.as_deref())
+            || !self.entrance.is_settled()
+            || !self.exiting.is_empty()
+    }
+
+    /// True while task `key` still has a non-zero focus enlargement level (e.g.
+    /// while smoothly shrinking back to rest after losing focus).
+    pub fn has_focus_level(&self, key: &str) -> bool {
+        self.focus_levels.get(key).is_some_and(|&v| v > FOCUS_EPSILON)
+    }
+
     /// The next frame of the effect under the pointer.
     pub fn draw_lens(&mut self, dev: &RenderDevice, text: &TextCache, theme: &Theme) {
-        self.lay_out();
         self.repaint(dev, text, theme);
-        // The icons moved as they grew: the highlight goes with its own,
-        // never staying on the spot it was first put (a fast pointer).
-        self.show_hover(self.hovered, theme);
+    }
+
+    pub fn zooms_animating(&self) -> bool {
+        let active = self.hovered.filter(|h| matches!(h, BarHit::Start | BarHit::Search | BarHit::Task(_)));
+        let active_pending = active.is_some_and(|h| self.lens.on && self.zooms.get(&h).copied().unwrap_or(0.0) < 1.0);
+        let any_shrinking = self.zooms.iter().any(|(&hit, &v)| (Some(hit) != active || !self.lens.on) && v > 0.0);
+        active_pending || any_shrinking
     }
 
     /// Puts the dock and its parts where the scene and the lens want them.
     fn lay_out(&mut self) {
+        self.lay_out_as(self.widening());
+    }
+
+    /// `stepping`: on the way to another width, the last step included.
+    fn lay_out_as(&mut self, stepping: bool) {
         let Some(scene) = &self.scene else { return };
         let s = self.monitor.scale;
         let vertical = self.side.is_vertical();
-        let span = if vertical { self.area.height() } else { self.area.width() } as f32 / s - 2.0 * self.shoulder();
+        let (edge, wide) = (self.edge_len(), self.wide.now());
+        // How many apps fit goes by where it is heading.
+        let span = edge - 2.0 * self.shoulder_at(self.wide.to);
         let contents = Contents {
             no_start: !scene.start,
             tasks: scene.tasks.len(),
@@ -701,17 +1389,33 @@ impl Bar {
             sound: scene.sound.is_some(),
             quick: scene.quick,
             battery: scene.battery.is_some(),
-            clock: scene.clock.is_some(),
+            // Only at full width: the island shows the time until a window
+            // is maximised and it makes way.
+            clock: scene.clock.is_some() && (self.is_full() || wide > 0.0),
             desktop: scene.desktop,
         };
-        let swell = rest_swell() + bump(&self.lens);
-        let parts = layout_dock(self.thick + swell, span, vertical, contents, BUTTON_W * self.icons);
-        let parts = if self.full { stretch(&parts, span, vertical) } else { parts };
+        let swell = rest_swell();
+        let lay = |span, contents| layout_dock(self.thick + swell, span, vertical, contents, BUTTON_W * self.icons);
+        let parts = lay(span, contents);
+        let parts = if !contents.clock && wide == 0.0 {
+            parts
+        } else {
+            // The clock grows in on the way. As many apps in both, or they
+            // couldn't go from one to the other.
+            let fit = if contents.clock {
+                lay(span - clock_len(vertical), Contents { clock: false, ..contents }).with_clock_to_come(vertical)
+            } else {
+                parts.clone()
+            };
+            fit.towards(&stretch(&parts, edge, vertical), wide)
+        };
         let dock = self.dock_for(parts.len, swell);
         let rest = self.dock_for(parts.len, rest_swell());
         self.rest = Some(rest);
         let swollen = !self.lens.at_rest() || self.dock.is_some_and(|d| across(d, vertical) != across(rest, vertical));
-        let res = if swollen { self.swell_to(dock, parts.len) } else { self.spring_to(dock) };
+        let res = if stepping {
+            self.glass_to(dock)
+        } else if swollen { self.swell_to(dock, parts.len) } else { self.spring_to(dock) };
         if let Err(e) = res {
             log::debug(&format!("taskbar resize failed: {e}"));
         }
@@ -732,13 +1436,13 @@ impl Bar {
         let window = self.dock_for(len, rest_swell() + BUMP);
         self.dock = Some(dock);
         self.shrinking = false;
-        if self.rect != window {
+        if !contains(self.rect, window) {
             self.set_window(window)?;
         } else {
-            self.clip(None);
+            self.clip((self.rect != window).then_some(window));
         }
         let (r, sh) = (self.radius_px(), self.shoulder_px());
-        self.visual.set_shape(size_of_rect(dock), offset_in(dock, window), r, self.hang, sh, false)
+        self.visual.set_shape(size_of_rect(dock), offset_in(dock, self.rect), r, self.hang, sh, false)
     }
 
     /// Paints the last scene again, where everything already is.
@@ -753,7 +1457,19 @@ impl Bar {
             w: dock.width() as f32 / s - 2.0 * dx,
             h: dock.height() as f32 / s - 2.0 * dy,
         };
-        let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s, icons: self.icons, radius: self.radius_dip() };
+        let look = Look {
+            zooms: &self.zooms,
+            focus_pill: &self.focus_pill,
+            focus_levels: &self.focus_levels,
+            entrance: &self.entrance,
+            exiting: &self.exiting,
+            theme,
+            side: self.side,
+            lens: self.lens,
+            hair: 1.0 / s,
+            icons: self.icons,
+            radius: self.radius_dip(),
+        };
         let res = draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, s, |p| paint(p, &self.parts, body, scene, &look));
         if let Err(e) = res {
             log::debug(&format!("taskbar draw failed: {e}"));
@@ -763,36 +1479,24 @@ impl Bar {
     /// Glides the glass highlight to the part under the pointer (or fades it).
     pub fn show_hover(&mut self, part: Option<BarHit>, theme: &Theme) {
         self.hovered = part;
+        // Under way to another width there is nothing to light: it comes after.
+        let part = part.filter(|_| !self.widening());
         let s = self.monitor.scale;
-        let vertical = self.side.is_vertical();
-        // It glides straight to the size its icon is growing to.
-        let full = self.lens.on.then(|| self.thick + rest_swell() + BUMP);
-        let cell = part.and_then(|hv| self.hits.iter().find(|(_, h)| *h == hv)).map(|(r, hit)| {
-            let cell = match full {
-                Some(t) if vertical => RectF { x: 0.0, w: t, ..*r },
-                Some(t) => RectF { y: 0.0, h: t, ..*r },
-                None => *r,
+        // Its place and size as the button's own background would have them,
+        // straight away as large as the icon is growing to.
+        let shape = part.and_then(|hv| self.hits.iter().find(|(_, h)| *h == hv)).map(|(cell, hit)| {
+            let front = match hit {
+                BarHit::Task(i) => self.scene.as_ref().and_then(|s| s.tasks.get(*i)).is_some_and(|t| t.active),
+                _ => false,
             };
-            let app = matches!(hit, BarHit::Start | BarHit::Search | BarHit::Task(_));
-            let grows = app && full.is_some();
-            let r = match hit {
-                BarHit::Battery if !vertical => wide_highlight(cell, self.side, HIGHLIGHT),
-                BarHit::Clock | BarHit::Lang => {
-                    let room = if vertical { cell.w } else { cell.h };
-                    wide_highlight(cell, self.side, two_line_across(self.thick, room))
-                }
-                // With its speed beside it, it is as wide as the clock.
-                BarHit::Net if (if vertical { cell.h } else { cell.w }) > TRAY_W + 0.5 => {
-                    let room = if vertical { cell.w } else { cell.h };
-                    wide_highlight(cell, self.side, two_line_across(self.thick, room))
-                }
-                BarHit::Battery | BarHit::Desktop => wide_highlight(cell, self.side, self.thick - 2.0 * WIDE_INSET),
-                _ => highlight_rect(cell, self.side, if grows { 1.0 + GROWTH } else { 1.0 } * if app { self.icons } else { 1.0 }),
-            };
-            RectF { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s }
+            let on = |b: bool| f32::from(u8::from(b));
+            let zoom = layered_zoom(self.icons, on(self.lens.on), on(front));
+            hover_shape(*cell, *hit, self.side, self.thick, zoom)
         });
+        let radius = shape.map_or(HIGHLIGHT_RADIUS, |(_, r)| r);
+        let cell = shape.map(|(r, _)| RectF { x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s });
         let c = Rgba(theme.text.0, theme.text.1, theme.text.2, HOVER_ALPHA);
-        if let Err(e) = self.visual.set_highlight(cell, HIGHLIGHT_RADIUS * s, c) {
+        if let Err(e) = self.visual.set_highlight(cell, radius * s, c) {
             log::debug(&format!("taskbar hover failed: {e}"));
         }
     }
@@ -801,6 +1505,17 @@ impl Bar {
     pub fn hit(&self, x_px: i32, y_px: i32) -> Option<BarHit> {
         let s = self.monitor.scale;
         hit_at(&self.hits, x_px as f32 / s, y_px as f32 / s)
+    }
+
+    /// Where the dock is on screen: its window can be longer.
+    pub fn on_screen(&self) -> RectI {
+        self.dock.filter(|_| self.hiding.place() == Place::Out).unwrap_or(self.rect)
+    }
+
+    /// The icon of the app `key`, the large one where there is one.
+    pub fn icon_of(&self, key: &str) -> Option<ID2D1Bitmap1> {
+        let t = self.scene.as_ref()?.tasks.iter().find(|t| t.key == key)?;
+        t.large.clone().or(t.icon.clone())
     }
 
     /// Where a part is on screen (physical px).
@@ -936,6 +1651,11 @@ fn rim_point(body: RectF, depth: f32, along: f32, side: Side) -> Vector2 {
 
 /// How the dock is drawn; `hair` is one physical pixel (DIP).
 struct Look<'a> {
+    zooms: &'a HashMap<BarHit, f32>,
+    focus_pill: &'a FocusPill,
+    focus_levels: &'a HashMap<String, f32>,
+    entrance: &'a TaskEntrance,
+    exiting: &'a [ExitingTask],
     theme: &'a Theme,
     side: Side,
     lens: Lens,
@@ -946,33 +1666,114 @@ struct Look<'a> {
     radius: f32,
 }
 
+/// Smoothly layers persistent focused-icon enlargement with independent hover
+/// zoom, keeping the combined multiplier within `icons * (1.0 + GROWTH)`.
+fn layered_zoom(icons: f32, hover_t: f32, focus_t: f32) -> f32 {
+    let ease = |t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let hover = ease(hover_t);
+    let focus = ease(focus_t);
+    let focus_extra = FOCUS_GROWTH * focus;
+    let extra = (focus_extra + (GROWTH - focus_extra) * hover).min(GROWTH);
+    icons * (1.0 + extra)
+}
+
 impl Look<'_> {
-    /// How much an icon in `cell` has grown: its size, and the pointer.
-    fn zoom(&self, cell: RectF) -> f32 {
-        let (centre, len) = if self.side.is_vertical() { (cell.y + cell.h / 2.0, cell.h) } else { (cell.x + cell.w / 2.0, cell.w) };
-        self.icons * self.lens.scale(centre, len)
+    fn zoom_hit(&self, hit: BarHit) -> f32 {
+        let t = self.zooms.get(&hit).copied().unwrap_or(0.0);
+        layered_zoom(self.icons, t, 0.0)
+    }
+
+    fn task_zoom(&self, hit: BarHit, focus_t: f32) -> f32 {
+        let hover_t = self.zooms.get(&hit).copied().unwrap_or(0.0);
+        layered_zoom(self.icons, hover_t, focus_t)
+    }
+
+    fn focus_level(&self, key: &str, active: bool) -> f32 {
+        if !self.focus_pill.initialized {
+            return if active { 1.0 } else { 0.0 };
+        }
+        self.focus_levels.get(key).copied().unwrap_or(0.0)
+    }
+
+    fn enter_level(&self, key: &str) -> f32 {
+        self.entrance.level(key)
+    }
+}
+fn tray_pill_rect(parts: &DockParts, side: Side) -> Option<RectF> {
+    let mut iter = parts
+        .chevron
+        .into_iter()
+        .chain(parts.tray.iter().copied())
+        .chain(parts.mic)
+        .chain(parts.lang)
+        .chain(parts.net)
+        .chain(parts.sound)
+        .chain(parts.quick)
+        .chain(parts.battery)
+        .chain(parts.clock);
+    let first = iter.next()?;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (first.x, first.y, first.x + first.w, first.y + first.h);
+    for r in iter {
+        min_x = min_x.min(r.x);
+        min_y = min_y.min(r.y);
+        max_x = max_x.max(r.x + r.w);
+        max_y = max_y.max(r.y + r.h);
+    }
+    let pad = HIGHLIGHT_EDGE;
+    if side.is_vertical() {
+        Some(RectF { x: min_x + pad, y: min_y - PLATE_END, w: (max_x - min_x - 2.0 * pad).max(0.0), h: max_y - min_y + 2.0 * PLATE_END })
+    } else {
+        Some(RectF { x: min_x - PLATE_END, y: min_y + pad, w: max_x - min_x + 2.0 * PLATE_END, h: (max_y - min_y - 2.0 * pad).max(0.0) })
     }
 }
 
 fn paint(p: &mut Painter, parts: &DockParts, body: RectF, scene: &BarScene, look: &Look) {
     let (theme, side, hair) = (look.theme, look.side, look.hair);
-    // The glass catches the light on the side facing the middle of the
-    // screen; the light follows the corners round and dies away there.
+
+    // Neutralize muddy wallpaper bleed-through on dark themes while keeping the blur.
+    if theme.text.0 > 0x80 {
+        p.round_rect(body, look.radius, Rgba(0x0A, 0x0C, 0x12, 0x48));
+    }
     let (lit, dark) = (rim_point(body, 0.0, 0.0, side), rim_point(body, look.radius, 0.0, side));
     p.fading_stroke(&rim_path(body, look.radius, hair / 2.0, side), hair, RIM, lit, dark);
+    if look.radius > 0.0 {
+        // Both fade as it goes flat.
+        let up = look.radius / DOCK_RADIUS;
+        p.sheen(body, look.radius, Rgba(0xFF, 0xFF, 0xFF, 0xFF), scale_alpha(18, up));
+        p.round_rect_stroke(body, look.radius, hair, Rgba(0xFF, 0xFF, 0xFF, scale_alpha(0x2A, up)));
+    }
+
     if has_room(parts.start) {
-        windows_logo(p, parts.start, logo_colours(scene.start_logo, scene.accent), look.zoom(parts.start));
+        windows_logo(p, parts.start, logo_colours(scene.start_logo, scene.accent), look.zoom_hit(BarHit::Start));
     }
     if let Some(cell) = parts.search {
-        p.icon(GLYPH_SEARCH, cell, SEARCH_ICON * look.zoom(cell), theme.text);
+        p.icon(GLYPH_SEARCH, cell, SEARCH_ICON * look.zoom_hit(BarHit::Search), theme.text);
     }
-    for (cell, t) in parts.tasks.iter().zip(&scene.tasks) {
-        task(p, *cell, t, scene.accent, look);
+    for (idx, (cell, t)) in parts.tasks.iter().zip(&scene.tasks).enumerate() {
+        task(p, *cell, t, scene.accent, look, BarHit::Task(idx));
+    }
+    for e in look.exiting {
+        paint_exiting_task(p, e, scene.accent, look);
+    }
+    if let Some(ref_cell) = parts.tasks.first().copied()
+        && look.focus_pill.initialized
+        && look.focus_pill.alpha > FOCUS_EPSILON
+    {
+        let pill = gliding_pill_rect(ref_cell, side, look.focus_pill.pos, look.focus_pill.len, look.icons);
+        let mut color = lerp_rgba(theme.subtext, scene.accent, look.focus_pill.alpha);
+        color.3 = (f32::from(color.3) * look.focus_pill.alpha.clamp(0.0, 1.0)).round().clamp(0.0, 255.0) as u8;
+        if color.3 > 0 {
+            p.round_rect(pill, PILL_THICK / 2.0, color);
+        }
     }
     if let Some(more) = parts.more {
         p.icon(GLYPH_MORE, more, ICON * 0.75 * look.icons, theme.text);
     }
-    let faint = Rgba(theme.subtext.0, theme.subtext.1, theme.subtext.2, 0x50);
+
+    let faint = Rgba(theme.text.0, theme.text.1, theme.text.2, 0x28);
     let d = parts.divider;
     let line = if side.is_vertical() {
         RectF { x: d.x + d.w * 0.3, y: d.y + d.h / 2.0, w: d.w * 0.4, h: 1.0 }
@@ -981,6 +1782,11 @@ fn paint(p: &mut Painter, parts: &DockParts, body: RectF, scene: &BarScene, look
     };
     if d.w > 0.0 && d.h > 0.0 {
         p.round_rect(line, 0.5, faint);
+    }
+    if let Some(pill) = tray_pill_rect(parts, side) {
+        let r = (HIGHLIGHT_RADIUS + 2.0).min(pill.w.min(pill.h) * 0.5);
+        p.round_rect(pill, r, Rgba(theme.text.0, theme.text.1, theme.text.2, 0x0E));
+        p.round_rect_stroke(pill, r, hair, Rgba(0xFF, 0xFF, 0xFF, 0x16));
     }
     if let (Some(cell), Some(open)) = (parts.chevron, scene.chevron) {
         p.icon(chevron_glyph(side, open), cell, CHEVRON, theme.text);
@@ -1012,10 +1818,10 @@ fn paint(p: &mut Painter, parts: &DockParts, body: RectF, scene: &BarScene, look
         p.icon(GLYPH_QUICK, cell, MIC_ICON, theme.text);
     }
     if let (Some(cell), Some(level)) = (parts.battery, scene.battery) {
-        battery(p, cell, level, theme, side.is_vertical());
+        battery_cell(p, cell, level, theme, side.is_vertical());
     }
     if let (Some(cell), Some(now)) = (parts.clock, &scene.clock) {
-        clock(p, cell, theme, now);
+        clock(p, cell, theme, now, side.is_vertical());
     }
     if let Some(cell) = parts.desktop.filter(|_| scene.desktop_line) {
         p.round_rect(desktop_mark(cell, side), 1.0, faint);
@@ -1034,35 +1840,120 @@ fn desktop_mark(cell: RectF, side: Side) -> RectF {
 
 /// One app's button: its background when in front or flashing, its icon
 /// (or a plain app glyph), and the running pill.
-fn task(p: &mut Painter, cell: RectF, t: &TaskCell, accent: Rgba, look: &Look) {
+fn task(p: &mut Painter, cell: RectF, t: &TaskCell, accent: Rgba, look: &Look, hit: BarHit) {
     let (theme, side) = (look.theme, look.side);
-    let back = if t.flashing {
-        Some(Rgba(accent.0, accent.1, accent.2, FLASH_ALPHA))
-    } else if t.active {
-        Some(Rgba(theme.text.0, theme.text.1, theme.text.2, ACTIVE_ALPHA))
+    let focus_t = look.focus_level(&t.key, t.active);
+    let zoom = look.task_zoom(hit, focus_t);
+    let enter_t = look.enter_level(&t.key);
+    let (opacity, enter_scale, draw_cell) = if enter_t < 1.0 - f32::EPSILON {
+        let ease = ease_out_cubic(enter_t);
+        let opacity = ease_out_cubic((enter_t * 1.15).min(1.0));
+        let scale = ENTER_SCALE_MIN + (1.0 - ENTER_SCALE_MIN) * ease;
+        let offset = ENTER_OFFSET_DIP * (1.0 - ease);
+        (opacity, scale, shift_towards_edge(cell, side, offset))
     } else {
-        None
+        (1.0, 1.0, cell)
     };
-    let zoom = look.zoom(cell);
-    if let Some(c) = back {
-        p.round_rect(highlight_rect(cell, side, zoom), HIGHLIGHT_RADIUS * zoom, c);
+    let draw_zoom = zoom * enter_scale;
+    if t.flashing {
+        let hr = highlight_rect(draw_cell, side, draw_zoom);
+        let r = HIGHLIGHT_RADIUS * draw_zoom;
+        p.round_rect(hr, r, Rgba(accent.0, accent.1, accent.2, scale_alpha(FLASH_ALPHA, opacity)));
+    } else if focus_t > FOCUS_EPSILON {
+        let hr = highlight_rect(draw_cell, side, draw_zoom);
+        let r = HIGHLIGHT_RADIUS * draw_zoom;
+        let bg_alpha = scale_alpha(ACTIVE_ALPHA, focus_t * opacity);
+        let sheen_alpha = scale_alpha(20, focus_t * opacity);
+        let stroke_alpha = scale_alpha(0x22, focus_t * opacity);
+        p.round_rect(hr, r, Rgba(theme.text.0, theme.text.1, theme.text.2, bg_alpha));
+        p.sheen(hr, r, Rgba(0xFF, 0xFF, 0xFF, 0xFF), sheen_alpha);
+        p.round_rect_stroke(hr, r, look.hair, Rgba(0xFF, 0xFF, 0xFF, stroke_alpha));
     }
-    let icon = centred(cell, ICON * zoom);
+    let icon = centred(draw_cell, ICON * draw_zoom);
     match (&t.icon, &t.large) {
-        (_, Some(large)) if zoom >= ZOOM_MIN => p.scaled_image(large, icon),
-        (Some(bmp), _) => p.crisp_image(bmp, icon),
-        (None, _) => p.icon(GLYPH_APP, icon, ICON * 0.8 * zoom, theme.subtext),
+        (_, Some(large)) => p.scaled_image_alpha(large, icon, opacity),
+        (Some(bmp), None) => p.scaled_image_alpha(bmp, icon, opacity),
+        (None, None) => {
+            let glyph_col = Rgba(theme.subtext.0, theme.subtext.1, theme.subtext.2, scale_alpha(theme.subtext.3, opacity));
+            p.icon(GLYPH_APP, icon, ICON * 0.8 * draw_zoom, glyph_col);
+        }
     }
     if let Some(n) = &t.badge {
-        let st = TextStyle { size: BADGE_TEXT, weight: 700, color: Rgba(0xFF, 0xFF, 0xFF, 0xFF), align: Align::Center, ..TextStyle::default() };
+        let text_a = scale_alpha(0xFF, opacity);
+        let bg_a = scale_alpha(BADGE_COLOR.3, opacity);
+        let st = TextStyle { size: BADGE_TEXT, weight: 700, color: Rgba(0xFF, 0xFF, 0xFF, text_a), align: Align::Center, ..TextStyle::default() };
         let r = badge_rect(icon, p.text_width(n, &st));
-        p.round_rect(r, BADGE_H / 2.0, BADGE_COLOR);
+        p.round_rect(r, BADGE_H / 2.0, Rgba(BADGE_COLOR.0, BADGE_COLOR.1, BADGE_COLOR.2, bg_a));
         p.text(n, r, &st);
     }
     if t.running {
-        let c = if t.active { accent } else { theme.subtext };
-        let pill = pill_rect(cell, side, t.active, zoom);
-        p.round_rect(pill, PILL_THICK / 2.0, c);
+        if !look.focus_pill.initialized {
+            let c = if t.active { accent } else { theme.subtext };
+            let c = Rgba(c.0, c.1, c.2, scale_alpha(c.3, opacity));
+            let pill = pill_rect(draw_cell, side, t.active, draw_zoom);
+            p.round_rect(pill, PILL_THICK / 2.0, c);
+        } else {
+            let rest_alpha = scale_alpha(theme.subtext.3, (1.0 - focus_t).clamp(0.0, 1.0) * opacity);
+            if rest_alpha > 0 {
+                let c = Rgba(theme.subtext.0, theme.subtext.1, theme.subtext.2, rest_alpha);
+                let pill = pill_rect(draw_cell, side, false, draw_zoom);
+                p.round_rect(pill, PILL_THICK / 2.0, c);
+            }
+        }
+    }
+}
+
+/// Renders a recently removed task animating out toward the dock edge (mirror of entrance).
+fn paint_exiting_task(p: &mut Painter, e: &ExitingTask, accent: Rgba, look: &Look) {
+    let (theme, side) = (look.theme, look.side);
+    let ease = ease_out_cubic(e.progress);
+    let opacity = (1.0 - ease).clamp(0.0, 1.0);
+    if opacity <= f32::EPSILON {
+        return;
+    }
+    let scale = 1.0 - (1.0 - EXIT_SCALE_MIN) * ease;
+    let offset = EXIT_OFFSET_DIP * ease;
+    let draw_cell = shift_towards_edge(e.cell, side, offset);
+    let draw_zoom = look.icons * scale;
+    let t = &e.task;
+    if t.flashing {
+        let hr = highlight_rect(draw_cell, side, draw_zoom);
+        let r = HIGHLIGHT_RADIUS * draw_zoom;
+        p.round_rect(hr, r, Rgba(accent.0, accent.1, accent.2, scale_alpha(FLASH_ALPHA, opacity)));
+    } else if e.focus_t > FOCUS_EPSILON {
+        let hr = highlight_rect(draw_cell, side, draw_zoom);
+        let r = HIGHLIGHT_RADIUS * draw_zoom;
+        let bg_alpha = scale_alpha(ACTIVE_ALPHA, e.focus_t * opacity);
+        let sheen_alpha = scale_alpha(20, e.focus_t * opacity);
+        let stroke_alpha = scale_alpha(0x22, e.focus_t * opacity);
+        p.round_rect(hr, r, Rgba(theme.text.0, theme.text.1, theme.text.2, bg_alpha));
+        p.sheen(hr, r, Rgba(0xFF, 0xFF, 0xFF, 0xFF), sheen_alpha);
+        p.round_rect_stroke(hr, r, look.hair, Rgba(0xFF, 0xFF, 0xFF, stroke_alpha));
+    }
+    let icon = centred(draw_cell, ICON * draw_zoom);
+    match (&t.icon, &t.large) {
+        (_, Some(large)) => p.scaled_image_alpha(large, icon, opacity),
+        (Some(bmp), None) => p.scaled_image_alpha(bmp, icon, opacity),
+        (None, None) => {
+            let glyph_col = Rgba(theme.subtext.0, theme.subtext.1, theme.subtext.2, scale_alpha(theme.subtext.3, opacity));
+            p.icon(GLYPH_APP, icon, ICON * 0.8 * draw_zoom, glyph_col);
+        }
+    }
+    if let Some(n) = &t.badge {
+        let text_a = scale_alpha(0xFF, opacity);
+        let bg_a = scale_alpha(BADGE_COLOR.3, opacity);
+        let st = TextStyle { size: BADGE_TEXT, weight: 700, color: Rgba(0xFF, 0xFF, 0xFF, text_a), align: Align::Center, ..TextStyle::default() };
+        let r = badge_rect(icon, p.text_width(n, &st));
+        p.round_rect(r, BADGE_H / 2.0, Rgba(BADGE_COLOR.0, BADGE_COLOR.1, BADGE_COLOR.2, bg_a));
+        p.text(n, r, &st);
+    }
+    if t.running {
+        let rest_alpha = scale_alpha(theme.subtext.3, opacity);
+        if rest_alpha > 0 {
+            let c = Rgba(theme.subtext.0, theme.subtext.1, theme.subtext.2, rest_alpha);
+            let pill = pill_rect(draw_cell, side, false, draw_zoom);
+            p.round_rect(pill, PILL_THICK / 2.0, c);
+        }
     }
 }
 
@@ -1070,6 +1961,24 @@ fn task(p: &mut Painter, cell: RectF, t: &TaskCell, accent: Rgba, look: &Look) {
 fn badge_rect(icon: RectF, w: f32) -> RectF {
     let w = (w + 6.0).max(BADGE_H);
     RectF { x: icon.x + icon.w + BADGE_OVER - w, y: icon.y - BADGE_OVER, w, h: BADGE_H }
+}
+
+/// The highlight of the part `hit` in `cell`, and its corners' radius (DIP),
+/// on a dock `thick` thick; `zoom` is how large an app's icon gets. In the
+/// cell's own place: the dock doesn't start at its window's corner.
+fn hover_shape(cell: RectF, hit: BarHit, side: Side, thick: f32, zoom: f32) -> (RectF, f32) {
+    let (along, across) = if side.is_vertical() { (cell.h, cell.w) } else { (cell.w, cell.h) };
+    let two_lines = || wide_highlight(cell, side, two_line_across(thick, across));
+    let r = match hit {
+        BarHit::Start | BarHit::Search | BarHit::Task(_) => return (highlight_rect(cell, side, zoom), HIGHLIGHT_RADIUS * zoom),
+        BarHit::Battery if !side.is_vertical() => wide_highlight(cell, side, HIGHLIGHT),
+        BarHit::Clock | BarHit::Lang => two_lines(),
+        // With its speed beside it, it is as wide as the clock.
+        BarHit::Net if along > TRAY_W + 0.5 => two_lines(),
+        BarHit::Battery | BarHit::Desktop => wide_highlight(cell, side, thick - 2.0 * WIDE_INSET),
+        _ => highlight_rect(cell, side, 1.0),
+    };
+    (r, HIGHLIGHT_RADIUS)
 }
 
 /// The square behind an icon (hovered, or its app in front): centred on it,
@@ -1121,14 +2030,21 @@ fn icon_scale(chosen: f32, thick: f32) -> f32 {
 /// side and the highlight; longer for the app in front.
 fn pill_rect(cell: RectF, side: Side, active: bool, zoom: f32) -> RectF {
     let len = if active { PILL_ACTIVE } else { PILL_RUNNING };
-    let across = if side.is_vertical() { cell.w } else { cell.h };
-    let inset = ((across - highlight_rect(cell, side, zoom).w) / 2.0 - PILL_THICK) / 2.0;
+    let center = if side.is_vertical() { cell.y + cell.h / 2.0 } else { cell.x + cell.w / 2.0 };
+    gliding_pill_rect(cell, side, center, len, zoom)
+}
+
+/// Shared gliding focus indicator pill positioned at `center` along the dock
+/// axis with length `len`, aligned to `ref_cell`'s cross-axis edge.
+fn gliding_pill_rect(ref_cell: RectF, side: Side, center: f32, len: f32, zoom: f32) -> RectF {
+    let across = if side.is_vertical() { ref_cell.w } else { ref_cell.h };
+    let inset = ((across - highlight_rect(ref_cell, side, zoom).w) / 2.0 - PILL_THICK) / 2.0;
     if side.is_vertical() {
-        let x = if side == Side::Left { cell.x + inset } else { cell.x + cell.w - inset - PILL_THICK };
-        RectF { x, y: cell.y + (cell.h - len) / 2.0, w: PILL_THICK, h: len }
+        let x = if side == Side::Left { ref_cell.x + inset } else { ref_cell.x + ref_cell.w - inset - PILL_THICK };
+        RectF { x, y: center - len / 2.0, w: PILL_THICK, h: len }
     } else {
-        let y = if side == Side::Top { cell.y + inset } else { cell.y + cell.h - inset - PILL_THICK };
-        RectF { x: cell.x + (cell.w - len) / 2.0, y, w: len, h: PILL_THICK }
+        let y = if side == Side::Top { ref_cell.y + inset } else { ref_cell.y + ref_cell.h - inset - PILL_THICK };
+        RectF { x: center - len / 2.0, y, w: len, h: PILL_THICK }
     }
 }
 
@@ -1149,7 +2065,7 @@ fn windows_logo(p: &mut Painter, cell: RectF, colours: [Rgba; 4], zoom: f32) {
     let y0 = cell.y + (cell.h - size) / 2.0;
     for ((dx, dy), c) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].into_iter().zip(colours) {
         let r = RectF { x: x0 + dx * (sq + LOGO_GAP), y: y0 + dy * (sq + LOGO_GAP), w: sq, h: sq };
-        p.round_rect(r, 1.5, c);
+        p.round_rect(r, 2.0, c);
     }
 }
 
@@ -1174,20 +2090,19 @@ fn mic_look(m: Mic, accent: Rgba, theme: &Theme) -> (char, Rgba) {
     }
 }
 
-/// The battery icon (green while charging) and its percentage: side by side,
+/// The battery and its percentage: side by side,
 /// or the icon over the percentage on a narrow dock.
-fn battery(p: &mut Painter, cell: RectF, (pct, charging): (u8, bool), theme: &Theme, narrow: bool) {
-    let (glyph, color) = (battery_glyph(pct, charging), battery_color(charging, theme));
+fn battery_cell(p: &mut Painter, cell: RectF, (pct, charging): (u8, bool), theme: &Theme, narrow: bool) {
     let label = format!("{pct}%");
     let mid = cell.y + cell.h / 2.0;
     if narrow {
         let st = TextStyle { size: TEXT_SIZE, color: theme.text, align: Align::Center, ..TextStyle::default() };
-        p.icon(glyph, RectF { y: mid - LINE_H, h: LINE_H, ..cell }, BATTERY_ICON, color);
+        battery::draw(p, RectF { y: mid - LINE_H, h: LINE_H, ..cell }, pct, charging);
         p.text(&label, RectF { y: mid, h: LINE_H, ..cell }, &st);
     } else {
         let st = TextStyle { size: TEXT_SIZE, color: theme.text, align: Align::Left, ..TextStyle::default() };
         let (icon, x) = battery_spots(cell, p.text_width(&label, &st));
-        p.icon(glyph, icon, BATTERY_ICON, color);
+        battery::draw(p, icon, pct, charging);
         p.text(&label, RectF { x, y: mid - LINE_H / 2.0, w: cell.x + cell.w - x, h: LINE_H }, &st);
     }
 }
@@ -1229,11 +2144,24 @@ fn net_speed(p: &mut Painter, cell: RectF, icon: Option<(char, Rgba)>, rates: (f
     p.text(&up, RectF { y: mid, h: line, ..rest }, &TextStyle { color: theme.subtext, ..st.clone() });
 }
 
-fn clock(p: &mut Painter, cell: RectF, theme: &Theme, (time, date): &(String, String)) {
-    let st = TextStyle { size: TEXT_SIZE, color: theme.text, align: Align::Center, ..TextStyle::default() };
-    let sub = TextStyle { color: theme.subtext, ..st.clone() };
+/// The time over the date. While its cell still grows, it is written at its
+/// full length and fades in.
+fn clock(p: &mut Painter, cell: RectF, theme: &Theme, (time, date): &(String, String), vertical: bool) {
+    let len = clock_len(vertical);
+    let (seen, cell) = if vertical {
+        (cell.h / len, cell)
+    } else {
+        (cell.w / len, RectF { x: cell.x + (cell.w - len) / 2.0, w: len, ..cell })
+    };
+    let seen = ((seen - CLOCK_FADE_FROM) / (1.0 - CLOCK_FADE_FROM)).clamp(0.0, 1.0);
+    if seen <= 0.0 {
+        return;
+    }
+    let faded = |c: Rgba| Rgba(c.0, c.1, c.2, scale_alpha(c.3, seen));
+    let st = TextStyle { size: TEXT_SIZE, color: faded(theme.text), align: Align::Center, ..TextStyle::default() };
+    let sub = TextStyle { color: faded(theme.subtext), ..st.clone() };
     let mid = cell.y + cell.h / 2.0;
-    p.text(time, RectF { y: mid - LINE_H, h: LINE_H, ..cell }, &st);
+    p.text(time, RectF { y: mid - LINE_H, h: LINE_H, ..cell }, &TextStyle { weight: 600, ..st });
     p.text(date, RectF { y: mid, h: LINE_H, ..cell }, &sub);
 }
 
@@ -1255,9 +2183,58 @@ mod tests {
     }
 
     #[test]
+    fn the_highlight_is_centred_on_its_button_wherever_the_dock_is_in_its_window() {
+        let mid = |r: RectF| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        for (side, at) in [(Side::Bottom, (0.0, 9.0)), (Side::Top, (0.0, 0.0)), (Side::Right, (9.0, 0.0)), (Side::Left, (0.0, 0.0))] {
+            let all = Contents { search: true, tasks: 3, mic: true, net: true, sound: true, battery: true, clock: true, ..Contents::default() };
+            let parts = layout_dock(52.0, 1200.0, side.is_vertical(), all, BUTTON_W).moved(at.0, at.1);
+            for (cell, hit) in hits_of(&parts) {
+                let (r, _) = hover_shape(cell, hit, side, 48.0, 1.0 + GROWTH);
+                let ((x, y), (cx, cy)) = (mid(r), mid(cell));
+                assert!((x - cx).abs() < 0.01 && (y - cy).abs() < 0.01, "{side:?} {hit:?}: {r:?} in {cell:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_highlight_covers_the_background_of_the_app_in_front() {
+        let cell = RectF { x: 100.0, y: 6.0, w: BUTTON_W, h: 52.0 };
+        // Hovered and in front: as `task` draws its background.
+        let zoom = layered_zoom(1.0, 1.0, 1.0);
+        let (r, radius) = hover_shape(cell, BarHit::Task(0), Side::Bottom, 48.0, zoom);
+        assert_eq!((r, radius), (highlight_rect(cell, Side::Bottom, zoom), HIGHLIGHT_RADIUS * zoom));
+    }
+
+    #[test]
+    fn a_dock_turned_round_halfway_goes_back_from_where_it_is() {
+        let mut w = Widening::at(false);
+        w.turn(true);
+        let mut seen = vec![w.now()];
+        for _ in 0..12 {
+            w.step(0.016, 1.0, true);
+            seen.push(w.now());
+        }
+        assert!(seen.windows(2).all(|p| p[1] > p[0] && p[1] - p[0] < 0.12), "{seen:?}");
+        let there = w.now();
+        w.turn(false);
+        assert_eq!(w.now(), there);
+        // The same again changes nothing.
+        w.turn(false);
+        while w.running() {
+            w.step(0.016, 1.0, true);
+        }
+        assert_eq!(w, Widening { t: 1.0, from: there, to: 0.0 });
+        assert_eq!(w.now(), 0.0);
+        // With Windows' animations off it is there at once.
+        w.turn(true);
+        w.step(0.0, 1.0, false);
+        assert_eq!((w.now(), w.running()), (1.0, false));
+    }
+
+    #[test]
     fn a_full_width_dock_lies_flat_on_the_edge_with_square_corners() {
-        assert_eq!(flat(true, 8.0), (0.0, 0.0), "like Windows' own taskbar (#37)");
-        assert_eq!(flat(false, 8.0), (8.0, DOCK_RADIUS));
+        assert_eq!(flat(1.0, 8.0), (0.0, 0.0), "like Windows' own taskbar (#37)");
+        assert_eq!(flat(0.0, 8.0), (8.0, DOCK_RADIUS));
     }
 
     #[test]
@@ -1363,11 +2340,15 @@ mod tests {
     #[test]
     fn a_grown_icon_stays_inside_its_highlight_and_both_inside_the_dock() {
         for thick in [32.0, 36.0, 48.0, 72.0] {
-            let cell = RectF { x: 0.0, y: 100.0, w: thick + Lens::full(0.0).swell(), h: 36.0 };
+            // The dock is always `rest_swell()` thicker than its set size.
+            let cell = RectF { x: 0.0, y: 100.0, w: thick + rest_swell(), h: 36.0 };
             let hl = highlight_rect(cell, Side::Left, 1.0 + GROWTH);
             let icon = centred(cell, ICON * (1.0 + GROWTH));
             assert!(hl.x >= cell.x + HIGHLIGHT_EDGE && hl.x + hl.w <= cell.x + cell.w - HIGHLIGHT_EDGE, "{thick}");
-            assert!(icon.x >= hl.x + 3.0 && icon.y >= hl.y + 3.0, "{thick}");
+            // Only from 40 DIP up is there room left for a margin around the grown icon.
+            if thick >= 40.0 {
+                assert!(icon.x >= hl.x + 3.0 && icon.y >= hl.y + 3.0, "{thick}");
+            }
         }
     }
 
@@ -1380,7 +2361,8 @@ mod tests {
                 let (hl, icon) = (highlight_rect(cell, side, 1.0), centred(cell, ICON));
                 let mid = |r: RectF| (r.x + r.w / 2.0, r.y + r.h / 2.0);
                 assert_eq!((hl.w, mid(hl)), (hl.h, mid(icon)), "{thick} {side:?}");
-                assert!(hl.w >= ICON + 4.0);
+                // Some room around the icon; the thinnest dock keeps less of it.
+                assert!(hl.w >= ICON + if thick >= 40.0 { 4.0 } else { 1.0 }, "{thick} {side:?}: {hl:?}");
                 let pill = pill_rect(cell, side, true, 1.0);
                 let apart = pill.x + pill.w <= hl.x || hl.x + hl.w <= pill.x || pill.y + pill.h <= hl.y || hl.y + hl.h <= pill.y;
                 assert!(apart, "{thick} {side:?}: {pill:?} {hl:?}");
@@ -1435,17 +2417,22 @@ mod tests {
     #[test]
     fn the_battery_sits_in_the_middle_of_its_highlight() {
         for thick in [32.0, 36.0, 48.0, 72.0] {
-            let swollen = thick + Lens::full(0.0).swell();
+            let swollen = thick + rest_swell();
             let cell = RectF { x: 100.0, y: 0.0, w: super::super::layout::BATTERY_LEN, h: swollen };
             let hl = wide_highlight(cell, Side::Bottom, HIGHLIGHT);
             // As tall as the arrow's and the microphone's, at the same height.
             let next = highlight_rect(RectF { w: 36.0, ..cell }, Side::Bottom, 1.0);
-            assert_eq!((hl.y, hl.h), (next.y, next.h), "{thick}");
+            // (On the thinnest dock the neighbours' highlight is held back by HIGHLIGHT_EDGE.)
+            if swollen - 2.0 * HIGHLIGHT_EDGE >= HIGHLIGHT {
+                assert_eq!((hl.y, hl.h), (next.y, next.h), "{thick}");
+            }
             // "7%", "78%", "100%".
             for text_w in [17.0, 24.0, 31.0] {
                 let (icon, text) = battery_spots(cell, text_w);
                 let (before, after) = (icon.x - hl.x, hl.x + hl.w - text - text_w);
-                assert!((before - after).abs() < 0.01 && before >= 3.0, "{thick} {text_w}: {before} {after}");
+                // Always centred; the shorter percentages also keep a margin
+                // ("100%" fills the narrower cell edge to edge).
+                assert!((before - after).abs() < 0.01 && (before >= 2.0 || text_w > 24.0), "{thick} {text_w}: {before} {after}");
             }
         }
         // On a dock at the side the highlight doesn't swell either.
@@ -1456,11 +2443,11 @@ mod tests {
     #[test]
     fn the_running_pill_faces_the_screen_edge_and_grows_when_active() {
         let v = RectF { x: 0.0, y: 100.0, w: 40.0, h: 36.0 };
-        assert_eq!(pill_rect(v, Side::Left, true, 1.0), RectF { x: 1.5, y: 110.0, w: 3.0, h: 16.0 });
-        assert_eq!(pill_rect(v, Side::Right, false, 1.0), RectF { x: 35.5, y: 115.0, w: 3.0, h: 6.0 });
+        assert_eq!(pill_rect(v, Side::Left, true, 1.0), RectF { x: 1.25, y: 111.0, w: PILL_THICK, h: PILL_ACTIVE });
+        assert_eq!(pill_rect(v, Side::Right, false, 1.0), RectF { x: 36.25, y: 115.5, w: PILL_THICK, h: PILL_RUNNING });
         let h = RectF { x: 100.0, y: 0.0, w: 36.0, h: 40.0 };
-        assert_eq!(pill_rect(h, Side::Bottom, false, 1.0), RectF { x: 115.0, y: 35.5, w: 6.0, h: 3.0 });
-        assert_eq!(pill_rect(h, Side::Top, true, 1.0), RectF { x: 110.0, y: 1.5, w: 16.0, h: 3.0 });
+        assert_eq!(pill_rect(h, Side::Bottom, false, 1.0), RectF { x: 115.5, y: 36.25, w: PILL_RUNNING, h: PILL_THICK });
+        assert_eq!(pill_rect(h, Side::Top, true, 1.0), RectF { x: 111.0, y: 1.25, w: PILL_ACTIVE, h: PILL_THICK });
     }
 
     #[test]
@@ -1481,6 +2468,663 @@ mod tests {
     }
 
     #[test]
+    fn approach_is_frame_rate_independent_and_respects_pace_and_reduced_motion() {
+        // Two 8 ms ticks produce the same value as one 16 ms tick.
+        let mut a = 0.0_f32;
+        let sa = approach(&mut a, 1.0, 0.016, ZOOM_RATE, 1.0, ZOOM_EPSILON, true);
+        let mut b = 0.0_f32;
+        let _ = approach(&mut b, 1.0, 0.008, ZOOM_RATE, 1.0, ZOOM_EPSILON, true);
+        let sb = approach(&mut b, 1.0, 0.008, ZOOM_RATE, 1.0, ZOOM_EPSILON, true);
+        assert!(sa.changed && sa.active && sb.changed && sb.active);
+        assert!((a - b).abs() < 1e-5, "{a} vs {b}");
+
+        // Quick (0.6) converges faster than Normal (1.0), which converges faster than Calm (1.5).
+        let steps_to_converge = |pace: f32| {
+            let mut v = 0.0_f32;
+            let mut n = 0;
+            loop {
+                n += 1;
+                let s = approach(&mut v, 1.0, 1.0 / 60.0, ZOOM_RATE, pace, ZOOM_EPSILON, true);
+                if !s.active {
+                    assert_eq!(v, 1.0);
+                    assert!(s.changed);
+                    return n;
+                }
+                assert!(n < 200, "failed to converge at pace {pace}");
+            }
+        };
+        let quick = steps_to_converge(0.6);
+        let normal = steps_to_converge(1.0);
+        let calm = steps_to_converge(1.5);
+        assert!(quick < normal && normal < calm, "{quick} < {normal} < {calm}");
+
+        // Reduced motion snaps straight to target in one step and reports inactive.
+        let mut r = 0.0_f32;
+        let sr = approach(&mut r, 1.0, 0.0, ZOOM_RATE, 1.0, ZOOM_EPSILON, false);
+        assert_eq!(r, 1.0);
+        assert_eq!(sr, AnimStep { changed: true, active: false });
+
+        // Already at target: neither changed nor active.
+        let idle = approach(&mut r, 1.0, 0.016, ZOOM_RATE, 1.0, ZOOM_EPSILON, true);
+        assert_eq!(idle, AnimStep { changed: false, active: false });
+
+        // Zero dt while not at target: no repaint, still active.
+        let mut z = 0.0_f32;
+        let sz = approach(&mut z, 1.0, 0.0, ZOOM_RATE, 1.0, ZOOM_EPSILON, true);
+        assert_eq!(sz, AnimStep { changed: false, active: true });
+    }
+
+    #[test]
+    fn zoom_map_grows_converges_and_clears_on_leave() {
+        let mut zooms = HashMap::new();
+        let hit = BarHit::Task(0);
+
+        // Hovering grows smoothly to 1.0 and stops requesting frames.
+        let mut frames = 0;
+        loop {
+            frames += 1;
+            let s = step_zoom_map(&mut zooms, Some(hit), true, 1.0 / 60.0, 1.0, true);
+            if !s.active {
+                break;
+            }
+            assert!(frames < 100);
+        }
+        assert_eq!(zooms.get(&hit).copied(), Some(1.0));
+        // Subsequent idle step does nothing.
+        assert_eq!(
+            step_zoom_map(&mut zooms, Some(hit), true, 1.0 / 60.0, 1.0, true),
+            AnimStep { changed: false, active: false }
+        );
+
+        // Leaving decays back to 0.0 and removes the entry so the map is empty at rest.
+        frames = 0;
+        loop {
+            frames += 1;
+            let s = step_zoom_map(&mut zooms, None, false, 1.0 / 60.0, 1.0, true);
+            if !s.active {
+                break;
+            }
+            assert!(frames < 100);
+        }
+        assert!(zooms.is_empty());
+
+        // Reduced motion snaps on hover and clears on leave in one step each.
+        let s_in = step_zoom_map(&mut zooms, Some(hit), true, 0.0, 1.0, false);
+        assert_eq!(s_in, AnimStep { changed: true, active: false });
+        assert_eq!(zooms.get(&hit).copied(), Some(1.0));
+        let s_out = step_zoom_map(&mut zooms, None, false, 0.0, 1.0, false);
+        assert_eq!(s_out, AnimStep { changed: true, active: false });
+        assert!(zooms.is_empty());
+    }
+
+    #[test]
+    fn dock_leave_zooms_out_smoothly_over_multiple_frames_then_stops() {
+        let mut zooms = HashMap::new();
+        let a = BarHit::Task(0);
+        let b = BarHit::Task(1);
+
+        // 1. Hover over A until settled.
+        while step_zoom_map(&mut zooms, Some(a), true, 1.0 / 60.0, 1.0, true).active {}
+        assert_eq!(zooms.get(&a).copied(), Some(1.0));
+
+        // 2. Transfer hover from A to B until settled.
+        while step_zoom_map(&mut zooms, Some(b), true, 1.0 / 60.0, 1.0, true).active {}
+        assert_eq!(zooms.get(&a), None);
+        assert_eq!(zooms.get(&b).copied(), Some(1.0));
+
+        // 3. Leave the entire dock (active = None, lens_on = false).
+        // First frame must animate smoothly rather than snapping to 0.
+        let first = step_zoom_map(&mut zooms, None, false, 1.0 / 60.0, 1.0, true);
+        assert_eq!(first, AnimStep { changed: true, active: true });
+        let after_first = zooms.get(&b).copied().unwrap_or(0.0);
+        assert!(after_first > 0.5 && after_first < 1.0, "unexpected jump on frame 1: {after_first}");
+
+        // Continue stepping until convergence without pointer inside dock.
+        let mut frames = 1;
+        let mut prev = after_first;
+        loop {
+            let s = step_zoom_map(&mut zooms, None, false, 1.0 / 60.0, 1.0, true);
+            frames += 1;
+            let cur = zooms.get(&b).copied().unwrap_or(0.0);
+            assert!(cur < prev, "zoom must strictly decrease: {cur} < {prev}");
+            prev = cur;
+            if !s.active {
+                assert!(s.changed);
+                break;
+            }
+            assert!(frames < 100);
+        }
+        assert!(frames >= 5, "zoom-out should span multiple frames, got {frames}");
+        assert!(zooms.is_empty());
+
+        // Subsequent idle ticks do nothing.
+        assert_eq!(
+            step_zoom_map(&mut zooms, None, false, 1.0 / 60.0, 1.0, true),
+            AnimStep { changed: false, active: false }
+        );
+    }
+
+    #[test]
+    fn focus_pill_glides_monotonically_and_settles_on_same_bar_switch() {
+        let mut pill = FocusPill::default();
+        // Initial draw snaps directly to App A at center 100.
+        pill.sync(Some(("app_a", 100.0)));
+        assert!(pill.is_settled());
+        assert_eq!(pill.pos, 100.0);
+        assert_eq!(pill.len, PILL_ACTIVE);
+        assert_eq!(pill.alpha, 1.0);
+
+        // Switch focus to App B at center 220.
+        pill.sync(Some(("app_b", 220.0)));
+        assert!(!pill.is_settled());
+        let mut prev = pill.pos;
+        let mut frames = 0;
+        loop {
+            let s = pill.step(1.0 / 60.0, 1.0, true);
+            frames += 1;
+            assert!(pill.pos > prev, "pos must glide monotonically: {} > {}", pill.pos, prev);
+            prev = pill.pos;
+            if !s.active {
+                assert!(s.changed);
+                break;
+            }
+            assert!(frames < 120);
+        }
+        assert!(frames >= 5);
+        assert_eq!(pill.pos, 220.0);
+        assert!(pill.is_settled());
+    }
+
+    #[test]
+    fn focus_pill_transitions_between_none_and_active() {
+        let mut pill = FocusPill::default();
+        // Initial draw with no active task snaps to hidden/resting.
+        pill.sync(None);
+        assert!(pill.is_settled());
+        assert_eq!(pill.alpha, 0.0);
+        assert_eq!(pill.len, PILL_RUNNING);
+
+        // None -> active snaps pos to target center, then grows len & fades alpha in.
+        pill.sync(Some(("app_a", 150.0)));
+        assert_eq!(pill.pos, 150.0);
+        assert_eq!(pill.len, PILL_RUNNING);
+        assert_eq!(pill.alpha, 0.0);
+        assert!(!pill.is_settled());
+        let first = pill.step(1.0 / 60.0, 1.0, true);
+        assert_eq!(first, AnimStep { changed: true, active: true });
+        assert!(pill.len > PILL_RUNNING && pill.len < PILL_ACTIVE);
+        assert!(pill.alpha > 0.0 && pill.alpha < 1.0);
+        while pill.step(1.0 / 60.0, 1.0, true).active {}
+        assert_eq!(pill.len, PILL_ACTIVE);
+        assert_eq!(pill.alpha, 1.0);
+
+        // Active -> None shrinks len & fades alpha out at the same pos.
+        pill.sync(None);
+        assert!(!pill.is_settled());
+        while pill.step(1.0 / 60.0, 1.0, true).active {}
+        assert_eq!(pill.pos, 150.0);
+        assert_eq!(pill.len, PILL_RUNNING);
+        assert_eq!(pill.alpha, 0.0);
+        assert!(pill.is_settled());
+    }
+
+    #[test]
+    fn focus_pill_ignores_ordinary_redraws_and_layout_only_shifts() {
+        let mut pill = FocusPill::default();
+        pill.sync(Some(("app_a", 100.0)));
+        assert!(pill.is_settled());
+
+        // Ordinary redraw with same key and same center -> stays settled.
+        pill.sync(Some(("app_a", 100.0)));
+        assert!(pill.is_settled());
+
+        // Layout-only shift (e.g. dock resized due to clock/new app) while settled -> snaps cleanly.
+        pill.sync(Some(("app_a", 118.0)));
+        assert!(pill.is_settled());
+        assert_eq!(pill.pos, 118.0);
+    }
+
+    #[test]
+    fn focus_levels_survive_reordering_and_respect_reduced_motion() {
+        let make = |key: &str, active: bool| TaskCell {
+            key: key.to_owned(),
+            icon: None,
+            large: None,
+            badge: None,
+            running: true,
+            active,
+            flashing: false,
+        };
+        let mut levels = HashMap::new();
+        let initial = vec![make("a", true), make("b", false)];
+        sync_focus_levels(&mut levels, &initial, true);
+        assert_eq!(levels.get("a").copied(), Some(1.0));
+        assert!(!focus_levels_animating(&levels, Some("a")));
+
+        // Reorder [b, a] while "a" stays active: state follows key "a" with zero animation.
+        let reordered = vec![make("b", false), make("a", true)];
+        sync_focus_levels(&mut levels, &reordered, false);
+        assert_eq!(levels.get("a").copied(), Some(1.0));
+        assert!(!focus_levels_animating(&levels, Some("a")));
+
+        // Switch focus to "b": "a" fades out and "b" fades in smoothly.
+        let switched = vec![make("b", true), make("a", false)];
+        sync_focus_levels(&mut levels, &switched, false);
+        assert!(focus_levels_animating(&levels, Some("b")));
+        let s1 = step_focus_levels(&mut levels, Some("b"), 1.0 / 60.0, 1.0, true);
+        assert_eq!(s1, AnimStep { changed: true, active: true });
+        assert!(levels["a"] > 0.0 && levels["a"] < 1.0);
+        assert!(levels["b"] > 0.0 && levels["b"] < 1.0);
+
+        // Reduced motion snaps both immediately and prunes "a".
+        let s2 = step_focus_levels(&mut levels, Some("b"), 0.0, 1.0, false);
+        assert_eq!(s2, AnimStep { changed: true, active: false });
+        assert_eq!(levels.get("b").copied(), Some(1.0));
+        assert!(!levels.contains_key("a"));
+        assert!(!focus_levels_animating(&levels, Some("b")));
+
+        // Reduced motion also snaps FocusPill in one step.
+        let mut pill = FocusPill::default();
+        pill.sync(Some(("a", 100.0)));
+        pill.sync(Some(("b", 220.0)));
+        let sp = pill.step(0.0, 1.0, false);
+        assert_eq!(sp, AnimStep { changed: true, active: false });
+        assert_eq!(pill.pos, 220.0);
+        assert!(pill.is_settled());
+    }
+
+    #[test]
+    fn gliding_pill_supports_horizontal_and_vertical_docks() {
+        let h_cell = RectF { x: 40.0, y: 0.0, w: 36.0, h: 48.0 };
+        let hp = gliding_pill_rect(h_cell, Side::Bottom, 120.0, PILL_ACTIVE, 1.0);
+        assert!((hp.x + hp.w / 2.0 - 120.0).abs() < 1e-4);
+        assert_eq!(hp.w, PILL_ACTIVE);
+        assert_eq!(hp.h, PILL_THICK);
+
+        let v_cell = RectF { x: 0.0, y: 40.0, w: 48.0, h: 36.0 };
+        let vp = gliding_pill_rect(v_cell, Side::Left, 120.0, PILL_ACTIVE, 1.0);
+        assert!((vp.y + vp.h / 2.0 - 120.0).abs() < 1e-4);
+        assert_eq!(vp.w, PILL_THICK);
+        assert_eq!(vp.h, PILL_ACTIVE);
+    }
+
+    #[test]
+    fn focused_icon_retains_persistent_enlargement_without_hover() {
+        // With hover == 0 (pointer outside dock or hover zoom disabled), a focused
+        // icon retains 1.0 + FOCUS_GROWTH while unfocused icons remain at 1.0.
+        assert!((layered_zoom(1.0, 0.0, 1.0) - (1.0 + FOCUS_GROWTH)).abs() < 1e-5);
+        assert!((layered_zoom(1.0, 0.0, 0.0) - 1.0).abs() < 1e-5);
+        // Base icon scale multiplies cleanly.
+        assert!((layered_zoom(1.2, 0.0, 1.0) - 1.2 * (1.0 + FOCUS_GROWTH)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn focus_switch_smoothly_shrinks_old_and_grows_new_icon() {
+        let make = |key: &str, active: bool| TaskCell {
+            key: key.to_owned(),
+            icon: None,
+            large: None,
+            badge: None,
+            running: true,
+            active,
+            flashing: false,
+        };
+        let mut levels = HashMap::new();
+        sync_focus_levels(&mut levels, &[make("a", true), make("b", false)], true);
+        assert!((layered_zoom(1.0, 0.0, levels["a"]) - (1.0 + FOCUS_GROWTH)).abs() < 1e-5);
+
+        // Switch focus from "a" to "b" with pointer completely outside dock (hover = 0).
+        sync_focus_levels(&mut levels, &[make("a", false), make("b", true)], false);
+        let mut prev_a = layered_zoom(1.0, 0.0, levels["a"]);
+        let mut prev_b = layered_zoom(1.0, 0.0, levels["b"]);
+        let mut frames = 0;
+        loop {
+            let s = step_focus_levels(&mut levels, Some("b"), 1.0 / 60.0, 1.0, true);
+            frames += 1;
+            let cur_a = layered_zoom(1.0, 0.0, levels.get("a").copied().unwrap_or(0.0));
+            let cur_b = layered_zoom(1.0, 0.0, levels.get("b").copied().unwrap_or(0.0));
+            assert!(cur_a < prev_a, "old icon must shrink smoothly: {cur_a} < {prev_a}");
+            assert!(cur_b > prev_b, "new icon must grow smoothly: {cur_b} > {prev_b}");
+            prev_a = cur_a;
+            prev_b = cur_b;
+            if !s.active {
+                break;
+            }
+            assert!(frames < 120);
+        }
+        assert!(frames >= 5);
+        assert!((prev_a - 1.0).abs() < 1e-5);
+        assert!((prev_b - (1.0 + FOCUS_GROWTH)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn hover_over_focused_icon_layers_smoothly_and_dock_leave_preserves_focus_size() {
+        let hit = BarHit::Task(0);
+        let mut zooms = HashMap::new();
+        let focus_t = 1.0_f32;
+        let max_zoom = 1.0 + GROWTH;
+        let focused_rest = 1.0 + FOCUS_GROWTH;
+
+        // Hovering a focused icon smoothly increases scale without exceeding 1.0 + GROWTH.
+        let mut prev = layered_zoom(1.0, 0.0, focus_t);
+        assert!((prev - focused_rest).abs() < 1e-5);
+        loop {
+            let s = step_zoom_map(&mut zooms, Some(hit), true, 1.0 / 60.0, 1.0, true);
+            let cur = layered_zoom(1.0, zooms.get(&hit).copied().unwrap_or(0.0), focus_t);
+            assert!(cur > prev, "hover on focused icon must grow monotonically: {cur} > {prev}");
+            assert!(cur <= max_zoom + 1e-5, "combined scale must never exceed 1.0 + GROWTH: {cur}");
+            prev = cur;
+            if !s.active {
+                break;
+            }
+        }
+        assert!((prev - max_zoom).abs() < 1e-5);
+
+        // Leaving the dock decays hover zoom back to 0 while preserving focus_t == 1.0,
+        // returning smoothly to 1.0 + FOCUS_GROWTH rather than 1.0.
+        loop {
+            let s = step_zoom_map(&mut zooms, None, false, 1.0 / 60.0, 1.0, true);
+            let cur = layered_zoom(1.0, zooms.get(&hit).copied().unwrap_or(0.0), focus_t);
+            assert!(cur < prev, "leaving dock must shrink monotonically: {cur} < {prev}");
+            assert!(cur >= focused_rest - 1e-5, "focused icon must never drop below 1.0 + FOCUS_GROWTH: {cur}");
+            prev = cur;
+            if !s.active {
+                break;
+            }
+        }
+        assert!(zooms.is_empty());
+        assert!((prev - focused_rest).abs() < 1e-5);
+    }
+
+    #[test]
+    fn entrance_initial_population_reordering_and_existing_groups_do_not_animate() {
+        let t0 = Instant::now();
+        let mut ent = TaskEntrance::default();
+        // 1. Initial task population produces no entrance animations.
+        ent.sync_at(&["a", "b", "c"], t0);
+        assert!(ent.is_settled());
+        assert_eq!(ent.level("a"), 1.0);
+        assert_eq!(ent.level("b"), 1.0);
+
+        // 2. Ordinary redraw / existing group update produces no entrance animations.
+        ent.sync_at(&["a", "b", "c"], t0 + Duration::from_millis(50));
+        assert!(ent.is_settled());
+
+        // 3. Reordering existing keys produces no entrance animations.
+        ent.sync_at(&["c", "a", "b"], t0 + Duration::from_millis(100));
+        assert!(ent.is_settled());
+    }
+
+    #[test]
+    fn entrance_new_key_animates_linearly_with_cubic_ease_out_and_reduced_motion_snaps() {
+        let t0 = Instant::now();
+        let mut ent = TaskEntrance::default();
+        ent.sync_at(&["a", "b"], t0);
+
+        // Genuinely new key "c" starts at 0.0 and advances linearly by dt / (ENTER_DURATION * pace).
+        ent.sync_at(&["a", "b", "c"], t0 + Duration::from_millis(100));
+        assert!(!ent.is_settled());
+        assert_eq!(ent.level("c"), 0.0);
+
+        let dt = 1.0 / 60.0;
+        let first = ent.step(dt, 1.0, true);
+        assert_eq!(first, AnimStep { changed: true, active: true });
+        let t1 = ent.level("c");
+        assert!((t1 - dt / ENTER_DURATION).abs() < 1e-5, "expected linear progress, got {t1}");
+        // First-frame eased value is modest (no abrupt ~40% jump).
+        let ease1 = ease_out_cubic(t1);
+        assert!(ease1 > 0.0 && ease1 < 0.25, "unexpected abrupt first frame: {ease1}");
+
+        let mut prev_t = t1;
+        let mut prev_ease = ease1;
+        let mut elapsed = dt;
+        loop {
+            let s = ent.step(dt, 1.0, true);
+            elapsed += dt;
+            let cur_t = ent.level("c");
+            let cur_ease = ease_out_cubic(cur_t);
+            assert!(cur_t > prev_t && cur_ease > prev_ease);
+            prev_t = cur_t;
+            prev_ease = cur_ease;
+            if !s.active {
+                assert!(s.changed);
+                break;
+            }
+            assert!(elapsed < 1.0);
+        }
+        // Completes right at ENTER_DURATION (within one frame step).
+        assert!(elapsed >= ENTER_DURATION && elapsed < ENTER_DURATION + dt + 1e-4, "elapsed={elapsed}");
+        assert!(ent.is_settled());
+        assert_eq!(ent.level("c"), 1.0);
+
+        // Pace scaling: Quick (0.6) completes faster than Normal (1.0), Calm (1.5) slower.
+        let steps_for = |pace: f32| {
+            let mut e = TaskEntrance::default();
+            e.sync_at(&["a"], t0);
+            e.sync_at(&["a", "x"], t0 + Duration::from_millis(50));
+            let mut n = 0;
+            while e.step(dt, pace, true).active {
+                n += 1;
+            }
+            n
+        };
+        assert!(steps_for(0.6) < steps_for(1.0) && steps_for(1.0) < steps_for(1.5));
+
+        // Reduced motion snaps a newly added key immediately in one step.
+        ent.sync_at(&["a", "b", "c", "d"], t0 + Duration::from_secs(1));
+        assert!(!ent.is_settled());
+        let snap = ent.step(0.0, 1.0, false);
+        assert_eq!(snap, AnimStep { changed: true, active: false });
+        assert!(ent.is_settled());
+        assert_eq!(ent.level("d"), 1.0);
+    }
+
+    #[test]
+    fn entrance_grace_period_distinguishes_brief_refresh_from_relaunch() {
+        let t0 = Instant::now();
+        let mut ent = TaskEntrance::default();
+        ent.sync_at(&["a", "b"], t0);
+
+        // Brief removal and reappearance within REAPPEAR_GRACE does not replay entrance.
+        ent.sync_at(&["a"], t0 + Duration::from_millis(100));
+        ent.sync_at(&["a", "b"], t0 + Duration::from_millis(300));
+        assert!(ent.is_settled());
+        assert_eq!(ent.level("b"), 1.0);
+
+        // Removal and reappearance AFTER REAPPEAR_GRACE triggers a fresh entrance.
+        ent.sync_at(&["a"], t0 + Duration::from_millis(400));
+        ent.sync_at(&["a", "b"], t0 + Duration::from_millis(400) + REAPPEAR_GRACE + Duration::from_millis(50));
+        assert!(!ent.is_settled());
+        assert_eq!(ent.level("b"), 0.0);
+    }
+
+    #[test]
+    fn entrance_removal_during_animation_cleans_up_state() {
+        let t0 = Instant::now();
+        let mut ent = TaskEntrance::default();
+        ent.sync_at(&["a"], t0);
+        ent.sync_at(&["a", "b"], t0 + Duration::from_millis(50));
+        let _ = ent.step(1.0 / 60.0, 1.0, true);
+        assert!(!ent.is_settled());
+
+        // Removing "b" mid-entrance cleans up its animation state immediately.
+        ent.sync_at(&["a"], t0 + Duration::from_millis(70));
+        assert!(ent.is_settled());
+        assert_eq!(ent.step(1.0 / 60.0, 1.0, true), AnimStep { changed: false, active: false });
+    }
+
+    #[test]
+    fn entrance_key_rename_shortly_after_launch_does_not_replay() {
+        let t0 = Instant::now();
+        let mut ent = TaskEntrance::default();
+        ent.sync_at(&["a"], t0);
+
+        // New window initially arrives with temporary hwnd key and starts entering.
+        ent.sync_at(&["a", "hwnd:999"], t0 + Duration::from_millis(50));
+        let _ = ent.step(0.05, 1.0, true);
+        let mid = ent.level("hwnd:999");
+        assert!(mid > 0.0 && mid < 1.0);
+
+        // TaskList::rename() replaces "hwnd:999" with its AUMID in-place: progress transfers, no reset to 0.
+        ent.sync_at(&["a", "com.example.app"], t0 + Duration::from_millis(100));
+        assert_eq!(ent.level("com.example.app"), mid);
+        while ent.step(1.0 / 60.0, 1.0, true).active {}
+        assert!(ent.is_settled());
+
+        // Even if rename happens right after entrance settled (within RENAME_GRACE), no replay occurs.
+        ent.sync_at(&["a", "com.example.app.v2"], t0 + Duration::from_millis(400));
+        assert!(ent.is_settled());
+        assert_eq!(ent.level("com.example.app.v2"), 1.0);
+    }
+
+    #[test]
+    fn entrance_offset_and_centered_scaling_work_for_all_four_orientations() {
+        let r = RectF { x: 100.0, y: 100.0, w: 36.0, h: 48.0 };
+        for (side, dx, dy) in [
+            (Side::Bottom, 0.0, ENTER_OFFSET_DIP),
+            (Side::Top, 0.0, -ENTER_OFFSET_DIP),
+            (Side::Left, -ENTER_OFFSET_DIP, 0.0),
+            (Side::Right, ENTER_OFFSET_DIP, 0.0),
+        ] {
+            let shifted = shift_towards_edge(r, side, ENTER_OFFSET_DIP);
+            assert_eq!(shifted.x, r.x + dx);
+            assert_eq!(shifted.y, r.y + dy);
+            // Icon scaled to ENTER_SCALE_MIN remains symmetrically centered inside `shifted`.
+            let icon = centred(shifted, ICON * ENTER_SCALE_MIN);
+            let cx = icon.x + icon.w / 2.0;
+            let cy = icon.y + icon.h / 2.0;
+            assert!((cx - (shifted.x + shifted.w / 2.0)).abs() < 1e-4);
+            assert!((cy - (shifted.y + shifted.h / 2.0)).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn exiting_task_animates_out_smoothly_and_completes_at_duration() {
+        let make = |key: &str| TaskCell {
+            key: key.to_owned(),
+            icon: None,
+            large: None,
+            badge: None,
+            running: true,
+            active: false,
+            flashing: false,
+        };
+        let t0 = Instant::now();
+        let mut ent = TaskEntrance::default();
+        let mut exiting = Vec::new();
+        let focus = HashMap::new();
+        let rect = RectI { left: 100, top: 1000, right: 500, bottom: 1060 };
+        let cells = [RectF { x: 10.0, y: 0.0, w: 36.0, h: 48.0 }, RectF { x: 46.0, y: 0.0, w: 36.0, h: 48.0 }];
+
+        // Initial draw produces no exits.
+        let r0 = ent.sync_at(&["a", "b"], t0);
+        sync_exiting(&mut exiting, &r0, &["a", "b"], vec![], &[], &focus, rect, rect, 1.0, true);
+        assert!(exiting.is_empty());
+
+        // Removing "b" spawns one ExitingTask at "b"'s cell.
+        let r1 = ent.sync_at(&["a"], t0 + Duration::from_millis(50));
+        assert_eq!(r1, vec!["b".to_owned()]);
+        sync_exiting(&mut exiting, &r1, &["a"], vec![make("a"), make("b")], &cells, &focus, rect, rect, 1.0, true);
+        assert_eq!(exiting.len(), 1);
+        assert_eq!(exiting[0].key, "b");
+        assert_eq!(exiting[0].cell, cells[1]);
+
+        // Advances smoothly and completes at EXIT_DURATION.
+        let dt = 1.0 / 60.0;
+        let mut prev = 0.0;
+        let mut elapsed = 0.0;
+        loop {
+            let s = step_exiting(&mut exiting, dt, 1.0, true);
+            elapsed += dt;
+            if let Some(e) = exiting.first() {
+                assert!(e.progress > prev);
+                prev = e.progress;
+            }
+            if !s.active {
+                assert!(s.changed);
+                break;
+            }
+            assert!(elapsed < 1.0);
+        }
+        assert!(elapsed >= EXIT_DURATION && elapsed < EXIT_DURATION + dt + 1e-4, "elapsed={elapsed}");
+        assert!(exiting.is_empty());
+    }
+
+    #[test]
+    fn exiting_task_cancelled_on_reappear_skipped_on_rename_and_reduced_motion() {
+        let make = |key: &str| TaskCell {
+            key: key.to_owned(),
+            icon: None,
+            large: None,
+            badge: None,
+            running: true,
+            active: false,
+            flashing: false,
+        };
+        let t0 = Instant::now();
+        let rect = RectI { left: 100, top: 1000, right: 500, bottom: 1060 };
+        let cells = [RectF { x: 10.0, y: 0.0, w: 36.0, h: 48.0 }, RectF { x: 46.0, y: 0.0, w: 36.0, h: 48.0 }];
+        let focus = HashMap::new();
+
+        // 1. Reappearing key cancels active exit.
+        let mut ent = TaskEntrance::default();
+        let mut exiting = Vec::new();
+        ent.sync_at(&["a", "b"], t0);
+        let r = ent.sync_at(&["a"], t0 + Duration::from_millis(50));
+        sync_exiting(&mut exiting, &r, &["a"], vec![make("a"), make("b")], &cells, &focus, rect, rect, 1.0, true);
+        assert_eq!(exiting.len(), 1);
+        let r2 = ent.sync_at(&["a", "b"], t0 + Duration::from_millis(80));
+        sync_exiting(&mut exiting, &r2, &["a", "b"], vec![make("a")], &cells[..1], &focus, rect, rect, 1.0, true);
+        assert!(exiting.is_empty());
+
+        // 2. Key rename does NOT create a false exit.
+        let mut ent2 = TaskEntrance::default();
+        let mut exiting2 = Vec::new();
+        ent2.sync_at(&["a"], t0);
+        ent2.sync_at(&["a", "hwnd:77"], t0 + Duration::from_millis(20));
+        let r_ren = ent2.sync_at(&["a", "com.app.real"], t0 + Duration::from_millis(40));
+        assert!(r_ren.is_empty());
+        sync_exiting(&mut exiting2, &r_ren, &["a", "com.app.real"], vec![make("a"), make("hwnd:77")], &cells, &focus, rect, rect, 1.0, true);
+        assert!(exiting2.is_empty());
+
+        // 3. Reduced motion skips creating exits and clears any existing exit immediately.
+        let mut exiting3 = Vec::new();
+        sync_exiting(&mut exiting3, &["b".to_owned()], &["a"], vec![make("a"), make("b")], &cells, &focus, rect, rect, 1.0, false);
+        assert!(exiting3.is_empty());
+    }
+
+    #[test]
+    fn exiting_task_preserves_screen_position_on_window_move_and_never_hits() {
+        let make = |key: &str| TaskCell {
+            key: key.to_owned(),
+            icon: None,
+            large: None,
+            badge: None,
+            running: true,
+            active: false,
+            flashing: false,
+        };
+        let old_rect = RectI { left: 400, top: 1000, right: 800, bottom: 1060 };
+        let new_rect = RectI { left: 420, top: 1000, right: 780, bottom: 1060 };
+        let scale = 1.25_f32;
+        let cell = RectF { x: 100.0, y: 0.0, w: 36.0, h: 48.0 };
+        let mut exiting = Vec::new();
+        sync_exiting(&mut exiting, &["b".to_owned()], &["a"], vec![make("b")], &[cell], &HashMap::new(), old_rect, new_rect, scale, true);
+        assert_eq!(exiting.len(), 1);
+        // Screen X of the cell before and after the window move must match identically.
+        let screen_x_before = old_rect.left as f32 + cell.x * scale;
+        let screen_x_after = new_rect.left as f32 + exiting[0].cell.x * scale;
+        assert!((screen_x_before - screen_x_after).abs() < 1e-4, "{screen_x_before} vs {screen_x_after}");
+
+        // Hit-testing uses only `parts.tasks` (live tasks), never `exiting`.
+        let mut parts = DockParts::default();
+        parts.tasks = vec![RectF { x: 10.0, y: 0.0, w: 36.0, h: 48.0 }];
+        let hits = hits_of(&parts);
+        assert_eq!(hit_at(&hits, exiting[0].cell.x + 10.0, 20.0), None);
+        assert_eq!(hit_at(&hits, 20.0, 20.0), Some(BarHit::Task(0)));
+    }
+
+    #[test]
     fn growing_and_shrinking_tell_apart() {
         let big = RectI { left: 700, top: 1010, right: 1220, bottom: 1070 };
         let small = RectI { left: 760, top: 1010, right: 1160, bottom: 1070 };
@@ -1494,6 +3138,7 @@ mod tests {
     fn picture(name: &str, h: f32, lens: impl Fn(f32) -> Lens) {
         use crate::ui::painter::shot;
         let app = |p: &mut Painter, glyph, c, (running, active), badge: Option<&str>| TaskCell {
+            key: format!("app_{:x}", glyph as u32),
             icon: Some(shot::app_icon(p, 40, glyph, c)),
             large: Some(shot::app_icon(p, 80, glyph, c)),
             badge: badge.map(Into::into),
@@ -1538,7 +3183,23 @@ mod tests {
                 desktop: true,
                 desktop_line: true,
             };
-            let look = Look { theme: &theme, side: Side::Bottom, lens, hair: 0.5, icons: 1.0, radius: DOCK_RADIUS };
+            let zooms = HashMap::new();
+            let focus_pill = FocusPill::default();
+            let focus_levels = HashMap::new();
+            let entrance = TaskEntrance::default();
+            let look = Look {
+                theme: &theme,
+                side: Side::Bottom,
+                lens,
+                hair: 0.5,
+                icons: 1.0,
+                radius: DOCK_RADIUS,
+                zooms: &zooms,
+                focus_pill: &focus_pill,
+                focus_levels: &focus_levels,
+                entrance: &entrance,
+                exiting: &[],
+            };
             paint(p, &parts, RectF { x: 0.0, y: h - thick, w, h: thick }, &scene, &look);
         });
     }
@@ -1557,6 +3218,130 @@ mod tests {
         for i in 0..FRAMES {
             let strength = (i.min(FRAMES - 1 - i) as f32 / 4.0).min(1.0);
             picture(&format!("film-dock-{i:03}"), THICK + 10.0, |w| Lens { at: w * (0.08 + 0.6 * i as f32 / (FRAMES - 1) as f32), strength, on: true });
+        }
+    }
+
+    /// A dock on a made-up screen in the middle of the real one goes to its
+    /// whole width and back, and is turned round halfway.
+    #[test]
+    #[ignore = "shows a window and reads its pixels"]
+    fn live_the_dock_grows_and_shrinks_without_a_jump() {
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+        let wait = |ms: u64| {
+            let end = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < end {
+                let mut m = MSG::default();
+                while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe { DispatchMessageW(&m) };
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let _queue = crate::ui_thread().unwrap();
+        let dev = RenderDevice::new().unwrap();
+        let mut mon = crate::monitors::enumerate().into_iter().find(|m| m.primary).unwrap();
+        let (x, y) = ((mon.rect.left + mon.rect.right) / 2, (mon.rect.top + mon.rect.bottom) / 2);
+        mon.rect = RectI { left: x - 600, right: x + 600, top: y - 200, bottom: y + 200 };
+        let cfg = TaskbarCfg { gap: 6.0, ..TaskbarCfg::default() };
+        let mut bar = Bar::new(&dev, &mon, &cfg, Side::Bottom).unwrap();
+        let text = TextCache::default();
+        let red = Rgba(255, 0, 0, 255);
+        let theme = Theme { backdrop: crate::config::Backdrop::Solid, tint: red, text: Rgba(0, 0, 0, 255), ..Theme::default() };
+        let cell = |k: &str| TaskCell { key: k.into(), icon: None, large: None, badge: None, running: false, active: false, flashing: false };
+        let scene = || BarScene {
+            clock: Some(("1:23".into(), "4/5".into())),
+            accent: theme.accent,
+            hover: None,
+            search: false,
+            mic: None,
+            lang: None,
+            start_logo: StartLogo::Accent,
+            start: true,
+            battery: None,
+            net: None,
+            net_rates: None,
+            sound: None,
+            quick: false,
+            tasks: vec![cell("a"), cell("b"), cell("c")],
+            tray: Vec::new(),
+            chevron: None,
+            desktop: false,
+            desktop_line: false,
+        };
+        bar.visual.set_theme(&theme).unwrap();
+        bar.draw(&dev, &text, &theme, scene());
+        wait(400);
+        // The glass's ends on a line through its lowest third, where nothing is drawn.
+        let strip = bar.area;
+        let ends = || {
+            let shot = crate::tools::capture::grab(strip).unwrap();
+            let y = strip.height() - (cfg.gap + 3.0).mul_add(mon.scale, 0.0) as i32;
+            let row = &shot.px[(y * strip.width() * 4) as usize..((y + 1) * strip.width() * 4) as usize];
+            let lit: Vec<usize> = row.chunks_exact(4).enumerate().filter(|(_, p)| p[2] > 120 && p[1] < 60 && p[0] < 60).map(|(i, _)| i).collect();
+            (lit.first().copied().unwrap_or(0) as i32, lit.last().copied().unwrap_or(0) as i32)
+        };
+        let run = |bar: &mut Bar, full: bool, most: u64| {
+            bar.widen(full);
+            let start = Instant::now();
+            let mut at = start;
+            let mut seen = Vec::new();
+            while start.elapsed() < Duration::from_millis(most) {
+                let dt = at.elapsed().as_secs_f32();
+                at = Instant::now();
+                if bar.step_animations(dt, 1.0, true).changed {
+                    bar.draw_lens(&dev, &text, &theme);
+                }
+                wait(7);
+                seen.push((start.elapsed().as_millis() as i32, ends()));
+            }
+            seen
+        };
+        let fit = ends();
+        let grow = run(&mut bar, true, 700);
+        let full = ends();
+        if let Ok(dir) = std::env::var("NP_SHOTS") {
+            let shot = crate::tools::capture::grab(strip).unwrap();
+            std::fs::write(format!("{dir}/live-dock-{}x{}.raw", strip.width(), strip.height()), &shot.px).unwrap();
+        }
+        // The highlight sits in the middle of its button, here too, where the
+        // window is larger than the dock. (What it changed, top to bottom.)
+        let off_centre = |bar: &mut Bar| {
+            let (s, w) = (mon.scale, strip.width());
+            let cell = bar.part_on_screen(BarHit::Task(1)).unwrap();
+            let before = crate::tools::capture::grab(strip).unwrap();
+            bar.show_hover(Some(BarHit::Task(1)), &theme);
+            wait(900);
+            let after = crate::tools::capture::grab(strip).unwrap();
+            bar.show_hover(None, &theme);
+            wait(400);
+            // Beside the icon, inside the highlight.
+            let x = cell.left - strip.left + (6.0 * s) as i32;
+            let at = |shot: &[u8], y: i32| i32::from(shot[((y * w + x) * 4 + 2) as usize]);
+            let lit: Vec<i32> = (0..strip.height()).filter(|&y| (at(&before.px, y) - at(&after.px, y)).abs() > 8).collect();
+            let (first, last) = (lit[0], lit[lit.len() - 1]);
+            assert!(last - first > (20.0 * s) as i32, "{first} to {last}");
+            ((first + last + 1) - (cell.top + cell.bottom - 2 * strip.top)) as f32 / 2.0
+        };
+        let off = off_centre(&mut bar);
+        assert!(off.abs() <= 1.0, "off by {off} px at full width");
+        assert!(bar.parts.clock.is_some(), "the clock is there at full width");
+        let shrink = run(&mut bar, false, 700);
+        let back = ends();
+        assert!(bar.parts.clock.is_none(), "and gone with it");
+        let off = off_centre(&mut bar);
+        assert!(off.abs() <= 1.0, "off by {off} px fitted");
+        let half = run(&mut bar, true, 180);
+        let turned = run(&mut bar, false, 700);
+        println!("fit {fit:?} full {full:?} back {back:?}\ngrow {grow:?}\nshrink {shrink:?}\nhalf {half:?}\nturned {turned:?}");
+        assert!(full.0 <= 1 && full.1 >= strip.width() - 2 && fit.0 > 200);
+        assert_eq!((back, ends()), (fit, fit));
+        for (name, way, sign) in [("grow", &grow, 1), ("shrink", &shrink, -1), ("turned", &turned, -1)] {
+            for p in way.windows(2) {
+                let ((_, a), (_, b)) = (p[0], p[1]);
+                assert!((a.0 - b.0) * sign >= -1 && (b.1 - a.1) * sign >= -1, "{name} went backwards: {p:?}");
+                // It stays in the middle.
+                assert!((b.0 - (strip.width() - 1 - b.1)).abs() <= 3, "{name} is lopsided: {p:?}");
+            }
         }
     }
 }

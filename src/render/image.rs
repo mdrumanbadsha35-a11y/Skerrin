@@ -93,11 +93,44 @@ pub struct Art {
     pub accent: Option<Rgba>,
 }
 
+/// Scales `(w, h)` proportionally so the longest side is at most `max_px`,
+/// never upscaling images already within `max_px`.
+pub fn scaled_size((w, h): (u32, u32), max_px: u32) -> (u32, u32) {
+    let longest = w.max(h).max(1);
+    let max_px = max_px.max(1);
+    if longest <= max_px {
+        return (w.max(1), h.max(1));
+    }
+    let scale = max_px as f32 / longest as f32;
+    let tw = ((w as f32 * scale).round() as u32).clamp(1, max_px);
+    let th = ((h as f32 * scale).round() as u32).clamp(1, max_px);
+    (tw, th)
+}
+
 /// Decodes encoded image bytes, scales to fit `max_px` square, and uploads
 /// to the D2D device (bitmaps are device-wide, so any surface can draw it).
 pub fn decode_art(dev: &RenderDevice, bytes: &[u8], max_px: u32) -> Result<Art> {
     let (w, h, px) = decode_pixels(bytes, max_px)?;
     Ok(Art { bitmap: upload_pbgra(dev, w, h, &px)?, accent: accent_from_pixels(&px) })
+}
+
+/// Decodes encoded image bytes, scales down to fit within `max_px` without
+/// upscaling small sources, and uploads as a D2D bitmap (skips accent extraction).
+pub fn decode_bitmap(dev: &RenderDevice, bytes: &[u8], max_px: u32) -> Result<ID2D1Bitmap1> {
+    let (w, h, px) = decode_pixels(bytes, max_px)?;
+    upload_pbgra(dev, w, h, &px)
+}
+
+/// Decodes encoded image bytes at their original full resolution (bounded only
+/// by the GPU's maximum Direct2D bitmap size) and uploads as a D2D bitmap.
+pub fn decode_original_bitmap(dev: &RenderDevice, bytes: &[u8]) -> Result<ID2D1Bitmap1> {
+    let max_px = unsafe {
+        dev.d2d
+            .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+            .map(|ctx| ctx.GetMaximumBitmapSize().max(2048))
+            .unwrap_or(4096)
+    };
+    decode_bitmap(dev, bytes, max_px)
 }
 
 /// Encoded image bytes as premultiplied BGRA, scaled to fit `max_px` square:
@@ -111,12 +144,15 @@ pub fn decode_pixels(bytes: &[u8], max_px: u32) -> Result<(u32, u32, Vec<u8>)> {
         let frame = decoder.GetFrame(0)?;
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h)?;
-        let scale = (max_px as f32 / w.max(h).max(1) as f32).min(1.0);
-        let (tw, th) = (((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1));
-        let scaler = wic.CreateBitmapScaler()?;
-        scaler.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant)?;
+        let (tw, th) = scaled_size((w, h), max_px);
         let conv = wic.CreateFormatConverter()?;
-        conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
+        if (tw, th) == (w, h) {
+            conv.Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
+        } else {
+            let scaler = wic.CreateBitmapScaler()?;
+            scaler.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant)?;
+            conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
+        }
         let stride = tw * 4;
         let mut px = vec![0u8; (stride * th) as usize];
         conv.CopyPixels(std::ptr::null(), stride, &mut px)?;
@@ -270,7 +306,7 @@ mod tests {
         bmp.extend([1, 0, 32, 0]);
         bmp.extend([0u8; 24]);
         bmp.extend(vec![0xFF; (n * n * 4) as usize]);
-        let file = std::env::temp_dir().join(format!("pixelperch-cut-{}.jpg", std::process::id()));
+        let file = std::env::temp_dir().join(format!("islet-cut-{}.jpg", std::process::id()));
         save_cut(&bmp, (16, 9), &file).expect("saved");
         let got = decode_pixels(&std::fs::read(&file).unwrap(), 100).unwrap();
         std::fs::remove_file(&file).unwrap();
@@ -290,5 +326,20 @@ mod tests {
         px.extend(fill(220, 60, 10, 30)); // blue-ish
         let c = accent_from_pixels(&px).expect("accent");
         assert!(c.2 > c.0, "blue wins: {c:?}");
+    }
+
+    #[test]
+    fn scaled_size_preserves_aspect_respects_cap_and_never_upscales() {
+        assert_eq!(scaled_size((1920, 1080), 512), (512, 288));
+        assert_eq!(scaled_size((3840, 2160), 512), (512, 288));
+        assert_eq!(scaled_size((3440, 1440), 512), (512, 214));
+        assert_eq!(scaled_size((1080, 1920), 512), (288, 512));
+        // Small sources stay at native dimensions (no upscaling).
+        assert_eq!(scaled_size((64, 48), 512), (64, 48));
+        assert_eq!(scaled_size((512, 288), 512), (512, 288));
+        // Extreme aspect ratios stay strictly within max_px and >= 1.
+        let (ew, eh) = scaled_size((8000, 20), 512);
+        assert_eq!(ew, 512);
+        assert!((1..=512).contains(&eh));
     }
 }

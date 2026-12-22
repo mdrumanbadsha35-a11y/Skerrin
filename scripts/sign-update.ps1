@@ -7,7 +7,7 @@ param(
     [string]$Keys
 )
 $ErrorActionPreference = 'Stop'
-if (-not $Keys) { $Keys = Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'PixelPerch-Keys' }
+if (-not $Keys) { $Keys = Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'Islet-Keys' }
 $size = (Get-Item $File).Length
 $hash = (Get-FileHash $File -Algorithm SHA256).Hash.ToLower()
 $blob = [Convert]::FromBase64String([IO.File]::ReadAllText((Join-Path $Keys 'update-key.txt')))
@@ -18,6 +18,6 @@ if ($public -ne [IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot) 're
 $ecdsa = New-Object Security.Cryptography.ECDsaCng($key)
 $ecdsa.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
 # The same words as `signed_text` in src/update/offer.rs.
-$text = [Text.Encoding]::UTF8.GetBytes("PixelPerch update`n$Version`n$size`n$hash")
+$text = [Text.Encoding]::UTF8.GetBytes("Islet update`n$Version`n$size`n$hash")
 $signature = ($ecdsa.SignData($text) | ForEach-Object { $_.ToString('x2') }) -join ''
 [IO.File]::WriteAllText($Out, "{`"version`":`"$Version`",`"size`":$size,`"sha256`":`"$hash`",`"signature`":`"$signature`"}`n")

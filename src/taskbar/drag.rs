@@ -14,7 +14,7 @@ use crate::layout::RectF;
 /// A button held down, and dragged once the pointer has moved enough.
 pub(super) struct Press {
     /// The dock (index), the app's group key, and where it was pressed (px).
-    bar: usize,
+    pub(super) bar: usize,
     key: String,
     at: (i32, i32),
     dragging: bool,

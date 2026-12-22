@@ -47,19 +47,109 @@ pub fn now() -> i64 {
 /// Counts changes: a wait begun before the last one is over.
 static WAIT: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Default)]
 pub struct Reminders {
     list: Vec<Reminder>,
     file: Option<PathBuf>,
     tx: Option<EventSender>,
+    /// True once `file` has been loaded (or for in-memory instances without a file).
+    loaded: bool,
+    /// True when pre-load changes need saving as soon as `merge_loaded` completes.
+    dirty: bool,
+}
+
+impl Default for Reminders {
+    fn default() -> Self {
+        Reminders { list: Vec::new(), file: None, tx: None, loaded: true, dirty: false }
+    }
 }
 
 impl Reminders {
-    /// Those kept in `file`; `ReminderDue` comes when one's time has come.
+    /// Those kept in `file` synchronously; `ReminderDue` comes when one's time has come.
     pub fn load(file: PathBuf, tx: Option<EventSender>) -> Reminders {
-        let r = Reminders { list: without_old(&kept::load::<Vec<Reminder>>(&file), now()), file: Some(file), tx };
+        let r = Reminders {
+            list: without_old(&kept::load::<Vec<Reminder>>(&file), now()),
+            file: Some(file),
+            tx,
+            loaded: true,
+            dirty: false,
+        };
         r.wait();
         r
+    }
+
+    /// Creates an empty pending store backed by `file` without touching disk yet.
+    /// Saves are deferred until `merge_loaded` completes so existing data on disk
+    /// is never overwritten.
+    pub fn pending(file: PathBuf, tx: Option<EventSender>) -> Reminders {
+        Reminders { list: Vec::new(), file: Some(file), tx, loaded: false, dirty: false }
+    }
+
+    /// Loads `file` on a one-shot background worker and returns a pending
+    /// handle immediately. Delivers `AppEvent::RemindersLoaded` on `tx`.
+    pub fn start(file: PathBuf, tx: EventSender) -> Reminders {
+        let path = file.clone();
+        let deliver = tx.clone();
+        net::spawn("reminders-load", move || {
+            let loaded = without_old(&kept::load::<Vec<Reminder>>(&path), now());
+            deliver.send(AppEvent::RemindersLoaded(loaded));
+        });
+        Reminders::pending(file, Some(tx))
+    }
+
+    /// Merges disk reminders delivered by the background loader with any
+    /// changes made before loading finished, deduplicating by `(at, what)`,
+    /// preserving newly added reminders up to `MOST`, flushing deferred saves,
+    /// and re-arming the reminder timer.
+    pub fn merge_loaded(&mut self, loaded: Vec<Reminder>, now: i64) {
+        let pending = std::mem::take(&mut self.list);
+        let mut kept_pending = without_old(&pending, now);
+        let mut seen_keys: Vec<(i64, String)> = Vec::with_capacity(kept_pending.len());
+        kept_pending.retain(|r| {
+            let key = (r.at, r.what.clone());
+            if seen_keys.contains(&key) {
+                false
+            } else {
+                seen_keys.push(key);
+                true
+            }
+        });
+        if kept_pending.len() > MOST {
+            kept_pending.truncate(MOST);
+        }
+        let room = MOST.saturating_sub(kept_pending.len());
+
+        let kept_loaded = without_old(&loaded, now);
+        let mut merged_loaded: Vec<Reminder> = Vec::with_capacity(kept_loaded.len().min(room));
+        for r in kept_loaded {
+            let key = (r.at, r.what.clone());
+            if seen_keys.contains(&key) {
+                continue;
+            }
+            seen_keys.push(key);
+            merged_loaded.push(r);
+        }
+        if merged_loaded.len() > room {
+            let mut over = merged_loaded.len() - room;
+            merged_loaded.retain(|r| {
+                if over > 0 && r.said {
+                    over -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            merged_loaded.truncate(room);
+        }
+
+        let mut merged = kept_pending;
+        merged.extend(merged_loaded);
+        merged.sort_by_key(|r| r.at);
+        self.list = merged;
+        self.loaded = true;
+        if self.dirty {
+            self.save();
+        }
+        self.wait();
     }
 
     /// Those of a day, the first one first.
@@ -115,15 +205,21 @@ impl Reminders {
         due
     }
 
-    fn changed(&self) {
+    fn changed(&mut self) {
         self.save();
         self.wait();
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
         let Some(file) = &self.file else { return };
+        if !self.loaded {
+            self.dirty = true;
+            return;
+        }
         if let Err(e) = kept::save(file, &self.list) {
             log::debug(&format!("keeping the reminders failed: {e}"));
+        } else {
+            self.dirty = false;
         }
     }
 
@@ -225,5 +321,103 @@ mod tests {
         assert!(when_text(NOW + DAY_MIN, NOW).starts_with("Tomorrow, "));
         assert!(when_text(NOW - DAY_MIN, NOW).starts_with("Yesterday, "));
         assert!(when_text(NOW + 4 * DAY_MIN, NOW).contains("11"));
+    }
+
+    #[test]
+    fn preload_add_does_not_clobber_disk_and_merges_chronologically_with_dedup() {
+        let file = kept::test_file("remind-merge");
+        let saved = vec![
+            Reminder { what: "earlier".into(), at: NOW + 10, said: false, seen: false },
+            Reminder { what: "dup".into(), at: NOW + 30, said: false, seen: false },
+            Reminder { what: "unseen".into(), at: NOW - 30, said: true, seen: false },
+            Reminder { what: "seen".into(), at: NOW - 60, said: true, seen: true },
+            Reminder { what: "expired".into(), at: NOW - KEEP - 5, said: true, seen: true },
+        ];
+        kept::save(&file, &saved).unwrap();
+
+        let mut r = Reminders::pending(file.clone(), None);
+        assert!(r.add("new-mid", NOW + 20));
+        assert!(r.add("dup", NOW + 30));
+        // Before load finishes, reminders.json on disk must remain untouched.
+        assert_eq!(kept::load::<Vec<Reminder>>(&file), saved);
+
+        let disk = without_old(&kept::load::<Vec<Reminder>>(&file), NOW);
+        r.merge_loaded(disk, NOW);
+
+        assert_eq!(what(&r.list), ["seen", "unseen", "earlier", "new-mid", "dup"]);
+        // Seen/unseen state from loaded reminders is preserved.
+        assert!(r.unseen());
+        let seen_item = r.list.iter().find(|i| i.what == "seen").unwrap();
+        let unseen_item = r.list.iter().find(|i| i.what == "unseen").unwrap();
+        assert!(seen_item.said && seen_item.seen);
+        assert!(unseen_item.said && !unseen_item.seen);
+        // Deferred dirty changes were flushed to disk after merging.
+        let persisted: Vec<Reminder> = kept::load(&file);
+        assert_eq!(persisted, r.list);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn merge_respects_most_limit_while_preserving_newly_added_reminders() {
+        let mut r = Reminders::pending(kept::test_file("remind-cap"), None);
+        assert!(r.add("brand-new-1", NOW + 500));
+        assert!(r.add("brand-new-2", NOW + 600));
+
+        let mut loaded = Vec::with_capacity(MOST);
+        for i in 0..MOST {
+            loaded.push(Reminder {
+                what: format!("disk-{i}"),
+                at: NOW + 10 + i as i64,
+                said: i < 2,
+                seen: i < 2,
+            });
+        }
+        r.file = None; // Keep this test purely in-memory.
+        r.merge_loaded(loaded, NOW);
+
+        assert_eq!(r.list.len(), MOST);
+        assert!(r.list.iter().any(|i| i.what == "brand-new-1"));
+        assert!(r.list.iter().any(|i| i.what == "brand-new-2"));
+        // Oldest already-said disk items were evicted first to stay within MOST.
+        assert!(!r.list.iter().any(|i| i.what == "disk-0"));
+        assert!(!r.list.iter().any(|i| i.what == "disk-1"));
+        // Chronological order holds across the entire merged list.
+        assert!(r.list.windows(2).all(|w| w[0].at <= w[1].at));
+    }
+
+    #[test]
+    fn overdue_loaded_reminders_fire_once_after_merge() {
+        let file = kept::test_file("remind-overdue");
+        let saved = vec![
+            Reminder { what: "overdue".into(), at: NOW - 5, said: false, seen: false },
+            Reminder { what: "future".into(), at: NOW + 60, said: false, seen: false },
+        ];
+        kept::save(&file, &saved).unwrap();
+
+        let mut r = Reminders::pending(file.clone(), None);
+        let disk = without_old(&kept::load::<Vec<Reminder>>(&file), NOW);
+        r.merge_loaded(disk, NOW);
+
+        let due = r.take_due(NOW);
+        assert_eq!(what(&due), ["overdue"]);
+        assert!(r.take_due(NOW).is_empty());
+        assert!(r.unseen());
+        assert_eq!(r.next().map(|i| i.what.as_str()).collect::<Vec<_>>(), ["future"]);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn early_shutdown_before_load_never_overwrites_saved_reminders() {
+        let file = kept::test_file("remind-early-drop");
+        let saved = vec![Reminder { what: "keep-me".into(), at: NOW + 45, said: false, seen: false }];
+        kept::save(&file, &saved).unwrap();
+
+        {
+            let mut r = Reminders::pending(file.clone(), None);
+            assert!(r.add("transient", NOW + 15));
+            // Drop occurs before merge_loaded ever arrives.
+        }
+        assert_eq!(kept::load::<Vec<Reminder>>(&file), saved);
+        std::fs::remove_file(file).unwrap();
     }
 }

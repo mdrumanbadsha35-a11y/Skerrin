@@ -124,7 +124,7 @@ impl CalendarPanel {
     /// They are waited for from the start, whether the tab is opened or not.
     pub fn new(tx: &EventSender) -> Self {
         feeds::start(tx.clone());
-        CalendarPanel { reminders: Reminders::load(data_dir().join("reminders.json"), Some(tx.clone())), ..Self::bare() }
+        CalendarPanel { reminders: Reminders::start(data_dir().join("reminders.json"), tx.clone()), ..Self::bare() }
     }
 
     /// Enter: the reminder is set, and its day shown. Otherwise the words
@@ -524,6 +524,10 @@ impl Panel for CalendarPanel {
     fn on_event(&mut self, e: &AppEvent, _ctx: &mut Ctx) -> bool {
         match e {
             AppEvent::ReminderDue => self.say_due(remind::now()),
+            AppEvent::RemindersLoaded(loaded) => {
+                self.reminders.merge_loaded(loaded.clone(), remind::now());
+                true
+            }
             AppEvent::CalendarsChanged => true,
             AppEvent::EventSoon { what, at } => {
                 self.popups.push(PopupKind::Reminder { what: what.clone(), when: when_text(*at, remind::now()) });

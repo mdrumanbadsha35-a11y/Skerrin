@@ -1,10 +1,10 @@
-# PixelPerch translations: Deutsch (German) (de)
+# Islet translations: Deutsch (German) (de)
 #
 # One entry per line: the English text, exactly as in keys.txt, then ONE TAB, then the translation.
 # Keep every {} : a number or a name goes there. You may move it within the sentence,
 # or write {0}, {1}... to put the values in another order.
 # Lines starting with # are comments. Text with no line here shows in English.
-# Don't translate PixelPerch, Windows, or names of other products.
+# Don't translate Islet, Windows, or names of other products.
 +{} background	+{} im Hintergrund
 +{} more	+{} weitere
 0 min	0 Min.
@@ -329,13 +329,13 @@ On the island, 10 minutes before each one starts	In der Insel, 10 Minuten vor Be
 On the left, under “Settings for my calendars”, pick a calendar.	Wählen Sie links unter „Einstellungen für meine Kalender“ einen Kalender aus.
 One moment	Einen Moment
 Only icons on the buttons	Nur Symbole auf den Schaltflächen
-Only read: PixelPerch never changes your calendar.	Nur lesend: PixelPerch ändert Ihren Kalender nie.
+Only read: Islet never changes your calendar.	Nur lesend: Islet ändert Ihren Kalender nie.
 Only that screen's	Nur die dieses Bildschirms
 Opacity	Deckkraft
 Open	Öffnen
 Open Google Calendar's settings with the button below.	Öffnen Sie mit der Schaltfläche unten die Einstellungen von Google Kalender.
 Open Outlook's shared calendar settings with the button below.	Öffnen Sie mit der Schaltfläche unten die Einstellungen für freigegebene Kalender in Outlook.
-Open PixelPerch when you sign in	PixelPerch bei der Anmeldung öffnen
+Open Islet when you sign in	Islet bei der Anmeldung öffnen
 Open Todoist's integration settings with the button below.	Öffnen Sie mit der Schaltfläche unten die Integrationseinstellungen von Todoist.
 Open after hovering	Öffnungsverzögerung
 Open config file	Konfigurationsdatei öffnen
@@ -359,16 +359,16 @@ Photos	Fotos
 Pick an area or a window, from any app	Bereich oder Fenster wählen, aus jeder App
 Pin to taskbar	An Taskleiste anheften
 Pinned items are always kept	Angeheftete Elemente bleiben immer erhalten
-PixelPerch Settings	PixelPerch-Einstellungen
-PixelPerch Setup	PixelPerch-Setup
-PixelPerch is removed	PixelPerch wurde entfernt
-PixelPerch is running	PixelPerch wird ausgeführt
-PixelPerch is still in use: {}	PixelPerch wird noch verwendet: {}
-PixelPerch is still running and couldn't be closed: {}	PixelPerch läuft noch und konnte nicht geschlossen werden: {}
-PixelPerch isn't in that folder any more	PixelPerch ist nicht mehr in diesem Ordner
-PixelPerch needs Windows 11.	PixelPerch erfordert Windows 11.
-PixelPerch's controls on the island, or Windows' quick settings	PixelPerch-Steuerelemente in der Insel oder die Schnelleinstellungen von Windows
-PixelPerch's own dock	Das eigene Dock von PixelPerch
+Islet Settings	Islet-Einstellungen
+Islet Setup	Islet-Setup
+Islet is removed	Islet wurde entfernt
+Islet is running	Islet wird ausgeführt
+Islet is still in use: {}	Islet wird noch verwendet: {}
+Islet is still running and couldn't be closed: {}	Islet läuft noch und konnte nicht geschlossen werden: {}
+Islet isn't in that folder any more	Islet ist nicht mehr in diesem Ordner
+Islet needs Windows 11.	Islet erfordert Windows 11.
+Islet's controls on the island, or Windows' quick settings	Islet-Steuerelemente in der Insel oder die Schnelleinstellungen von Windows
+Islet's own dock	Das eigene Dock von Islet
 Popup time	Popup-Dauer
 Popups	Popups
 Power and battery	Netzbetrieb und Akku
@@ -389,10 +389,10 @@ Recovery	Wiederherstellung
 Reminder	Erinnerung
 Remote Desktop	Remotedesktop
 Remove	Entfernen
-Remove PixelPerch	PixelPerch entfernen
-Remove PixelPerch from this PC?	PixelPerch von diesem PC entfernen?
+Remove Islet	Islet entfernen
+Remove Islet from this PC?	Islet von diesem PC entfernen?
 Removing. Windows may ask for your permission…	Wird entfernt. Windows fragt evtl. nach Ihrer Erlaubnis…
-Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	Halten Sie den Zeiger auf die Insel oben am Bildschirm, um sie zu öffnen. PixelPerch startet mit Windows; das und alles andere finden Sie in den Einstellungen.
+Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	Halten Sie den Zeiger auf die Insel oben am Bildschirm, um sie zu öffnen. Islet startet mit Windows; das und alles andere finden Sie in den Einstellungen.
 Restart	Neu starten
 Right	Rechts
 Rose	Rosé
@@ -478,7 +478,6 @@ That time is over	Diese Zeit ist vorbei
 The dock sits in the middle of this edge	Das Dock sitzt mittig an diesem Rand
 The last ones show here	Hier erscheinen Ihre letzten Screenshots
 The link didn't answer: check the internet connection, or copy it again.	Der Link antwortet nicht: Prüfen Sie die Internetverbindung oder kopieren Sie ihn erneut.
-The notch already shows the time when nothing is playing	Die Notch zeigt bereits die Uhrzeit, wenn nichts läuft
 The picture service didn't answer	Der Bilderdienst antwortet nicht
 The shelf is full	Die Ablage ist voll
 The update couldn't be put in place. Nothing has changed.	Das Update konnte nicht eingespielt werden. Es hat sich nichts geändert.
@@ -501,7 +500,7 @@ This file can't be made into that format	Diese Datei kann nicht in dieses Format
 This file can't be read: {}	Diese Datei kann nicht gelesen werden: {}
 This file couldn't be converted	Diese Datei konnte nicht konvertiert werden
 This file isn't whole ({} names)	Diese Datei ist unvollständig ({} Namen)
-This is PixelPerch {}	Das ist PixelPerch {}
+This is Islet {}	Das ist Islet {}
 This is the newest	Das ist die neueste Version
 This needs Microsoft Office or LibreOffice	Dafür ist Microsoft Office oder LibreOffice nötig
 Thunderstorm	Gewitter
@@ -539,7 +538,7 @@ Update ready	Update bereit
 Updated	Aktualisiert
 Updates	Updates
 Updates come from the Microsoft Store	Updates kommen aus dem Microsoft Store
-Use PixelPerch's taskbar	Taskleiste von PixelPerch verwenden
+Use Islet's taskbar	Taskleiste von Islet verwenden
 VPN	VPN
 Version {}	Version {}
 Violet	Violett
@@ -555,7 +554,7 @@ What the closed island shows	Was die geschlossene Insel zeigt
 What you copy, kept for later	Was Sie kopieren, für später aufbewahrt
 Whatever you start shows up here	Alles, was Sie starten, erscheint hier
 When nothing is playing	Wenn nichts läuft
-Where PixelPerch goes	Installationsordner für PixelPerch
+Where Islet goes	Installationsordner für Islet
 Where things are kept, and the version	Speicherort und Version
 Which monitor shows the island	Welcher Bildschirm die Insel zeigt
 Which tabs the open island has, and their keys	Tabs der geöffneten Insel und ihre Tasten
@@ -568,7 +567,7 @@ Windows Security	Windows-Sicherheit
 Windows Update	Windows Update
 Windows accent colour	Windows-Akzentfarbe
 Windows asks for your permission once	Windows fragt einmal nach Ihrer Erlaubnis
-Windows asks once; PixelPerch then restarts	Windows fragt einmal; dann startet PixelPerch neu
+Windows asks once; Islet then restarts	Windows fragt einmal; dann startet Islet neu
 Windows behind don't show through; music colours still do	Fenster dahinter scheinen nicht durch, Musikfarben schon
 Windows can't read that picture	Windows kann dieses Bild nicht lesen
 Windows couldn't join {}	Windows konnte keine Verbindung mit {} herstellen
@@ -718,3 +717,32 @@ Frequent	Häufig
 Pinned	Angeheftet
 Tray icons	Tray-Symbole
 Hidden	Ausgeblendet
+Charging	Wird geladen
+Click again: {}	Noch einmal klicken: {}
+Dark mode	Dunkler Modus
+External display	Externer Bildschirm
+Image unavailable	Bild nicht verfügbar
+Keep awake	Wach halten
+Lock	Sperren
+Mirror on both screens	Auf beiden Bildschirmen spiegeln
+No matching apps	Keine passenden Apps
+Plugged in	Am Netz
+Primary display	Hauptbildschirm
+Search apps	Apps suchen
+Search results	Suchergebnisse
+Shut down	Herunterfahren
+Sign out	Abmelden
+Sleep	Energie sparen
+Use both as one desktop	Beide als einen Desktop nutzen
+Voice typing	Spracheingabe
+Time and date, while the dock has its full width	Uhrzeit und Datum, solange das Dock die volle Breite hat
+Lyrics	Songtext
+Captions	Untertitel
+Lyrics on the closed island	Songtext auf der geschlossenen Insel
+The line being sung, beside the cover	Die gerade gesungene Zeile, neben dem Cover
+Hide Windows' banners	Windows-Banner ausblenden
+Notifications show only on the island. A banner's own buttons, as on a call, can't be pressed there.	Benachrichtigungen erscheinen nur auf der Insel. Schaltflächen eines Banners, etwa bei einem Anruf, lassen sich dort nicht drücken.
+Notifications are off in Windows	Benachrichtigungen sind in Windows aus
+Apps send none until you turn them on there	Apps senden keine, bis du sie dort einschaltest
+Open Windows Settings	Windows-Einstellungen öffnen
+Listening…	Hört zu …

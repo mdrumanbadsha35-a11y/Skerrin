@@ -1,4 +1,5 @@
 pub mod app_icons;
+pub mod battery;
 pub mod edit;
 pub mod field;
 pub mod hit;
@@ -11,3 +12,4 @@ pub mod textbox;
 pub mod brand;
 pub mod curves;
 pub mod touch;
+pub mod ticker;

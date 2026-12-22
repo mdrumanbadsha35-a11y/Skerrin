@@ -109,7 +109,8 @@ impl PanelId {
             PanelId::ScreenTime => '\u{E823}',
             PanelId::Clipboard => '\u{E77F}',
             PanelId::Notifications => '\u{EA8F}',
-            PanelId::Controls => '\u{E713}',
+            // Sliders: the gear is for settings.
+            PanelId::Controls => '\u{E9E9}',
         }
     }
 }
@@ -164,6 +165,11 @@ pub trait Panel {
     fn on_close(&mut self, ctx: &mut Ctx);
     fn draw(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>);
     fn on_action(&mut self, a: &Action, ctx: &mut Ctx) -> bool;
+    /// Right-click on a hit region; true when handled by the panel (suppresses
+    /// the island's app context menu).
+    fn on_right_click(&mut self, _a: &Action, _ctx: &mut Ctx) -> bool {
+        false
+    }
     fn on_event(&mut self, e: &AppEvent, ctx: &mut Ctx) -> bool;
     fn strip_indicator(&self) -> Option<StripIndicator> {
         None
@@ -196,6 +202,11 @@ pub trait Panel {
     fn on_hover(&mut self, _x: f32, _y: f32) {}
     /// In use though the pointer is elsewhere: the island stays open.
     fn holds_open(&self) -> bool {
+        false
+    }
+    /// True when the panel temporarily takes over the full Dynamic Island
+    /// interior (hiding the global navigation tab bar), e.g. expanded previews.
+    fn full_island(&self) -> bool {
         false
     }
     /// The wheel scrolls smoothly here (a list or strip with a pixel offset
@@ -239,6 +250,17 @@ pub struct Live {
     /// The song and who sings it, for the wider closed island.
     pub title: String,
     pub artist: String,
+    /// The lyrics, when they are to show on the closed island and there are any.
+    pub sung: Option<Sung>,
+}
+
+/// Where a song's lyrics are.
+pub struct Sung {
+    /// The line being sung; empty before the first and between verses.
+    pub line: String,
+    /// How long it has been the one (ms), and how long until the next.
+    pub age_ms: u64,
+    pub next_ms: Option<u32>,
 }
 
 #[cfg(test)]

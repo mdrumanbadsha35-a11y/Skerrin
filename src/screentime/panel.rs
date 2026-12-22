@@ -10,7 +10,7 @@ use super::{DAYS, Log, MINUTE, Used, time_text, week};
 use crate::calendar::dates::{Day, distance};
 use crate::clipboard::panel::{clear_confirmed, tick_ms};
 use crate::config::{Rgba, data_dir};
-use crate::events::AppEvent;
+use crate::events::{AppEvent, EventSender};
 use crate::layout::RectF;
 use crate::panels::{Ctx, Panel, PanelId};
 use crate::render::image::exe_icon;
@@ -64,6 +64,7 @@ pub struct TimePanel {
     icons: HashMap<String, Option<ID2D1Bitmap1>>,
     scroll: f32,
     clear_armed: Option<u64>,
+    open: bool,
 }
 
 fn faint(c: Rgba, a: u8) -> Rgba {
@@ -72,12 +73,12 @@ fn faint(c: Rgba, a: u8) -> Rgba {
 
 impl TimePanel {
     /// It is counted from the start, whether the tab is opened or not.
-    pub fn new() -> Self {
-        TimePanel { counter: Some(Counter::start(data_dir().join("screentime.json"))), ..Self::bare() }
+    pub fn new(tx: EventSender) -> Self {
+        TimePanel { counter: Some(Counter::start(data_dir().join("screentime.json"), Some(tx))), ..Self::bare() }
     }
 
     fn bare() -> Self {
-        TimePanel { counter: None, log: Log::default(), shown: Shown::Today, icons: HashMap::new(), scroll: 0.0, clear_armed: None }
+        TimePanel { counter: None, log: Log::default(), shown: Shown::Today, icons: HashMap::new(), scroll: 0.0, clear_armed: None, open: false }
     }
 
     /// The days looked at.
@@ -212,12 +213,14 @@ impl Panel for TimePanel {
     }
 
     fn on_open(&mut self, ctx: &mut Ctx) {
+        self.open = true;
         self.read(ctx);
         self.shown = Shown::Today;
         self.scroll = 0.0;
     }
 
     fn on_close(&mut self, _ctx: &mut Ctx) {
+        self.open = false;
         self.clear_armed = None;
     }
 
@@ -254,7 +257,11 @@ impl Panel for TimePanel {
         true
     }
 
-    fn on_event(&mut self, _e: &AppEvent, _ctx: &mut Ctx) -> bool {
+    fn on_event(&mut self, e: &AppEvent, ctx: &mut Ctx) -> bool {
+        if matches!(e, AppEvent::ScreenTimeLoaded) && self.open {
+            self.read(ctx);
+            return true;
+        }
         false
     }
 

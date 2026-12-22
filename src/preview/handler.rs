@@ -33,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
-const CLASS: PCWSTR = w!("PixelPerchPreviewHost");
+const CLASS: PCWSTR = w!("IsletPreviewHost");
 /// The shell extension Windows lists a kind of file's preview handler under.
 const PREVIEW_HANDLER: PCWSTR = w!("{8895b1c6-b41f-4c1c-a562-0d564250836f}");
 
@@ -171,7 +171,7 @@ unsafe fn show(clsid: &GUID, path: &str, r: RECT, stop: &AtomicBool, up: &Atomic
         let host = CreateWindowExW(ex, CLASS, None, WS_POPUP | WS_CLIPCHILDREN, r.left, r.top, w, h, None, None, Some(GetModuleHandleW(None)?.into()), None)?;
         let made = (|| -> Result<IPreviewHandler> {
             // In its own process, as Explorer runs it: nothing of it is
-            // loaded into PixelPerch.
+            // loaded into Islet.
             let handler: IPreviewHandler = CoCreateInstance(clsid, None, CLSCTX_LOCAL_SERVER)?;
             init(&handler, path)?;
             handler.SetWindow(host, &RECT { left: 0, top: 0, right: w, bottom: h })?;

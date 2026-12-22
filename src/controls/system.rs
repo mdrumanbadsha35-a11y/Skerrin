@@ -1,6 +1,6 @@
 //! Smaller Windows switches and shortcuts for the Quick Controls tiles:
 //! opening Windows' own pages and flyouts, live captions, nearby sharing,
-//! energy saver and the battery.
+//! energy saver, dark mode, keeping the PC awake and the battery.
 
 use std::ffi::c_void;
 use std::sync::Once;
@@ -8,16 +8,20 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Power::{
-    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, GetSystemPowerStatus, POWERBROADCAST_SETTING, PowerSettingRegisterNotification, SYSTEM_POWER_STATUS,
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, GetSystemPowerStatus, POWERBROADCAST_SETTING, PowerCreateRequest, PowerRequestDisplayRequired,
+    PowerRequestSystemRequired, PowerSetRequest, PowerSettingRegisterNotification, SYSTEM_POWER_STATUS,
 };
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
+use windows::Win32::System::Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, DEVICE_NOTIFY_CALLBACK, EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PBT_POWERSETTINGCHANGE, PostMessageW, SW_SHOWNORMAL, WM_CLOSE,
+    ASFW_ANY, AllowSetForegroundWindow, DEVICE_NOTIFY_CALLBACK, EnumWindows, GetWindowThreadProcessId, HWND_BROADCAST, IsWindowVisible, PBT_POWERSETTINGCHANGE, PostMessageW,
+    SMTO_ABORTIFHUNG, SW_SHOWNORMAL, SendMessageTimeoutW, WM_CLOSE, WM_SETTINGCHANGE,
 };
 use windows::core::{BOOL, GUID, HSTRING, w};
 
@@ -27,6 +31,11 @@ use crate::taskmgr::sys::ProcReader;
 pub const VK_LWIN: u16 = 0x5B;
 pub const KEYS_CAST: &[u16] = &[VK_LWIN, b'K' as u16];
 pub const KEYS_PROJECT: &[u16] = &[VK_LWIN, b'P' as u16];
+pub const KEYS_VOICE: &[u16] = &[VK_LWIN, b'H' as u16];
+pub const KEYS_DESKTOP: &[u16] = &[VK_LWIN, b'D' as u16];
+const THEME_KEY: windows::core::PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+const APPS_LIGHT: windows::core::PCWSTR = w!("AppsUseLightTheme");
+const WINDOWS_LIGHT: windows::core::PCWSTR = w!("SystemUsesLightTheme");
 const LIVE_CAPTIONS_EXE: &str = "LiveCaptions.exe";
 const CDP_KEY: windows::core::PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\CDP");
 const NEAR_SHARE: windows::core::PCWSTR = w!("NearShareChannelUserAuthzPolicy");
@@ -34,6 +43,8 @@ const NEAR_SHARE: windows::core::PCWSTR = w!("NearShareChannelUserAuthzPolicy");
 const NEAR_SHARE_MY_DEVICES: u32 = 1;
 const NO_BATTERY: u8 = 128;
 const UNKNOWN_PERCENT: u8 = 255;
+const CHARGING_FLAG: u8 = 8;
+const UNKNOWN_TIME: u32 = u32::MAX;
 
 /// Presses `keys` together: down in order, up in reverse.
 pub fn key_sequence(keys: &[u16]) -> Vec<(u16, bool)> {
@@ -77,6 +88,96 @@ pub fn battery() -> Option<(u8, bool)> {
     let mut s = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
     battery_from(s.BatteryFlag, s.BatteryLifePercent, s.ACLineStatus)
+}
+
+/// What there is to say about the battery beside its level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BatteryNote {
+    #[default]
+    None,
+    /// Minutes left, as Windows guesses.
+    Left(u32),
+    Charging,
+    /// On the mains, but full or held at a limit.
+    PluggedIn,
+}
+
+fn battery_note_from(flag: u8, percent: u8, ac_line: u8, secs: u32) -> BatteryNote {
+    match battery_from(flag, percent, ac_line) {
+        None => BatteryNote::None,
+        Some((p, true)) if flag & CHARGING_FLAG != 0 && p < 100 => BatteryNote::Charging,
+        Some((_, true)) => BatteryNote::PluggedIn,
+        // Just off the mains Windows doesn't know yet.
+        Some(_) if secs == UNKNOWN_TIME || secs < 60 => BatteryNote::None,
+        Some(_) => BatteryNote::Left(secs / 60),
+    }
+}
+
+pub fn battery_note() -> BatteryNote {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut s) }.is_err() {
+        return BatteryNote::None;
+    }
+    battery_note_from(s.BatteryFlag, s.BatteryLifePercent, s.ACLineStatus, s.BatteryLifeTime)
+}
+
+/// Whether apps are dark; Some(false) when never set, as Windows starts light.
+pub fn dark_mode() -> Option<bool> {
+    Some(super::registry::read_number(THEME_KEY, APPS_LIGHT) == Some(0))
+}
+
+/// Both of Windows' modes, as "Choose your mode" in its settings does.
+pub fn set_dark_mode(on: bool) -> Result<(), String> {
+    let light = u32::from(!on);
+    super::registry::write_number(THEME_KEY, WINDOWS_LIGHT, light)?;
+    super::registry::write_number(THEME_KEY, APPS_LIGHT, light)?;
+    // Programs that are open look again when they are told. One that hangs
+    // isn't waited for.
+    let what = w!("ImmersiveColorSet");
+    unsafe {
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(what.as_ptr() as isize), SMTO_ABORTIFHUNG, 100, None);
+    }
+    Ok(())
+}
+
+/// The request that keeps screen and PC on, while there is one. Windows drops
+/// it by itself when the app ends.
+static AWAKE: std::sync::Mutex<Option<isize>> = std::sync::Mutex::new(None);
+
+pub fn awake() -> bool {
+    AWAKE.lock().is_ok_and(|a| a.is_some())
+}
+
+pub fn set_awake(on: bool) -> Result<(), String> {
+    let Ok(mut held) = AWAKE.lock() else { return Ok(()) };
+    if !on {
+        if let Some(h) = held.take() {
+            // Closing it also ends what it asked for.
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(HANDLE(h as *mut c_void)) };
+        }
+        return Ok(());
+    }
+    if held.is_some() {
+        return Ok(());
+    }
+    // Shown by `powercfg /requests`.
+    let mut why: Vec<u16> = "Keep awake is on in Islet\0".encode_utf16().collect();
+    let context = REASON_CONTEXT {
+        Version: POWER_REQUEST_CONTEXT_VERSION,
+        Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+        Reason: REASON_CONTEXT_0 { SimpleReasonString: windows::core::PWSTR(why.as_mut_ptr()) },
+    };
+    let say = |e: windows::core::Error| e.message().to_string();
+    unsafe {
+        let h = PowerCreateRequest(&context).map_err(say)?;
+        let set = PowerSetRequest(h, PowerRequestDisplayRequired).and_then(|()| PowerSetRequest(h, PowerRequestSystemRequired));
+        if let Err(e) = set {
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+            return Err(say(e));
+        }
+        *held = Some(h.0 as isize);
+    }
+    Ok(())
 }
 
 /// GUID_ENERGY_SAVER_STATUS: 0 off, 1 standard, 2 high savings.
@@ -208,6 +309,27 @@ pub fn set_nearby(on: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_battery_says_how_long_it_lasts_only_when_windows_knows() {
+        assert_eq!(battery_note_from(0, 84, 0, 190 * 60), BatteryNote::Left(190));
+        assert_eq!(battery_note_from(0, 84, 0, UNKNOWN_TIME), BatteryNote::None);
+        assert_eq!(battery_note_from(CHARGING_FLAG, 84, 1, UNKNOWN_TIME), BatteryNote::Charging);
+        assert_eq!(battery_note_from(CHARGING_FLAG, 100, 1, UNKNOWN_TIME), BatteryNote::PluggedIn);
+        // A laptop that stops at 80 % to spare the battery isn't charging.
+        assert_eq!(battery_note_from(0, 80, 1, UNKNOWN_TIME), BatteryNote::PluggedIn);
+        assert_eq!(battery_note_from(NO_BATTERY, 255, 1, UNKNOWN_TIME), BatteryNote::None);
+    }
+
+    #[test]
+    fn keep_awake_is_held_until_it_is_switched_off() {
+        assert!(!awake());
+        set_awake(true).unwrap();
+        set_awake(true).unwrap();
+        assert!(awake());
+        set_awake(false).unwrap();
+        assert!(!awake());
+    }
 
     #[test]
     fn energy_saver_sends_the_settings_switch_values_and_reads_any_saving_level_as_on() {

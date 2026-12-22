@@ -1,6 +1,6 @@
 # Code of conduct
 
-PixelPerch is made by people in their own time, for people all over the world.
+Islet is made by people in their own time, for people all over the world.
 Everyone is welcome here, whatever their experience, language, background or
 identity.
 
@@ -9,7 +9,7 @@ identity.
 - Be kind, patient and helpful, especially with people who are new.
 - Assume good intent. Many people here write in their second language.
 - Talk about the work, not the person. Disagreeing is fine; being rude is not.
-- Accept that the maintainer decides what goes into PixelPerch, and that "not
+- Accept that the maintainer decides what goes into Islet, and that "not
   now" or "not for this app" is an answer too.
 
 ## Not accepted
@@ -30,7 +30,7 @@ Usually a friendly reminder comes first.
 
 If someone makes you uncomfortable, use **Report content** in the **...** menu
 of their comment. For anything serious or private, you can also open a
-[private report](https://github.com/Rover1218/PixelPerch/security/advisories/new)
+[private report](https://github.com/mdrumanbadsha35-a11y/Islet/security/advisories/new)
 and say it's about conduct. Reports are kept private.
 
 This code applies in the issues, pull requests, discussions and anywhere else

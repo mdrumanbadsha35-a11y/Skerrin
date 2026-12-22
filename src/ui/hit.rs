@@ -12,6 +12,12 @@ pub enum Action {
     Music(crate::music::MusicAction),
     /// While dragging a seek bar: the fraction under the pointer.
     SeekPreview(f32),
+    /// The seek bar's drag was cut short: nothing is sought.
+    SeekDropped,
+    /// Synced lyrics on or off, from the Music tab.
+    Lyrics,
+    /// Windows' live captions on or off, from the Music tab.
+    Captions,
     Task(crate::taskmgr::panel::TaskAction),
     Clip(crate::clipboard::panel::ClipAction),
     Notif(crate::notifications::panel::NotifAction),
@@ -109,5 +115,12 @@ mod tests {
         let seek = Action::Music(crate::music::MusicAction::Seek(0.0));
         assert_eq!(drag_action(&seek, 0.3, false), Action::SeekPreview(0.3));
         assert_eq!(drag_action(&seek, 0.3, true), Action::Music(crate::music::MusicAction::Seek(0.3)));
+    }
+
+    #[test]
+    fn clipboard_copy_cards_support_drag_out_and_close_preview_does_not() {
+        use crate::clipboard::panel::ClipAction;
+        assert_eq!(drag_out(&Action::Clip(ClipAction::Copy(7))), Some(Action::Clip(ClipAction::DragStart(7))));
+        assert_eq!(drag_out(&Action::Clip(ClipAction::ClosePreview)), None);
     }
 }

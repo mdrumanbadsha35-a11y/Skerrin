@@ -41,6 +41,8 @@ pub const WM_APP_PINS: u32 = WM_APP + 13;
 pub const WM_APP_NET: u32 = WM_APP + 14;
 /// The display's next frame, while something glides (`ui::glide::Frames`).
 pub const WM_APP_FRAME: u32 = WM_APP + 15;
+/// Physical Caps Lock key release detected by the low-level keyboard hook.
+pub const WM_APP_CAPS_LOCK: u32 = WM_APP + 16;
 
 #[derive(Debug)]
 pub enum AppEvent {
@@ -64,6 +66,10 @@ pub enum AppEvent {
     AudioDeviceChanged,
     /// The media session to show changed (None: nothing is playing anywhere).
     Media(Option<crate::music::MediaSnapshot>),
+    /// Whether Windows' live captions run; `None` where there are none.
+    Captions(Option<bool>),
+    /// What Live captions wrote last; empty after a silence.
+    Said(String),
     /// Lyrics for (title, artist); empty when none were found.
     Lyrics { key: (String, String), lines: Vec<crate::music::lyrics::LyricLine> },
     /// The weather at `place` (as the user typed it), or why there is none.
@@ -72,6 +78,8 @@ pub enum AppEvent {
     TimerEnded(u64),
     /// A reminder's time has come.
     ReminderDue,
+    /// Saved reminders finished loading on their background worker.
+    RemindersLoaded(Vec<crate::calendar::remind::Reminder>),
     /// The followed calendars were fetched again.
     CalendarsChanged,
     /// A calendar event starts soon (local minutes).
@@ -83,8 +91,12 @@ pub enum AppEvent {
     DailyWallpaper,
     /// A task manager sample (only while the task manager panel is open).
     TaskSample(crate::taskmgr::sampler::SystemSample),
+    /// Initial Screen Time history finished loading on its worker thread.
+    ScreenTimeLoaded,
     /// The Windows clipboard changed (read it on the UI thread).
     ClipboardChanged,
+    /// Saved clipboard history finished loading (and DPAPI-unsealing) on its worker thread.
+    ClipboardLoaded(Vec<crate::clipboard::store::ClipItem>),
     /// Every notification Windows currently holds.
     Notifications(Vec<crate::notifications::store::NotifItem>),
     /// Whether Windows allowed reading notifications.
@@ -97,6 +109,8 @@ pub enum AppEvent {
     Run(crate::window::tray::TrayCommand),
     /// The dock's battery was clicked: open the notch's Quick Controls.
     OpenControls,
+    /// The dock's clock was clicked: open the notch's Calendar.
+    OpenCalendar,
     /// Found by the Search tab's background threads.
     Search(crate::search::News),
     /// A file was loaded for the preview.

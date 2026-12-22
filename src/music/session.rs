@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex, Weak};
 
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{AsyncOperationCompletedHandler, AsyncStatus, IAsyncOperation, TypedEventHandler};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -24,7 +24,7 @@ use crate::log;
 
 /// The player the island follows (`music.player`, #27); "" = the usual rule.
 static PLAYER: Mutex<String> = Mutex::new(String::new());
-/// Every player that had a session since PixelPerch started, for Settings.
+/// Every player that had a session since Islet started, for Settings.
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The running service, so a new choice shows at once.
 static LIVE: Mutex<Option<Weak<Shared>>> = Mutex::new(None);
@@ -50,7 +50,7 @@ pub fn set_player(player: &str) {
     }
 }
 
-/// The players seen with music since PixelPerch started, oldest first.
+/// The players seen with music since Islet started, oldest first.
 pub fn players_seen() -> Vec<String> {
     SEEN.lock().map(|s| s.clone()).unwrap_or_default()
 }
@@ -80,6 +80,8 @@ struct State {
     art_tries: u8,
     art_pending: bool,
     last_sent: Option<Option<MediaSnapshot>>,
+    /// Last logged `(app_id, valid, can_prev, can_next)` to avoid log spam.
+    last_caps_log: Option<(String, bool, bool, bool)>,
 }
 
 /// Wait between looks for art that arrives after the title.
@@ -89,6 +91,8 @@ const ART_RETRY_MS: u64 = 700;
 #[derive(Default)]
 struct Shown {
     session: Option<Session>,
+    can_prev: bool,
+    can_next: bool,
     start_ticks: i64,
     duration_ms: u64,
 }
@@ -140,20 +144,46 @@ impl MusicService {
     }
 
     /// Sends a button press to the shown session. Never blocks the caller.
-    pub fn act(&self, a: MusicAction) {
-        let Ok(shown) = self.shared.shown.lock() else { return };
-        let Some(s) = &shown.session else { return };
-        let r = match a {
-            MusicAction::PlayPause => s.TryTogglePlayPauseAsync().map(drop),
-            MusicAction::Next => s.TrySkipNextAsync().map(drop),
-            MusicAction::Prev => s.TrySkipPreviousAsync().map(drop),
+    /// Returns `true` if a command was dispatched to Windows GSMTC.
+    pub fn act(&self, a: MusicAction) -> bool {
+        let Ok(shown) = self.shared.shown.lock() else { return false };
+        let Some(s) = &shown.session else { return false };
+        match a {
+            MusicAction::Prev if !shown.can_prev => return false,
+            MusicAction::Next if !shown.can_next => return false,
+            _ => {}
+        }
+        let op: Result<IAsyncOperation<bool>> = match a {
+            MusicAction::PlayPause => s.TryTogglePlayPauseAsync(),
+            MusicAction::Next => s.TrySkipNextAsync(),
+            MusicAction::Prev => s.TrySkipPreviousAsync(),
             MusicAction::Seek(f) => {
                 let ms = (f.clamp(0.0, 1.0) as f64 * shown.duration_ms as f64) as i64;
-                s.TryChangePlaybackPositionAsync(shown.start_ticks + ms * TICKS_PER_MS).map(drop)
+                s.TryChangePlaybackPositionAsync(shown.start_ticks + ms * TICKS_PER_MS)
             }
         };
-        if let Err(e) = r {
-            log::debug(&format!("media action failed: {e}"));
+        drop(shown);
+        match op {
+            Ok(op) => {
+                let weak = Arc::downgrade(&self.shared);
+                let _ = op.SetCompleted(&AsyncOperationCompletedHandler::new(move |done, status| {
+                    let accepted = status == AsyncStatus::Completed
+                        && done.as_ref().and_then(|d| d.GetResults().ok()).unwrap_or(false);
+                    if !accepted {
+                        log::debug(&format!("media action {a:?} was not accepted by the session ({status:?})"));
+                        let w = weak.clone();
+                        crate::net::spawn("music-sync", move || force_refresh(&w));
+                    }
+                    Ok(())
+                }));
+                true
+            }
+            Err(e) => {
+                log::debug(&format!("media action {a:?} failed: {e}"));
+                let weak = Arc::downgrade(&self.shared);
+                crate::net::spawn("music-sync", move || force_refresh(&weak));
+                false
+            }
         }
     }
 }
@@ -228,6 +258,18 @@ fn is_playing(s: &Session) -> bool {
     s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).map(|st| st == Status::Playing).unwrap_or(false)
 }
 
+/// Re-reads all sessions and forces an authoritative snapshot to the UI,
+/// used when an async GSMTC command is rejected so optimistic local UI state
+/// never stays out of sync.
+fn force_refresh(weak: &Weak<Shared>) {
+    if let Some(shared) = weak.upgrade()
+        && let Ok(mut st) = shared.state.lock()
+    {
+        st.last_sent = None;
+    }
+    refresh(weak);
+}
+
 /// Re-reads all sessions, picks one, and sends a snapshot if anything changed.
 fn refresh(weak: &Weak<Shared>) {
     let Some(shared) = weak.upgrade() else { return };
@@ -289,6 +331,8 @@ fn refresh(weak: &Weak<Shared>) {
         *shown = match (&snap, pick) {
             (Some(s), Some(i)) => Shown {
                 session: Some(st.sessions[i].session.clone()),
+                can_prev: s.can_prev,
+                can_next: s.can_next,
                 start_ticks: st.sessions[i]
                     .session
                     .GetTimelineProperties()
@@ -370,6 +414,33 @@ fn snapshot(st: &mut State, i: usize) -> Option<MediaSnapshot> {
     let album = props.AlbumTitle().map(|h| h.to_string_lossy()).unwrap_or_default();
     let (artist, album) = artist_and_album(&t.id, &artist, &album);
     let info = t.session.GetPlaybackInfo().ok();
+    let controls = info.as_ref().and_then(|p| p.Controls().ok());
+    let (controls_valid, can_prev, can_next, can_seek) = match &controls {
+        Some(c) => {
+            let play = c.IsPlayEnabled().unwrap_or(false);
+            let pause = c.IsPauseEnabled().unwrap_or(false);
+            let toggle = c.IsPlayPauseToggleEnabled().unwrap_or(false);
+            let stop = c.IsStopEnabled().unwrap_or(false);
+            let prev = c.IsPreviousEnabled().ok();
+            let next = c.IsNextEnabled().ok();
+            let any_flag = play || pause || toggle || stop || prev.unwrap_or(false) || next.unwrap_or(false);
+            if any_flag {
+                (true, prev.unwrap_or(true), next.unwrap_or(true), c.IsPlaybackPositionEnabled().unwrap_or(true))
+            } else {
+                // Session has not populated transport capabilities yet: fall back safely.
+                (false, true, true, true)
+            }
+        }
+        None => (false, true, true, true),
+    };
+    let caps_key = (t.id.clone(), controls_valid, can_prev, can_next);
+    if st.last_caps_log.as_ref() != Some(&caps_key) {
+        log::debug(&format!(
+            "media controls [{}]: valid={controls_valid} prev={can_prev} next={can_next} seek={can_seek}",
+            t.id
+        ));
+        st.last_caps_log = Some(caps_key);
+    }
     let rate = info.as_ref().and_then(|p| p.PlaybackRate().ok()).and_then(|r| r.Value().ok()).unwrap_or(1.0);
     let (position_ms, duration_ms, updated_at_ms) = match t.session.GetTimelineProperties() {
         Ok(tl) => {
@@ -410,6 +481,9 @@ fn snapshot(st: &mut State, i: usize) -> Option<MediaSnapshot> {
         artist,
         album,
         playing,
+        can_prev,
+        can_next,
+        can_seek,
         position_ms,
         duration_ms,
         updated_at_ms,

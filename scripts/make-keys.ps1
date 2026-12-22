@@ -1,11 +1,11 @@
 # Once per project: the key updates are signed with, kept OUTSIDE the
-# repository (default: a PixelPerch-Keys folder next to it). Never publish it,
+# repository (default: an Islet-Keys folder next to it). Never publish it,
 # and keep a copy: without it, installed copies can't be updated any more.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\make-keys.ps1
 #
 # Writes the public half, which checks updates, to res\update-key.txt.
-param([string]$Keys = (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'PixelPerch-Keys'))
+param([string]$Keys = (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'Islet-Keys'))
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 New-Item -ItemType Directory -Force $Keys | Out-Null

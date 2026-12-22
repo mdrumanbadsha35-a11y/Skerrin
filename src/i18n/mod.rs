@@ -1,4 +1,4 @@
-//! Languages: the words PixelPerch shows, in the language chosen in Settings
+//! Languages: the words Islet shows, in the language chosen in Settings
 //! (`general.language`), or Windows' own when it is "system".
 //!
 //! # Marking a string
@@ -42,7 +42,7 @@ macro_rules! k {
     };
 }
 
-/// A language PixelPerch can show.
+/// A language Islet can show.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[repr(u8)]
 pub enum Lang {

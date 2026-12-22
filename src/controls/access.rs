@@ -84,6 +84,16 @@ pub fn read(procs: &mut ProcReader) -> AccessState {
     }
 }
 
+/// Whether live captions run; `None` when this Windows has none.
+pub fn live_captions() -> Option<bool> {
+    let running: Vec<String> = ProcReader::default().read().into_iter().map(|p| p.image).collect();
+    app("LiveCaptions.exe", &running)
+}
+
+pub fn set_live_captions(on: bool) {
+    system::set_live_captions(on, &mut ProcReader::default());
+}
+
 pub fn set(item: AccessItem, on: bool, procs: &mut ProcReader) -> Result<(), String> {
     match item {
         AccessItem::Magnifier => system::set_app_running(MAGNIFY_EXE, on, procs),

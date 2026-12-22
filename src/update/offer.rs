@@ -42,7 +42,7 @@ pub struct Offer {
 }
 
 fn signed_text(r: &Raw) -> String {
-    format!("PixelPerch update\n{}\n{}\n{}", r.version, r.size, r.sha256)
+    format!("Islet update\n{}\n{}\n{}", r.version, r.size, r.sha256)
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -108,7 +108,7 @@ impl Offer {
 
 /// Made by sign-update.ps1 for a file with the words "not a program".
 #[cfg(test)]
-pub const SIGNED: &str = r#"{"version":"0.0.1","size":13,"sha256":"677c93aa613cf4ca6ad3b1083a7bbec27e691668a5eecb02e08a93ff55049589","signature":"442aa2c1b7df6d5315118b4d0398e1f618d26c39e3568541255d2645a19b5d632083260768b504a0c567cb53195d81cf2172eba748dd7de9ba6294ee71c54385"}"#;
+pub const SIGNED: &str = r#"{"version":"0.0.1","size":13,"sha256":"677c93aa613cf4ca6ad3b1083a7bbec27e691668a5eecb02e08a93ff55049589","signature":"3543b48bbb8ac03933e72f59692af5fec2e624804d2480eabc3fae72693465bf4d26973c354284943f353dc2a1f16f2030f74ef319156581389de7e5a1c7b2a9"}"#;
 
 #[cfg(test)]
 mod tests {

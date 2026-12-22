@@ -17,7 +17,9 @@ use super::access::{self, AccessItem, AccessState};
 use super::bluetooth::{self, BtDevice};
 use super::project::{self, ProjectMode};
 use super::wifi::{LOCATION_OFF, NEEDS_PASSWORD, Wifi, WifiNet};
+use super::system::BatteryNote;
 use super::{network, nightlight, radios, system};
+use crate::taskbar::startmenu::PowerAction;
 use crate::i18n::{tr, trf};
 use crate::events::{AppEvent, EventSender};
 use crate::log;
@@ -43,6 +45,9 @@ pub enum ControlAction {
     Nearby(bool),
     EnergySaver(bool),
     LiveCaptions(bool),
+    KeepAwake(bool),
+    DarkMode(bool),
+    Power(PowerAction),
     /// Open a Windows page or flyout.
     Open(&'static str),
     /// Press a shortcut (Win+K cast, Win+P project).
@@ -93,6 +98,11 @@ pub struct ControlsState {
     pub nearby: Option<bool>,
     /// (percent, charging); None on a PC without a battery.
     pub battery: Option<(u8, bool)>,
+    pub battery_note: BatteryNote,
+    pub keep_awake: bool,
+    pub dark_mode: Option<bool>,
+    /// The time and today, for the foot: sent on as they change.
+    pub clock: (String, String),
     /// The open list's rows (empty while no list is open).
     pub networks: Vec<WifiNet>,
     pub bt_devices: Vec<BtDevice>,
@@ -472,6 +482,12 @@ fn apply(d: &mut Devices, a: &ControlAction) -> Result<(), String> {
             system::set_live_captions(*on, &mut d.procs);
             Ok(())
         }
+        ControlAction::KeepAwake(on) => system::set_awake(*on),
+        ControlAction::DarkMode(on) => system::set_dark_mode(*on),
+        ControlAction::Power(a) => {
+            a.run();
+            Ok(())
+        }
         ControlAction::Open(target) => {
             system::open(target);
             Ok(())
@@ -582,6 +598,10 @@ fn read(d: &mut Devices, answered: u64, error: Option<String>) -> ControlsState 
         hotspot: network::hotspot(),
         nearby: system::nearby(),
         battery: system::battery(),
+        battery_note: system::battery_note(),
+        keep_awake: system::awake(),
+        dark_mode: system::dark_mode(),
+        clock: (crate::taskbar::clock::clock_text().0, crate::taskbar::clock::day_text()),
         networks: d.networks.clone(),
         bt_devices: d.bt.clone(),
         access: d.access.clone(),

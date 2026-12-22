@@ -1,37 +1,25 @@
 <div align="center">
 
-<img src="package/content/Assets/logo.png" width="88" alt="PixelPerch's logo">
+<img src="package/content/Assets/logo.png" width="88" alt="Islet's logo">
 
-# PixelPerch
+# Islet
 
 **A Dynamic Island and a glass dock for Windows 11. One small file, written in Rust.**
 
-[![Latest release](https://img.shields.io/github/v/release/Rover1218/PixelPerch)](https://github.com/Rover1218/PixelPerch/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/mdrumanbadsha35-a11y/Islet)](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 ![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)
 
-<a href="https://apps.microsoft.com/detail/9P2959VB9726"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="220" alt="Get it from Microsoft"></a>
+### [⬇ Download Islet-Setup.exe](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest/download/Islet-Setup.exe)
 
-### [⬇ Download PixelPerch-Setup.exe](https://github.com/Rover1218/PixelPerch/releases/latest/download/PixelPerch-Setup.exe)
-
-> **PixelPerch 1.3.0 is the most stable version so far**, and the smallest in a
-> while: about 3 MB. If you have an older one, please update.
->
-> **Free here on GitHub, forever.** The Microsoft Store version is changing to
-> a one-time price of **1.99 USD**. It is the same app with the same features
-> and the same updates. The price is for the convenience: Microsoft checks
-> and signs it, so Windows shows no warning, and the Store updates it for you.
->
-> **Updates about once a week.** Open issues and pull requests are looked at
-> every 7 days, and if something needs fixing, a new version follows. The
-> [latest release](https://github.com/Rover1218/PixelPerch/releases/latest) is
-> always the main, stable one.
+> **Islet is based on [PixelPerch](https://github.com/Rover1218/PixelPerch)** by
+> Rover1218 and its contributors, and is a project of its own.
 
 ![The island opens with music, a reminder is typed, a file is dropped on the shelf, and the pointer goes along the dock](docs/pictures/film.webp)
 
 </div>
 
-PixelPerch sits at the top of your screen as a small pill with the time. Point
+Islet sits at the top of your screen as a small pill with the time. Point
 at it and it opens: music, search, clipboard history, notes, reminders, quick
 settings and more. If you like, it also replaces the taskbar with a glass dock.
 
@@ -54,19 +42,12 @@ settings and more. If you like, it also replaces the taskbar with a glass dock.
 
 ## Install
 
-You need Windows 11. There are two ways. Pick one, not both:
-only one copy runs at a time, and each has its own settings.
+You need Windows 11.
 
-### From the Microsoft Store (changing to 1.99 USD)
-
-Open [PixelPerch in the Microsoft Store](https://apps.microsoft.com/detail/9P2959VB9726)
-and click **Get** or **Install**. Windows shows no warning, and the Store keeps
-it up to date.
-
-### With the setup file (free)
+### With the setup file
 
 1. Download
-   [PixelPerch-Setup.exe](https://github.com/Rover1218/PixelPerch/releases/latest/download/PixelPerch-Setup.exe)
+   [Islet-Setup.exe](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest/download/Islet-Setup.exe)
    and open it.
 2. Windows may say "Windows protected your PC", because the file isn't signed
    with a paid certificate. Click **More info**, then **Run anyway**.
@@ -75,7 +56,7 @@ it up to date.
    the island. With **No**, everything else still works, and you can allow it
    later in the Notifications tab.
 
-That's all. PixelPerch starts right away, and again each time you sign in. You
+That's all. Islet starts right away, and again each time you sign in. You
 can switch that off in Settings.
 
 <img src="docs/pictures/setup.png" width="520" alt="The setup window">
@@ -85,7 +66,7 @@ can switch that off in Settings.
 
 Windows lets an app read notifications only if the app belongs to a *package*,
 and takes a package only if it trusts the certificate that signed it.
-PixelPerch carries a tiny package with its own certificate. Adding the
+Islet carries a tiny package with its own certificate. Adding the
 certificate to this PC's "Trusted People" needs an administrator's Yes. The key
 behind the certificate signed this one package and was then destroyed, so
 nothing else can be signed with it. Uninstalling takes both away again.
@@ -98,21 +79,21 @@ altogether, as it does with most small unsigned apps.
 ### Portable, without installing
 
 Download
-[PixelPerch-portable-x64.zip](https://github.com/Rover1218/PixelPerch/releases/latest/download/PixelPerch-portable-x64.zip),
-unzip it anywhere and open `pixelperch.exe` inside. It is the same app: its
+[Islet-portable-x64.zip](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest/download/Islet-portable-x64.zip),
+unzip it anywhere and open `islet.exe` inside. It is the same app: its
 settings stay in a `data` folder beside it, and updates replace it where it is.
 
 ## The island
 
-Point at the pill to open it. Right-click PixelPerch's icon near the clock for
-Settings. Every tab can be switched on or off there. PixelPerch speaks 13
+Point at the pill to open it. Right-click Islet's icon near the clock for
+Settings. Every tab can be switched on or off there. Islet speaks 13
 languages: English, Deutsch, Español, Français, हिन्दी, 日本語, 한국어, Português
 (Brasil), Русский, Türkçe, Tiếng Việt, 简体中文 and עברית. It follows Windows, or pick one
 in **Settings, General**.
 
 | | |
 |---|---|
-| **Music**: whatever plays on your PC, with a seek bar, volume and, if you like, synced lyrics. The closed island can show the time beside the music.<br>![Music](docs/pictures/music.png) | **Search** (Alt+Space): apps, settings and files. With nothing typed, the last 10 things you opened.<br>![Search](docs/pictures/search.png) |
+| **Music**: whatever plays on your PC, with a seek bar, volume and, if you like, synced lyrics. Music and videos in the browser, YouTube included, too.<br>![Music](docs/pictures/music.png) | **Search** (Alt+Space): apps, settings and files. With nothing typed, the last 10 things you opened.<br>![Search](docs/pictures/search.png) |
 | **AI**: ChatGPT, Claude, Gemini and others, one click away in your browser.<br>![AI](docs/pictures/ai.png) | **Calendar**: the month, and reminders. Write "call mum 6pm", and the island tells you then.<br>![Calendar](docs/pictures/calendar.png) |
 | **Notes**: write something down. It is saved by itself.<br>![Notes](docs/pictures/notes.png) | **File shelf**: drop files on the island, go to another folder or app, and drag them out again.<br>![File shelf](docs/pictures/shelf.png) |
 | **Widgets**: weather, your drives and a timer.<br>![Widgets](docs/pictures/widgets.png) | **Wallpapers**: sections such as Calm, Nature and Space, cut to your screen. "Daily" brings a new one every day.<br>![Wallpapers](docs/pictures/wallpapers.png) |
@@ -131,6 +112,16 @@ off at first, in **Settings, Popups**.
 takes its colour from your desktop picture and changes with it. **Windows accent
 colour** uses the one you picked in Windows, and **Opacity** sets how much of
 what is behind shows through the island and the dock.
+
+**While music or a video plays**, the Music tab has two switches under the seek
+bar. **Lyrics** shows the line being sung, in the tab and on the closed island.
+**Captions** shows what is being said, in the same two places: Windows' own live
+captions write it down, on your PC. Which languages they know is up to
+Windows. The previous and next buttons work with every app that uses Windows'
+media controls. Where a website offers no previous or next one, they go to the
+start and to the end of the video; pressed again within a few seconds, previous
+goes back to the video before, while its tab is in front. The closed island can also show the time beside the
+music.
 
 **When nothing is playing**, the closed island can show a clock, a thin line, an
 empty pill, or nothing at all until you point at it (**Hidden**, good for OLED
@@ -173,8 +164,8 @@ the PC was off, you see it at the next start.
 The Calendar tab can show the events of Google Calendar, Outlook or Todoist
 too, each calendar with a colour of its own. In **Settings, Calendar**, pick
 where your calendar is, follow the three steps to copy its secret link, and
-press **Paste link**: PixelPerch checks it at once and says how many events it
-found. There is no sign-in, and PixelPerch only reads the calendar, every half
+press **Paste link**: Islet checks it at once and says how many events it
+found. There is no sign-in, and Islet only reads the calendar, every half
 hour. Ten minutes before an event, the island says so; that can be switched
 off on the same page.
 
@@ -213,8 +204,13 @@ with a password, and videos Windows can't play, can't be converted.
 
 A click on a tile switches it. The **›** opens a page inside the island: Wi-Fi
 networks, Bluetooth devices, accessibility, projecting and casting. Scroll over
-the tiles for the second page. What your PC doesn't have, such as Wi-Fi on a
-desktop with a cable, is grey and comes last.
+the tiles for more pages, with Keep awake, Dark mode, Voice
+typing, Show desktop, Lock and Sleep. What your PC doesn't have, such as Wi-Fi
+on a desktop with a cable, is grey and comes last.
+
+The line underneath shows the time and date, and the battery with the time it
+has left. Click either for its page in Windows' Settings.
+Keep awake lasts until you switch it off or Islet ends.
 
 ## The dock
 
@@ -225,21 +221,26 @@ Windows' taskbar:
 
 - your pinned apps, running apps, and live previews of their windows
 - tray icons (on the main screen or on every one), battery, microphone, and a
-  clock if you want one
+  clock while the dock has its full width (a click on it opens the island's
+  Calendar)
 - unread notifications counted on the apps
 - at the bottom, top, left or right, on one screen or all
 - hanging from the edge like the island, or floating
 - hidden while a window is maximised, always, or never
+- its whole width while a window is maximised, or two share the screen side by
+  side
 
+A click on an app with several windows goes to the one you used last, and the
+next clicks to its others; point at it to pick one from the previews.
 Drag apps to reorder them. Drop a file on an app to open it there.
 Right-click the Start button for Windows' quick links menu (as Win+X), and an
 app for its Jump List (recent items and tasks), plus **End task** when it is on in Windows' settings. To get
-Windows' own taskbar back, right-click the dock or PixelPerch's tray icon.
+Windows' own taskbar back, right-click the dock or Islet's tray icon.
 Right-clicking the dock also gives Windows' Task Manager, Settings, Pause
 notch, Restart and Quit,
 so the tray icon can be switched off in **Settings, General** while the dock
 is on; with the dock off the icon stays, since it is then the way to Settings
-and Quit. If PixelPerch
+and Quit. If Islet
 ever stops unexpectedly, Windows' taskbar comes back by itself.
 
 ## File preview
@@ -253,12 +254,8 @@ open it.
 ## Updates
 
 A new version comes about once a week, when there is something to fix or add.
-It is the same for both; the Store's can be a few days later, because
-Microsoft checks each one first.
 
-**From the Microsoft Store:** the Store updates it.
-
-**With the setup file:** PixelPerch looks for a new version here on GitHub
+Islet looks for a new version here on GitHub
 every ten minutes. When there is one, an **Update** button shows in the island.
 One click puts it in place, and your settings stay. Nothing is installed without that click, and only
 updates signed with this project's own key are accepted.
@@ -268,9 +265,8 @@ General**.
 
 ## Uninstall
 
-**Windows Settings, Apps, Installed apps, PixelPerch, Uninstall.** You can keep
-your settings and history, or delete them too. The copy from the Store always
-takes them with it, screenshots too, so copy the ones you want to keep first.
+**Windows Settings, Apps, Installed apps, Islet, Uninstall.** You can keep
+your settings and history, or delete them too.
 
 ## What goes online
 
@@ -279,7 +275,7 @@ files is sent.
 
 | Service | When | What it gets |
 |---|---|---|
-| GitHub | only with the setup file's copy: every ten minutes, with "Look for updates" on | a request for the newest version |
+| GitHub | every ten minutes, with "Look for updates" on | a request for the newest version |
 | Open-Meteo | in the Widgets tab, once you typed a place | that place |
 | Wallhaven, Picsum, Bing | in the Wallpapers tab, and once a day with "Daily" on | the section you look at |
 | LRCLIB | while music plays, with "Synced lyrics" on (off at first) | the song's title and artist |
@@ -291,9 +287,8 @@ As with any website, these services see your internet address. The whole
 
 ## Your data
 
-Everything is in the `data` folder next to `pixelperch.exe`. Unless you chose
-another folder, that is `%LOCALAPPDATA%\Programs\PixelPerch\data`. The copy from
-the Store has a folder of its own, which **Settings, Data & about** opens.
+Everything is in the `data` folder next to `islet.exe`. Unless you chose
+another folder, that is `%LOCALAPPDATA%\Programs\Islet\data`.
 
 | What | Where |
 |---|---|
@@ -309,9 +304,7 @@ the Store has a folder of its own, which **Settings, Data & about** opens.
 | How long each app was in front and in the background, for at most 14 days | `screentime.json` |
 
 Copies from password managers are encrypted, so only your Windows account can
-read them. You can also leave them out, in Settings. The copy from the Store
-leaves them out at first, and encrypts everything in this table except settings
-and pictures.
+read them. You can also leave them out, in Settings.
 
 **Screen time** never leaves your PC. It counts only names of apps and minutes,
 not what you do in them. "Background" is how long an app ran behind another one,
@@ -321,14 +314,14 @@ bin in the tab deletes what was counted.
 
 ## Questions
 
-**I see every notification twice.** Windows still shows its own banner. Turn
-off "Show notification banners" in Windows Settings, System, Notifications.
+**I see every notification twice.** Windows still shows its own banner. Switch on
+**Hide Windows' banners** in **Settings, Notifications**.
 
 **A song doesn't show up.** The app that plays it must appear in Windows' own
 media controls. Browsers, Spotify and most players do.
 
 **Something is wrong.**
-[Open an issue](https://github.com/Rover1218/PixelPerch/issues) and say what
+[Open an issue](https://github.com/mdrumanbadsha35-a11y/Islet/issues) and say what
 you did, what happened, and your Windows version.
 
 ## Build it yourself
@@ -336,13 +329,13 @@ you did, what happened, and your Windows version.
 You need [Rust](https://rustup.rs) with the Visual Studio C++ build tools.
 
 ```powershell
-git clone https://github.com/Rover1218/PixelPerch
-cd PixelPerch
+git clone https://github.com/mdrumanbadsha35-a11y/Islet
+cd Islet
 cargo test
 cargo build --release
 ```
 
-`target\release\pixelperch.exe` is the app. Renamed to `PixelPerch-Setup.exe`
+`target\release\islet.exe` is the app. Renamed to `Islet-Setup.exe`
 it is the setup. How the code is put together and how releases are made is in
 [CLAUDE.md](CLAUDE.md), for people as well as for coding agents.
 
@@ -350,7 +343,7 @@ it is the setup. How the code is put together and how releases are made is in
 
 Want to help? Thank you! Here is how it works:
 
-1. Pick an [open issue](https://github.com/Rover1218/PixelPerch/issues), or
+1. Pick an [open issue](https://github.com/mdrumanbadsha35-a11y/Islet/issues), or
    open one first if yours isn't there.
 2. Open a pull request that names it (`Fixes #123`). It gets checked, tested
    and merged if all is well.
@@ -361,7 +354,8 @@ Want to help? Thank you! Here is how it works:
 
 ## Licence
 
-[MIT](LICENSE). The logos in `res/brands` belong to their owners and are only
+[MIT](LICENSE). Islet is based on
+[PixelPerch](https://github.com/Rover1218/PixelPerch), copyright Rover1218. The logos in `res/brands` belong to their owners and are only
 used to point to their services; see
-[res/brands/LICENSE.txt](res/brands/LICENSE.txt). PixelPerch has nothing to do
+[res/brands/LICENSE.txt](res/brands/LICENSE.txt). Islet has nothing to do
 with Microsoft, Apple or any of the services it links to.

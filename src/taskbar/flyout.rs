@@ -3,17 +3,21 @@
 //! button that opened it, takes focus, and closes (fading) as soon as it
 //! loses focus, or on Esc. The host owns it and draws its content.
 
-use std::sync::Once;
+use std::fmt;
+use std::sync::{Once, OnceLock};
+use std::time::Instant;
 
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_ARROW, LoadCursorW, PostMessageW, RegisterClassExW,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_KEYDOWN, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    BringWindowToTop, CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST,
+    IDC_ARROW, IsHungAppWindow, LoadCursorW, PostMessageW, RegisterClassExW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
+    SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_KEYDOWN, WM_NCACTIVATE, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, w};
 
@@ -26,7 +30,7 @@ use crate::render::device::RenderDevice;
 use crate::render::island::IslandVisual;
 use crate::ui::painter::{Painter, TextCache, draw_on};
 
-pub const CLASS: PCWSTR = w!("PixelPerchFlyout");
+pub const CLASS: PCWSTR = w!("IsletFlyout");
 
 /// Corner radius and the gap from the dock (DIP).
 const RADIUS: f32 = 12.0;
@@ -39,9 +43,16 @@ pub const PAD: f32 = 6.0;
 pub const ROW_H: f32 = 36.0;
 pub const CLOSE_W: f32 = 32.0;
 pub const LIST_W: f32 = 280.0;
-/// How long a closed flyout takes to fade before it is dropped (ms); a
-/// little longer than the fade itself.
-pub const FADE_MS: u32 = 160;
+/// How long a closed flyout takes to fade before it is dropped (ms) at normal
+/// speed; a little longer than the 180 ms exit animation itself.
+pub const FADE_MS: u32 = 240;
+
+/// Destruction delay (ms) for a fading flyout at `pace`, keeping a small
+/// compositor-commit margin past the 180 ms exit animation across all speeds.
+pub fn fade_ms(pace: f32) -> u32 {
+    let anim_ms = (180.0 * pace.max(0.0)).round() as u32;
+    anim_ms.saturating_add(60)
+}
 /// A glass menu (DIP): its width and row heights.
 pub const MENU_W: f32 = 220.0;
 pub const MENU_TASK_W: f32 = 260.0;
@@ -59,6 +70,7 @@ pub enum FlyoutKind {
     Windows(String),
     Menu(MenuOf),
     TrayOverflow,
+    Start,
 }
 
 /// Which menu a flyout is.
@@ -79,6 +91,21 @@ pub enum MenuOf {
 /// Whether a click should open `kind`, given when a flyout last closed.
 pub fn should_reopen(last_close: Option<(&FlyoutKind, u64)>, kind: &FlyoutKind, now_ms: u64) -> bool {
     !matches!(last_close, Some((k, t)) if k == kind && now_ms.saturating_sub(t) < REOPEN_MS)
+}
+
+/// Whether a Start toggle should open `kind`: mouse clicks keep the `REOPEN_MS`
+/// deactivation debounce, while deliberate keyboard toggles bypass it.
+pub fn should_reopen_for(last_close: Option<(&FlyoutKind, u64)>, kind: &FlyoutKind, now_ms: u64, debounce: bool) -> bool {
+    !debounce || should_reopen(last_close, kind, now_ms)
+}
+
+/// Retires superseded `FlyoutKind::Start` entries from a fading list without
+/// disturbing other flyout kinds. Returns `true` only when at least one Start
+/// entry was removed and the list is now empty (so `TIMER_FADE` can be killed).
+pub fn retire_fading_start<T>(fading: &mut Vec<T>, mut kind_of: impl FnMut(&T) -> &FlyoutKind) -> bool {
+    let before = fading.len();
+    fading.retain(|f| *kind_of(f) != FlyoutKind::Start);
+    fading.len() < before && fading.is_empty()
 }
 
 /// The rows of a windows list `w` DIP wide.
@@ -176,24 +203,41 @@ pub fn fit_jump_sections(sections: &[(usize, bool, bool)], fixed_items: usize, m
 }
 
 /// The tray icons kept off the dock: a grid of square cells.
-pub const OVERFLOW_COLS: usize = 5;
-pub const OVERFLOW_CELL: f32 = 36.0;
+pub const OVERFLOW_CELL: f32 = 40.0;
+/// Room around the grid.
+const OVERFLOW_PAD: f32 = 8.0;
 
-/// The cells of `n` icons under "^", row by row.
+/// How many icons go in a row: an even block, wider than high, rather than
+/// full rows with a few left over below them.
+fn overflow_cols(n: usize) -> usize {
+    let rows = (1..).find(|r| n <= r * (r + 1) * 2).unwrap_or(1);
+    n.div_ceil(rows).max(1)
+}
+
+/// The cells of `n` icons under "^", row by row; a shorter last row is
+/// centred.
 pub fn overflow_cells(n: usize) -> Vec<RectF> {
+    let cols = overflow_cols(n);
+    let last = n.saturating_sub(1) / cols;
     (0..n)
         .map(|i| {
-            let (col, row) = ((i % OVERFLOW_COLS) as f32, (i / OVERFLOW_COLS) as f32);
-            RectF { x: PAD + col * OVERFLOW_CELL, y: PAD + row * OVERFLOW_CELL, w: OVERFLOW_CELL, h: OVERFLOW_CELL }
+            let (col, row) = (i % cols, i / cols);
+            let missing = if row == last { cols * (last + 1) - n } else { 0 };
+            RectF {
+                x: OVERFLOW_PAD + (col as f32 + missing as f32 / 2.0) * OVERFLOW_CELL,
+                y: OVERFLOW_PAD + row as f32 * OVERFLOW_CELL,
+                w: OVERFLOW_CELL,
+                h: OVERFLOW_CELL,
+            }
         })
         .collect()
 }
 
 /// The "^" flyout's size (DIP) for `n` icons.
 pub fn overflow_size(n: usize) -> (f32, f32) {
-    let cols = n.clamp(1, OVERFLOW_COLS) as f32;
-    let rows = n.div_ceil(OVERFLOW_COLS).max(1) as f32;
-    (2.0 * PAD + cols * OVERFLOW_CELL, 2.0 * PAD + rows * OVERFLOW_CELL)
+    let cols = overflow_cols(n);
+    let rows = n.div_ceil(cols).max(1);
+    (2.0 * OVERFLOW_PAD + cols as f32 * OVERFLOW_CELL, 2.0 * OVERFLOW_PAD + rows as f32 * OVERFLOW_CELL)
 }
 
 pub fn menu_hit(rows: &[RectF], x: f32, y: f32) -> Option<usize> {
@@ -247,7 +291,76 @@ fn register_class() {
     });
 }
 
+/// Temporary diagnostic helper: high-resolution monotonic elapsed time (`ms.us`).
+pub(super) struct DiagTime(u128);
+
+impl fmt::Display for DiagTime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{:03}", self.0 / 1000, self.0 % 1000)
+    }
+}
+
+pub(super) fn diag_tick() -> DiagTime {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let origin = START.get_or_init(Instant::now);
+    DiagTime(origin.elapsed().as_micros())
+}
+
+/// Temporary diagnostic helper: describes the current foreground window
+/// (HWND, class, PID, exe basename, and explicit shell-panel marker if Start/Search).
+/// Called only at low-frequency lifecycle points.
+pub(super) fn diag_fg_summary() -> String {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return "fg=null".into();
+    }
+    let class = super::winwatch::class_of(fg);
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
+    let exe = crate::taskmgr::sys::exe_path(pid)
+        .and_then(|p| p.rsplit(['\\', '/']).next().map(str::to_owned))
+        .unwrap_or_else(|| "?".into());
+    let tag = if exe.eq_ignore_ascii_case("StartMenuExperienceHost.exe") {
+        " [SHELL_PANEL=StartMenuExperienceHost]"
+    } else if exe.eq_ignore_ascii_case("SearchHost.exe") {
+        " [SHELL_PANEL=SearchHost]"
+    } else {
+        ""
+    };
+    format!("fg={:?} class={class:?} pid={pid} exe={exe:?}{tag}", fg.0)
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_ACTIVATE => crate::log::debug(&format!(
+            "startdiag: t={}ms flyout.wndproc hwnd={:?} msg=WM_ACTIVATE state={} other={:?} {}",
+            diag_tick(),
+            hwnd.0,
+            wp.0 & 0xFFFF,
+            lp.0 as *const std::ffi::c_void,
+            diag_fg_summary()
+        )),
+        WM_NCACTIVATE => crate::log::debug(&format!(
+            "startdiag: t={}ms flyout.wndproc hwnd={:?} msg=WM_NCACTIVATE active={} {}",
+            diag_tick(),
+            hwnd.0,
+            wp.0 != 0,
+            diag_fg_summary()
+        )),
+        WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => crate::log::debug(&format!(
+            "startdiag: t={}ms flyout.wndproc hwnd={:?} msg=WM_KEYDOWN(VK_ESCAPE) {}",
+            diag_tick(),
+            hwnd.0,
+            diag_fg_summary()
+        )),
+        WM_CLOSE => crate::log::debug(&format!(
+            "startdiag: t={}ms flyout.wndproc hwnd={:?} msg=WM_CLOSE {}",
+            diag_tick(),
+            hwnd.0,
+            diag_fg_summary()
+        )),
+        _ => {}
+    }
     let close = match msg {
         WM_ACTIVATE => (wp.0 & 0xFFFF) as u32 == WA_INACTIVE,
         WM_KEYDOWN => wp.0 as u16 == VK_ESCAPE.0,
@@ -280,6 +393,97 @@ pub struct Flyout {
     origin: Vector2,
 }
 
+/// Pure decision guard for the `AttachThreadInput` foreground fallback.
+fn should_try_attach_fallback(
+    kind: &FlyoutKind,
+    direct_ok: bool,
+    fg_valid: bool,
+    same_window: bool,
+    fg_hung: bool,
+    fg_tid: u32,
+    cur_tid: u32,
+) -> bool {
+    *kind == FlyoutKind::Start && !direct_ok && fg_valid && !same_window && !fg_hung && fg_tid != 0 && fg_tid != cur_tid
+}
+
+/// RAII guard guaranteeing `AttachThreadInput(..., false)` after a successful attach.
+struct ThreadAttachGuard {
+    from: u32,
+    to: u32,
+}
+
+impl Drop for ThreadAttachGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = AttachThreadInput(self.from, self.to, false);
+        }
+    }
+}
+
+/// Activates `hwnd` via direct `SetForegroundWindow`, falling back to a guarded
+/// `AttachThreadInput` + `BringWindowToTop` + retry only for `FlyoutKind::Start`.
+fn activate_flyout(hwnd: HWND, kind: &FlyoutKind) -> bool {
+    let direct_ok = unsafe { SetForegroundWindow(hwnd).as_bool() };
+    crate::log::debug(&format!(
+        "startdiag: t={}ms flyout.activate direct={direct_ok} hwnd={:?} kind={kind:?} {}",
+        diag_tick(),
+        hwnd.0,
+        diag_fg_summary()
+    ));
+    if direct_ok || *kind != FlyoutKind::Start {
+        return direct_ok;
+    }
+
+    let fg = unsafe { GetForegroundWindow() };
+    let fg_valid = !fg.is_invalid();
+    let same_window = fg_valid && fg == hwnd;
+    let fg_hung = fg_valid && unsafe { IsHungAppWindow(fg).as_bool() };
+    let fg_tid = if fg_valid { unsafe { GetWindowThreadProcessId(fg, None) } } else { 0 };
+    let cur_tid = unsafe { GetCurrentThreadId() };
+
+    if !should_try_attach_fallback(kind, direct_ok, fg_valid, same_window, fg_hung, fg_tid, cur_tid) {
+        crate::log::debug(&format!(
+            "startdiag: t={}ms flyout.activate fallback=skipped hwnd={:?} fg_valid={fg_valid} same={same_window} hung={fg_hung} fg_tid={fg_tid} cur_tid={cur_tid} {}",
+            diag_tick(),
+            hwnd.0,
+            diag_fg_summary()
+        ));
+        return false;
+    }
+
+    crate::log::debug(&format!(
+        "startdiag: t={}ms flyout.activate fallback BEFORE hwnd={:?} cur_tid={cur_tid} fg_tid={fg_tid} {}",
+        diag_tick(),
+        hwnd.0,
+        diag_fg_summary()
+    ));
+    let attached = unsafe { AttachThreadInput(cur_tid, fg_tid, true).as_bool() };
+    if !attached {
+        crate::log::debug(&format!(
+            "startdiag: t={}ms flyout.activate fallback attach=false hwnd={:?} {}",
+            diag_tick(),
+            hwnd.0,
+            diag_fg_summary()
+        ));
+        return false;
+    }
+
+    let retry_ok = {
+        let _guard = ThreadAttachGuard { from: cur_tid, to: fg_tid };
+        unsafe {
+            let _ = BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd).as_bool()
+        }
+    };
+    crate::log::debug(&format!(
+        "startdiag: t={}ms flyout.activate fallback attach=true retry={retry_ok} AFTER hwnd={:?} {}",
+        diag_tick(),
+        hwnd.0,
+        diag_fg_summary()
+    ));
+    retry_ok
+}
+
 impl Flyout {
     /// A hidden flyout beside `anchor` (screen px). `show` puts it up.
     pub fn open(dev: &RenderDevice, theme: &Theme, kind: FlyoutKind, anchor: RectI, mon: &MonitorInfo, side: Side, size_dip: (f32, f32)) -> Result<Flyout> {
@@ -287,17 +491,29 @@ impl Flyout {
         let s = mon.scale;
         let (w, h) = ((size_dip.0 * s).round() as i32, (size_dip.1 * s).round() as i32);
         let gap = (GAP * s).round() as i32;
-        let r = if matches!(kind, FlyoutKind::Menu(MenuOf::Task(_))) {
+        // What belongs to one button sits in the middle over it.
+        let r = if matches!(kind, FlyoutKind::Menu(MenuOf::Task(_)) | FlyoutKind::TrayOverflow | FlyoutKind::Windows(_)) {
             geometry::beside(anchor, w, h, mon.rect, gap, side)
+        } else if matches!(kind, FlyoutKind::Start) {
+            let mut r = geometry::flyout_rect(anchor, w, h, mon.rect, gap, side);
+            if matches!(side, Side::Bottom | Side::Top) {
+                let left = mon.rect.left + (mon.rect.width() - w) / 2;
+                r = RectI { left, top: r.top, right: left + w, bottom: r.bottom };
+            }
+            r
         } else {
             geometry::flyout_rect(anchor, w, h, mon.rect, gap, side)
         };
-        let (ox, oy) = pop_origin(r, anchor);
+        let (ox, oy) = if matches!(kind, FlyoutKind::Start) {
+    (w as f32 * 0.5, if side == Side::Top { 0.0 } else { h as f32 })
+} else {
+    pop_origin(r, anchor)
+};
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP,
                 CLASS,
-                w!("PixelPerch flyout"),
+                w!("Islet flyout"),
                 WS_POPUP,
                 r.left,
                 r.top,
@@ -324,7 +540,16 @@ impl Flyout {
             Ok(visual)
         })();
         match built {
-            Ok(visual) => Ok(Flyout { hwnd, kind, visual, scale: s, size: size_dip, origin: Vector2 { x: ox, y: oy } }),
+            Ok(visual) => {
+                crate::log::debug(&format!(
+                    "startdiag: t={}ms flyout.open hwnd={:?} kind={:?} {}",
+                    diag_tick(),
+                    hwnd.0,
+                    kind,
+                    diag_fg_summary()
+                ));
+                Ok(Flyout { hwnd, kind, visual, scale: s, size: size_dip, origin: Vector2 { x: ox, y: oy } })
+            }
             Err(e) => {
                 unsafe {
                     let _ = DestroyWindow(hwnd);
@@ -339,25 +564,54 @@ impl Flyout {
         draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, self.scale, f)
     }
 
-    /// Shows it, springing out of its button, and takes focus so a click
-    /// elsewhere closes it.
     pub fn show(&self) {
-        if let Err(e) = self.visual.pop(self.origin, true) {
-            crate::log::debug(&format!("taskbar flyout animation failed: {e}"));
-        }
-        unsafe {
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE);
-            let _ = SetForegroundWindow(self.hwnd);
-        }
+    let anim = if self.kind == FlyoutKind::Start {
+        let slide = if self.origin.y == 0.0 { -22.0 } else { 22.0 } * self.scale;
+        self.visual.pop_start(self.origin, slide, true)
+    } else {
+        self.visual.pop(self.origin, true)
+    };
+    if let Err(e) = anim {
+        crate::log::debug(&format!("taskbar flyout animation failed: {e}"));
     }
+    unsafe {
+        crate::log::debug(&format!(
+            "startdiag: t={}ms flyout.show BEFORE hwnd={:?} kind={:?} {}",
+            diag_tick(),
+            self.hwnd.0,
+            self.kind,
+            diag_fg_summary()
+        ));
+        let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE);
+        let sfw = activate_flyout(self.hwnd, &self.kind);
+        crate::log::debug(&format!(
+            "startdiag: t={}ms flyout.show AFTER hwnd={:?} kind={:?} SetForegroundWindow={sfw} {}",
+            diag_tick(),
+            self.hwnd.0,
+            self.kind,
+            diag_fg_summary()
+        ));
+    }
+}
 
-    /// Shrinks it back toward its button and fades it out; the owner drops
-    /// it once that is over (`FADE_MS`).
-    pub fn fade_out(&self) {
-        if let Err(e) = self.visual.pop(self.origin, false) {
-            crate::log::debug(&format!("taskbar flyout animation failed: {e}"));
-        }
+pub fn fade_out(&self) {
+    crate::log::debug(&format!(
+        "startdiag: t={}ms flyout.fade_out BEFORE hwnd={:?} kind={:?} {}",
+        diag_tick(),
+        self.hwnd.0,
+        self.kind,
+        diag_fg_summary()
+    ));
+    let anim = if self.kind == FlyoutKind::Start {
+        let slide = if self.origin.y == 0.0 { -22.0 } else { 22.0 } * self.scale;
+        self.visual.pop_start(self.origin, slide, false)
+    } else {
+        self.visual.pop(self.origin, false)
+    };
+    if let Err(e) = anim {
+        crate::log::debug(&format!("taskbar flyout animation failed: {e}"));
     }
+}
 
     /// Lights up `r` (DIP), or fades the light out.
     pub fn show_hover(&mut self, r: Option<RectF>, theme: &Theme) {
@@ -384,7 +638,21 @@ impl Flyout {
 impl Drop for Flyout {
     fn drop(&mut self) {
         unsafe {
+            crate::log::debug(&format!(
+                "startdiag: t={}ms flyout.drop BEFORE DestroyWindow hwnd={:?} kind={:?} {}",
+                diag_tick(),
+                self.hwnd.0,
+                self.kind,
+                diag_fg_summary()
+            ));
             let _ = DestroyWindow(self.hwnd);
+            crate::log::debug(&format!(
+                "startdiag: t={}ms flyout.drop AFTER DestroyWindow hwnd={:?} kind={:?} {}",
+                diag_tick(),
+                self.hwnd.0,
+                self.kind,
+                diag_fg_summary()
+            ));
         }
     }
 }
@@ -400,6 +668,61 @@ mod tests {
         assert!(!should_reopen(Some((&k, 900)), &k, 1_000));
         assert!(should_reopen(Some((&k, 500)), &k, 1_000));
         assert!(should_reopen(Some((&FlyoutKind::Windows("a".into()), 900)), &k, 1_000));
+    }
+
+    #[test]
+    fn keyboard_start_toggle_bypasses_debounce_while_mouse_retains_it() {
+        let start = FlyoutKind::Start;
+        // Closed 100 ms ago (< REOPEN_MS = 300 ms): mouse is debounced, keyboard reopens.
+        assert!(!should_reopen_for(Some((&start, 900)), &start, 1_000, true));
+        assert!(should_reopen_for(Some((&start, 900)), &start, 1_000, false));
+        // After REOPEN_MS, both reopen.
+        assert!(should_reopen_for(Some((&start, 600)), &start, 1_000, true));
+        assert!(should_reopen_for(Some((&start, 600)), &start, 1_000, false));
+    }
+
+    #[test]
+    fn retiring_fading_start_preserves_other_kinds_and_kills_timer_only_when_empty() {
+        // Only Start fading: retired, list becomes empty -> kill TIMER_FADE.
+        let mut only_start = vec![FlyoutKind::Start];
+        assert!(retire_fading_start(&mut only_start, |k| k));
+        assert!(only_start.is_empty());
+
+        // Mixed Start + other flyout: Start retired, other preserved -> keep TIMER_FADE.
+        let mut mixed = vec![FlyoutKind::TrayOverflow, FlyoutKind::Start, FlyoutKind::Windows("app".into())];
+        assert!(!retire_fading_start(&mut mixed, |k| k));
+        assert_eq!(mixed, vec![FlyoutKind::TrayOverflow, FlyoutKind::Windows("app".into())]);
+
+        // Only other flyout: untouched -> keep TIMER_FADE.
+        let mut other = vec![FlyoutKind::Menu(MenuOf::Dock)];
+        assert!(!retire_fading_start(&mut other, |k| k));
+        assert_eq!(other, vec![FlyoutKind::Menu(MenuOf::Dock)]);
+
+        // Empty list: nothing removed -> do not spuriously kill TIMER_FADE.
+        let mut empty: Vec<FlyoutKind> = Vec::new();
+        assert!(!retire_fading_start(&mut empty, |k| k));
+    }
+
+    #[test]
+    fn attach_fallback_runs_only_for_failed_start_with_valid_other_non_hung_thread() {
+        let start = FlyoutKind::Start;
+        // Start flyout, direct failed, valid non-hung foreign thread -> allowed.
+        assert!(should_try_attach_fallback(&start, false, true, false, false, 200, 100));
+
+        // Direct activation succeeded -> never attach.
+        assert!(!should_try_attach_fallback(&start, true, true, false, false, 200, 100));
+
+        // Non-Start flyouts -> never attach.
+        for other in [FlyoutKind::TrayOverflow, FlyoutKind::Menu(MenuOf::Dock), FlyoutKind::Windows("app".into())] {
+            assert!(!should_try_attach_fallback(&other, false, true, false, false, 200, 100));
+        }
+
+        // Invalid foreground HWND, same window, hung window, zero TID, or same thread -> never attach.
+        assert!(!should_try_attach_fallback(&start, false, false, false, false, 200, 100));
+        assert!(!should_try_attach_fallback(&start, false, true, true, false, 200, 100));
+        assert!(!should_try_attach_fallback(&start, false, true, false, true, 200, 100));
+        assert!(!should_try_attach_fallback(&start, false, true, false, false, 0, 100));
+        assert!(!should_try_attach_fallback(&start, false, true, false, false, 100, 100));
     }
 
     #[test]
@@ -455,15 +778,15 @@ mod tests {
     }
 
     #[test]
-    fn the_overflow_is_a_grid_of_five_columns() {
+    fn the_overflow_is_an_even_block_with_its_last_row_centred() {
+        assert_eq!([1, 3, 4, 5, 7, 8, 12, 13, 20].map(overflow_cols), [1, 3, 4, 3, 4, 4, 6, 5, 7]);
         let c = overflow_cells(7);
-        assert_eq!(c.len(), 7);
-        assert_eq!(c[0], RectF { x: 6.0, y: 6.0, w: 36.0, h: 36.0 });
-        assert_eq!(c[5], RectF { x: 6.0, y: 42.0, w: 36.0, h: 36.0 });
-        assert_eq!(c[6], RectF { x: 42.0, y: 42.0, w: 36.0, h: 36.0 });
-        assert_eq!(overflow_size(7), (192.0, 84.0));
-        assert_eq!(overflow_size(3), (120.0, 48.0));
-        assert_eq!(menu_hit(&c, 50.0, 50.0), Some(6));
+        assert_eq!((c.len(), c[0]), (7, RectF { x: 8.0, y: 8.0, w: 40.0, h: 40.0 }));
+        // Three under four: half a cell in from both sides.
+        assert_eq!((c[4].x, c[6].x + c[6].w), (28.0, 148.0));
+        assert_eq!(overflow_size(7), (176.0, 96.0));
+        assert_eq!(overflow_size(3), (136.0, 56.0));
+        assert_eq!(menu_hit(&c, 50.0, 60.0), Some(4));
     }
 
     #[test]

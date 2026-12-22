@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The Microsoft Store's package. The identity is the one Partner Center gave
-     the app; scripts\store.ps1 puts the version in. -->
+<!-- The Microsoft Store's package. Its identity is made up until Partner Center
+     gives Islet its own (Name, Publisher and PublisherDisplayName); scripts\store.ps1 puts the version in. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
@@ -8,10 +8,10 @@
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap uap3 desktop rescap">
-  <Identity Name="Rover1218.PixelPerch" Publisher="CN=7250FB68-F830-40CB-B3F9-E19EFE42CAA3" Version="0.0.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="Islet" Publisher="CN=Islet Dev" Version="0.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>PixelPerch</DisplayName>
-    <PublisherDisplayName>Rover1218</PublisherDisplayName>
+    <DisplayName>Islet</DisplayName>
+    <PublisherDisplayName>mdrumanbadsha35-a11y</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
@@ -21,13 +21,13 @@
     <Resource Language="en-us" />
   </Resources>
   <Applications>
-    <Application Id="PixelPerch" Executable="pixelperch.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="PixelPerch" Description="An island at the top of the screen and a glass dock"
+    <Application Id="Islet" Executable="islet.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Islet" Description="An island at the top of the screen and a glass dock"
                           BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
                           Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
-        <desktop:Extension Category="windows.startupTask" Executable="pixelperch.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop:StartupTask TaskId="PixelPerch" Enabled="true" DisplayName="PixelPerch" />
+        <desktop:Extension Category="windows.startupTask" Executable="islet.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="Islet" Enabled="true" DisplayName="Islet" />
         </desktop:Extension>
       </Extensions>
     </Application>

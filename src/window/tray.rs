@@ -53,10 +53,16 @@ pub struct Tray {
 }
 
 impl Tray {
+    /// Creates a tray handle without registering the icon yet; call
+    /// `set_visible` after the first frame to avoid blocking startup on Explorer IPC.
+    pub fn deferred(hwnd: HWND) -> Tray {
+        Tray { hwnd, shown: false }
+    }
+
     /// Adds the icon when `show`. Call again after Explorer restarts
     /// (`TaskbarCreated`) to re-add it.
     pub fn add(hwnd: HWND, show: bool) -> Tray {
-        let mut tray = Tray { hwnd, shown: false };
+        let mut tray = Tray::deferred(hwnd);
         tray.set_visible(show);
         tray
     }
@@ -91,7 +97,7 @@ impl Tray {
             if let Ok(inst) = GetModuleHandleW(None) {
                 nid.hIcon = LoadIconW(Some(inst.into()), PCWSTR(1 as _)).unwrap_or_default();
             }
-            let tip: Vec<u16> = "PixelPerch".encode_utf16().collect();
+            let tip: Vec<u16> = "Islet".encode_utf16().collect();
             nid.szTip[..tip.len()].copy_from_slice(&tip);
             let _ = Shell_NotifyIconW(NIM_ADD, &nid);
         }
@@ -151,7 +157,9 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
-        self.remove_icon();
+        if self.shown {
+            self.remove_icon();
+        }
     }
 }
 

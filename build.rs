@@ -3,7 +3,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=res/app.rc");
     println!("cargo:rerun-if-changed=res/app.manifest");
-    println!("cargo:rerun-if-changed=res/pixelperch.ico");
+    println!("cargo:rerun-if-changed=res/islet.ico");
     // Its DLLs come from System32 only: the setup runs in the downloads
     // folder, where anyone's DLL may lie, and asks for an administrator.
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
@@ -23,7 +23,7 @@ fn store_resources() -> std::path::PathBuf {
     assert_eq!(kept.len() + 1, manifest.lines().count(), "one <msix> line");
     std::fs::write(out.join("store.manifest"), kept.join("\n")).expect("store.manifest");
     let path = |p: std::path::PathBuf| p.display().to_string().replace('\\', "/");
-    let rc = format!("1 24 \"{}\"\n1 ICON \"{}\"\n", path(out.join("store.manifest")), path(here.join("res/pixelperch.ico")));
+    let rc = format!("1 24 \"{}\"\n1 ICON \"{}\"\n", path(out.join("store.manifest")), path(here.join("res/islet.ico")));
     std::fs::write(out.join("store.rc"), rc).expect("store.rc");
     out.join("store.rc")
 }

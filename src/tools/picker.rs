@@ -25,7 +25,7 @@ use crate::render::image::upload_pbgra;
 use crate::render::island::IslandVisual;
 use crate::ui::painter::{Align, TextCache, TextStyle, draw_on};
 
-const CLASS: PCWSTR = w!("PixelPerchPicker");
+const CLASS: PCWSTR = w!("IsletPicker");
 const HINT: &str = k!("Drag over an area, or click a window  ·  Enter takes everything  ·  Esc");
 
 /// Less movement than this (px) is a click, not an area.
@@ -134,7 +134,7 @@ impl Picker {
             GetCursorPos(&mut pt)?;
             let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP;
             let instance = GetModuleHandleW(None)?.into();
-            let hwnd = CreateWindowExW(ex, CLASS, w!("PixelPerch screenshot"), WS_POPUP, all.left, all.top, w, h, None, None, Some(instance), None)?;
+            let hwnd = CreateWindowExW(ex, CLASS, w!("Islet screenshot"), WS_POPUP, all.left, all.top, w, h, None, None, Some(instance), None)?;
             let visual = IslandVisual::new(dev, hwnd).inspect_err(|_| {
                 let _ = DestroyWindow(hwnd);
             })?;

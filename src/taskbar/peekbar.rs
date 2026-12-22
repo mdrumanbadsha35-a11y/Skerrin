@@ -7,7 +7,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, KillTimer, SetTimer,
 use super::bar::BarHit;
 use super::geometry::Side;
 use super::peek::{self, Peek, PeekHit, PeekOf};
-use super::{Host, WM_MOUSELEAVE, point, winwatch};
+use super::{Host, WM_MOUSELEAVE, live_aim, point, winwatch};
 use crate::layout::RectI;
 use crate::log;
 
@@ -16,8 +16,11 @@ pub(super) const TIMER_PEEK: usize = 6;
 const PEEK_MS: u32 = 120;
 /// Waits on a button crossed on the way to the previews.
 pub(super) const TIMER_AIM: usize = 10;
-/// How long the pointer must stay on it for its previews to show.
-const AIM_MS: u32 = 300;
+/// How long the pointer must stay on another button for its previews to take
+/// over: long enough to cross it, and longer when it is heading for the
+/// previews that are up.
+const CROSS_MS: u32 = 140;
+const AIM_MS: u32 = 320;
 /// Looks in a row that must find it elsewhere: long enough to cross the gap
 /// between the dock and the previews.
 const AWAY_LOOKS: u32 = 3;
@@ -60,23 +63,35 @@ impl Host {
         let Some(group) = self.bar_groups(i).get(g).cloned() else { return false };
         let (key, windows) = (group.key, group.windows);
         let Some(anchor) = self.bars[i].part_on_screen(BarHit::Task(g)) else { return false };
-        if self.peek.as_ref().is_some_and(|p| p.key == key && p.bar == i && p.windows == windows) {
+        if self.peek.as_ref().is_some_and(|p| p.key == key && p.bar == i && p.windows == windows && p.anchor == anchor) {
             return true;
         }
         self.open_peek(i, key, windows, anchor)
     }
 
-    fn open_peek(&mut self, i: usize, key: String, windows: Vec<isize>, anchor: RectI) -> bool {
-        let mon = self.bars[i].monitor.clone();
+    /// Whether `n` previews have room along dock `i`.
+    pub(super) fn previews_fit(&self, i: usize, n: usize) -> bool {
+        let mon = &self.bars[i].monitor;
         let vertical = self.side.is_vertical();
         let room = if vertical { mon.rect.height() } else { mon.rect.width() } as f32 / mon.scale;
-        if !peek::fits(windows.len(), vertical, room) {
+        peek::fits(n, vertical, room)
+    }
+
+    fn open_peek(&mut self, i: usize, key: String, windows: Vec<isize>, anchor: RectI) -> bool {
+        let mon = self.bars[i].monitor.clone();
+        if !self.previews_fit(i, windows.len()) {
             self.close_peek();
             return false;
         }
         self.tip.hide();
         let of = PeekOf { key: &key, bar: i, anchor, monitor: &mon, side: self.side, windows };
-        match Peek::open(&self.dev, &self.theme, of) {
+        // The ones showing, or just leaving, go over to this app.
+        let there = self.peek.take().or(self.peek_out.take()).filter(|p| p.bar == i);
+        let turned = match there {
+            Some(mut p) => p.turn(&self.dev, of).map(|_| p),
+            None => Peek::open(&self.dev, &self.theme, of),
+        };
+        match turned {
             Ok(p) => {
                 self.draw_peek(&p);
                 p.show();
@@ -84,6 +99,7 @@ impl Host {
                 unsafe {
                     SetTimer(Some(self.bars[i].hwnd), TIMER_PEEK, PEEK_MS, None);
                 }
+                self.start_dock_anim();
                 true
             }
             Err(e) => {
@@ -97,16 +113,41 @@ impl Host {
         let active = self.tasks.active();
         let titles: Vec<(String, bool)> =
             p.windows.iter().map(|h| (self.tasks.window(*h).map(|w| w.title.clone()).unwrap_or_default(), Some(*h) == active)).collect();
-        p.draw(&self.dev, &self.text, &self.theme, &titles);
+        let icon = self.bars.get(p.bar).and_then(|b| b.icon_of(&p.key));
+        p.draw(&self.dev, &self.text, &self.theme, &titles, icon.as_ref());
+    }
+
+    /// Whether the previews are coming, going or on their way to a button.
+    pub(super) fn peek_moves(&self) -> bool {
+        self.peek_out.is_some() || self.peek.as_ref().is_some_and(|p| !p.at_rest())
+    }
+
+    /// The previews' next frame. Whether there is more to come.
+    pub(super) fn step_peek(&mut self, dt: f32, pace: f32, animate: bool) -> bool {
+        for p in self.peek.iter_mut().chain(&mut self.peek_out) {
+            p.step(dt, pace, animate);
+        }
+        if self.peek_out.as_ref().is_some_and(Peek::at_rest) {
+            self.peek_out = None;
+        }
+        self.peek_moves()
     }
 
     pub(super) fn close_peek(&mut self) {
-        let Some(p) = self.peek.take() else { return };
+        let Some(mut p) = self.peek.take() else { return };
+        let bar = p.bar;
+        p.leave();
+        self.peek_out = Some(p);
+        self.start_dock_anim();
         // The dock stayed as it was for them (see `on_bar_left`).
-        let left = self.bars.get(p.bar).is_some_and(|b| !pointer_in(b.rect));
+        let left = self.bars.get(bar).is_some_and(|b| !pointer_in(b.on_screen()));
         if left && self.hover.is_none() {
-            self.move_lens(p.bar, None);
-            self.bars[p.bar].show_hover(None, &self.theme);
+            log::debug(&format!("dockanim: close_peek bar={} zoom_cfg={}", bar, self.cfg.zoom));
+            self.bars[bar].show_hover(None, &self.theme);
+            self.move_lens(bar, None);
+            if self.cfg.zoom {
+                self.start_dock_anim();
+            }
         }
     }
 
@@ -116,30 +157,44 @@ impl Host {
     /// forgotten all the same, so coming back to the button tracks it again.
     pub(super) fn on_bar_left(&mut self, i: usize) {
         if self.peek.as_ref().is_some_and(|p| p.bar == i) {
+            log::debug(&format!("dockanim: on_bar_left bar={i} deferred_by_peek=true"));
             self.hover = None;
             self.tip.hide();
             return;
         }
-        self.move_lens(i, None);
+        log::debug(&format!(
+            "dockanim: on_bar_left bar={i} lens_on={} lens_s={:.2} has_anim={}",
+            self.bars[i].lens.on,
+            self.bars[i].lens.strength,
+            self.bars[i].has_animations()
+        ));
         self.set_hover(i, None);
+        self.move_lens(i, None);
+        if self.cfg.zoom {
+            self.start_dock_anim();
+        }
     }
 
     /// Keeps open previews in step with the app's windows.
     pub(super) fn refresh_peek(&mut self) {
         let Some(p) = &self.peek else { return };
-        let now = self.bar_groups(p.bar).into_iter().find(|g| g.key == p.key).map(|g| g.windows).unwrap_or_default();
-        if now == p.windows {
+        let found = self.bar_groups(p.bar).into_iter().enumerate().find(|(_, g)| g.key == p.key);
+        let (at, now) = found.map(|(g, x)| (Some(g), x.windows)).unwrap_or_default();
+        // Its button may have moved: an app came or went beside it.
+        let anchor = at.and_then(|g| self.bars.get(p.bar)?.part_on_screen(BarHit::Task(g))).unwrap_or(p.anchor);
+        if now == p.windows && anchor == p.anchor {
             self.draw_peek(p);
         } else if now.is_empty() {
             self.close_peek();
         } else {
-            let (i, key, anchor) = (p.bar, p.key.clone(), p.anchor);
+            let (i, key) = (p.bar, p.key.clone());
             self.open_peek(i, key, now, anchor);
         }
     }
 
-    /// With previews up, another app's button shows its own at once,
-    /// unless the pointer is only crossing it on its way to the previews.
+    /// With previews up, another app's button shows its own as soon as the
+    /// pointer rests there, not while it only crosses it. A slightly slanted way
+    /// up to a preview used to end in another app's.
     pub(super) fn peek_follows(&mut self, i: usize, part: Option<BarHit>) {
         let mut p = POINT::default();
         let now = unsafe { GetCursorPos(&mut p) }.is_ok().then_some((p.x, p.y));
@@ -147,28 +202,39 @@ impl Host {
         self.aim_wait = None;
         let Some(shown) = &self.peek else { return };
         let Some(BarHit::Task(g)) = part else { return };
-        if let (Some(f), Some(t)) = (from, now)
-            && aims_at(f, t, shown.rect, self.side)
-        {
-            self.aim_wait = Some((i, g));
-            unsafe {
-                SetTimer(Some(self.bars[i].hwnd), TIMER_AIM, AIM_MS, None);
-            }
+        if self.bar_groups(i).get(g).is_some_and(|x| x.key == shown.key) {
             return;
         }
-        if !self.show_peek(i, g) {
-            self.close_peek();
+        let (Some(f), Some(t)) = (from, now) else { return };
+        let wait = if aims_at(f, t, shown.rect, self.side) { AIM_MS } else { CROSS_MS };
+        self.wait_to_follow(i, g, t, wait);
+    }
+
+    fn wait_to_follow(&mut self, i: usize, g: usize, from: (i32, i32), ms: u32) {
+        self.aim_wait = Some((i, g));
+        self.aim_from = from;
+        unsafe {
+            SetTimer(Some(self.bars[i].hwnd), TIMER_AIM, ms, None);
         }
     }
 
     /// The pointer stayed on a button it crossed: its previews show now,
     /// unless it went on into the previews.
     pub(super) fn on_aim_timer(&mut self, i: usize) {
-        unsafe {
-            let _ = KillTimer(Some(self.bars[i].hwnd), TIMER_AIM);
+        if let Some(bar) = self.bars.get(i) {
+            unsafe {
+                let _ = KillTimer(Some(bar.hwnd), TIMER_AIM);
+            }
         }
-        let Some((b, g)) = self.aim_wait.take() else { return };
+        // Its dock may have gone since the timer was set (a monitor removed).
+        let Some((b, g)) = live_aim(self.aim_wait.take(), self.bars.len()) else { return };
         let still = self.hover == Some((self.bars[b].hwnd.0 as isize, BarHit::Task(g)));
+        let mut now = POINT::default();
+        let on_its_way = unsafe { GetCursorPos(&mut now) }.is_ok()
+            && self.peek.as_ref().is_some_and(|p| aims_at(self.aim_from, (now.x, now.y), p.rect, self.side));
+        if still && on_its_way {
+            return self.wait_to_follow(b, g, (now.x, now.y), CROSS_MS);
+        }
         if still && self.peek.as_ref().is_some_and(|p| !pointer_in(p.rect)) && !self.show_peek(b, g) {
             self.close_peek();
         }
@@ -176,7 +242,9 @@ impl Host {
 
     pub(super) fn on_peek_timer(&mut self, i: usize) {
         if let Some(p) = &mut self.peek {
-            p.away = if pointer_in(p.rect) || pointer_in(p.anchor) { 0 } else { p.away + 1 };
+            // Crossing the buttons beside its own isn't leaving yet.
+            let crossing = self.aim_wait.is_some();
+            p.away = if crossing || pointer_in(p.rect) || pointer_in(p.anchor) { 0 } else { p.away + 1 };
             if p.away < AWAY_LOOKS {
                 return;
             }

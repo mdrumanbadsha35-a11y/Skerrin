@@ -1,6 +1,6 @@
 # Accessibility
 
-PixelPerch should be usable by as many people as possible. This page says
+Islet should be usable by as many people as possible. This page says
 honestly what works today, what doesn't yet, and how to tell us about a
 problem.
 
@@ -8,7 +8,7 @@ problem.
 
 - **Display scaling.** The island, the dock and Settings follow Windows'
   scaling, so they grow with your text and display size.
-- **Languages.** PixelPerch speaks English, Chinese (Simplified), French,
+- **Languages.** Islet speaks English, Chinese (Simplified), French,
   German, Hindi, Japanese, Korean, Portuguese (Brazil), Russian, Spanish,
   Turkish and Vietnamese.
 - **Colours.** There are light and dark themes, and several colour sets to
@@ -20,20 +20,20 @@ problem.
 
 ## Known limitations
 
-- **Screen readers.** PixelPerch draws its own controls, and screen readers
+- **Screen readers.** Islet draws its own controls, and screen readers
   such as Narrator and NVDA can't read them yet.
 - **Keyboard.** Most of the island, the dock and Settings still need a mouse
   or touch.
-- **Contrast.** Windows' contrast themes don't change PixelPerch's colours
+- **Contrast.** Windows' contrast themes don't change Islet's colours
   yet.
 
 While these are open, Windows' own taskbar can be turned back on at any time:
-turn off **Use PixelPerch's taskbar** in Settings → Taskbar.
+turn off **Use Islet's taskbar** in Settings → Taskbar.
 
 ## Report a problem
 
-If something in PixelPerch is hard or impossible for you to use,
-[open an issue](https://github.com/Rover1218/PixelPerch/issues/new/choose) and
+If something in Islet is hard or impossible for you to use,
+[open an issue](https://github.com/mdrumanbadsha35-a11y/Islet/issues/new/choose) and
 put **Accessibility** in its title. Say what you were trying to do, what got in
 the way, and what you use (for example a screen reader, magnifier, keyboard
 only, or high contrast). These reports are taken seriously.

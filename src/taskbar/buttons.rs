@@ -2,13 +2,18 @@
 //! app or the dock, and "more"), the windows flyout, and where a minimised
 //! window animates to.
 
+use std::collections::HashMap;
+
 use windows::Win32::Foundation::{LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::System::SystemInformation::GetTickCount64;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    KillTimer, SHELLHOOKINFO, SetTimer, WM_CAPTURECHANGED, WM_CLOSE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER,
+    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, IsIconic, IsZoomed, KillTimer, SHELLHOOKINFO, SetTimer, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER,
 };
 
 use super::bar::{BarHit, ICON, TaskCell};
@@ -16,7 +21,8 @@ use super::flyout::{self, Flyout, FlyoutKind, MenuOf, MenuRowKind, RowHit};
 use super::geometry;
 use super::jumplist::{self, JumpAction};
 use super::pins::{self, PinTarget};
-use super::tasks::{self, Group, TaskClick, TaskWindow, click_action};
+use super::startmenu::{self, StartHit, StartState};
+use super::tasks::{self, Group, TaskClick, TaskWindow, after_start, click_action};
 use super::tray::host::Icon;
 use super::{Host, LANG_MS, TIMER_FADE, TIMER_LANG, TIMER_TRAY_MENU, WM_MOUSELEAVE, badges, icons, lang, point, relaunch, winwatch};
 use crate::config::{BarApps, BarHide, Rgba};
@@ -105,7 +111,7 @@ fn task_lines(pinned: bool, windows: usize, end_task: bool) -> Vec<TaskLine> {
     v
 }
 
-/// A line of the dock's own right-click menu: PixelPerch's commands (also on
+/// A line of the dock's own right-click menu: Islet's commands (also on
 /// the tray icon's menu, which can be hidden), with the dock's own between.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DockLine {
@@ -195,13 +201,18 @@ fn windows_offers_end_task() -> bool {
 }
 
 /// The programs to end, each once, from the app's windows' (process id,
-/// program path). Never PixelPerch (`own`), and never Explorer: that would
-/// take the desktop and taskbar down; its windows are closed instead.
+/// program path). Never Islet (`own`), never Explorer (that would take
+/// the desktop and taskbar down; its windows are closed instead), never a
+/// host shared by many apps (ApplicationFrameHost carries every Store app's
+/// frame), and never a process whose program couldn't be told: those windows
+/// are closed instead.
 fn to_end(running: &[(u32, &str)], own: u32) -> Vec<u32> {
     let mut v: Vec<u32> = Vec::new();
     for &(pid, exe) in running {
-        let explorer = exe.rsplit('\\').next().is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"));
-        if pid != 0 && pid != own && !explorer && !v.contains(&pid) {
+        let name = exe.rsplit('\\').next().unwrap_or("");
+        let explorer = name.eq_ignore_ascii_case("explorer.exe");
+        let shared_host = name.eq_ignore_ascii_case("applicationframehost.exe");
+        if pid != 0 && pid != own && !exe.is_empty() && !explorer && !shared_host && !v.contains(&pid) {
             v.push(pid);
         }
     }
@@ -324,6 +335,7 @@ pub(super) fn now_ms() -> u64 {
 }
 
 /// An open flyout and what it shows.
+/// An open flyout and what it shows.
 pub(super) struct OpenFlyout {
     pub flyout: Flyout,
     /// The bar it hangs from, and its anchor (screen px).
@@ -339,28 +351,63 @@ pub(super) struct OpenFlyout {
     pub tracking: bool,
     /// The "^" flyout's icons, one per cell.
     pub tray: Vec<Icon>,
+    pub start: Option<StartState>,
+    pub start_hover: Option<StartHit>,
 }
 
 impl OpenFlyout {
     /// The "^" flyout with `tray`'s icons.
     pub fn tray(flyout: Flyout, bar: usize, anchor: RectI, tray: Vec<Icon>) -> OpenFlyout {
-        OpenFlyout { flyout, bar, anchor, rows: Vec::new(), items: Vec::new(), menu_width: flyout::MENU_W, hover: None, tracking: false, tray }
+        OpenFlyout {
+            flyout,
+            bar,
+            anchor,
+            rows: Vec::new(),
+            items: Vec::new(),
+            menu_width: flyout::MENU_W,
+            hover: None,
+            tracking: false,
+            tray,
+            start: None,
+            start_hover: None,
+        }
     }
 
+    pub fn start_menu(flyout: Flyout, bar: usize, anchor: RectI, state: StartState) -> OpenFlyout {
+        OpenFlyout {
+            flyout,
+            bar,
+            anchor,
+            rows: Vec::new(),
+            items: Vec::new(),
+            menu_width: flyout::MENU_W,
+            hover: None,
+            tracking: false,
+            tray: Vec::new(),
+            start: Some(state),
+            start_hover: None,
+        }
+    }
+
+    pub(super) fn is_start(&self) -> bool {
+        self.flyout.kind == FlyoutKind::Start
+    }
     fn is_menu(&self) -> bool {
-        matches!(self.flyout.kind, FlyoutKind::Menu(_))
-    }
+    matches!(self.flyout.kind, FlyoutKind::Menu(_))
+}
 
-    pub(super) fn is_overflow(&self) -> bool {
-        self.flyout.kind == FlyoutKind::TrayOverflow
-    }
+pub(super) fn is_overflow(&self) -> bool {
+    self.flyout.kind == FlyoutKind::TrayOverflow
+}
+
+
 
     /// What is under a point (DIP), and the part a hover lights up.
     fn hit(&self, x: f32, y: f32) -> Option<(RowHit, RectF)> {
         if self.is_overflow() {
             let cells = flyout::overflow_cells(self.tray.len());
             let i = flyout::menu_hit(&cells, x, y)?;
-            return Some((RowHit::Open(i), cells[i]));
+            return Some((RowHit::Open(i), cells[i].inset(3.0)));
         }
         if self.is_menu() {
             let kinds: Vec<MenuRowKind> = self.items.iter().map(|it| it.kind).collect();
@@ -385,15 +432,21 @@ impl Host {
         let mut out = Vec::with_capacity(groups.len());
         for g in &groups {
             let sources = self.icon_sources(g);
+            let is_active = active.is_some_and(|a| g.windows.contains(&a));
             let icon = self.icons.get(&self.dev, &g.key, &sources, px);
-            let large = if self.cfg.zoom { self.icons.get_zoom(&self.dev, &g.key, &sources, px, large_px) } else { None };
+            let large = if self.cfg.zoom || is_active || self.bars[i].has_focus_level(&g.key) {
+                self.icons.get_zoom(&self.dev, &g.key, &sources, px, large_px)
+            } else {
+                None
+            };
             let unread = if self.cfg.badges { self.badges.count(&self.app_ids(g)) } else { 0 };
             out.push(TaskCell {
+                key: g.key.clone(),
                 icon,
                 large,
                 badge: badges::label(unread),
                 running: !g.windows.is_empty(),
-                active: active.is_some_and(|a| g.windows.contains(&a)),
+                active: is_active,
                 flashing: g.flashing,
             });
         }
@@ -441,7 +494,7 @@ impl Host {
         self.close_peek();
         match tasks::number_action(&g, self.tasks.active()) {
             _ if new_window => self.launch_group(&g),
-            TaskClick::Launch | TaskClick::Choose => self.launch_group(&g),
+            TaskClick::Launch => self.launch_group(&g),
             TaskClick::Activate(h) => winwatch::activate(h),
             TaskClick::Minimize(h) => winwatch::minimize(h),
         }
@@ -537,22 +590,22 @@ impl Host {
             .unwrap_or_else(|| self.group_name(g))
     }
 
-    /// A left click on app `g` (anchor: its button on screen, for the
-    /// windows flyout).
-    pub(super) fn click_task(&mut self, i: usize, g: usize, anchor: Option<RectI>) {
+    /// A left click on app `g`.
+    pub(super) fn click_task(&mut self, i: usize, g: usize, start_was_open: bool) {
         let Some(group) = self.bar_groups(i).get(g).cloned() else { return };
-        match click_action(&group, self.tasks.active(), winwatch::is_minimised) {
+        // More windows than fit as previews: only a list can offer them.
+        if group.windows.len() > 1
+            && !self.previews_fit(i, group.windows.len())
+            && let Some(a) = self.bars[i].part_on_screen(BarHit::Task(g))
+        {
+            return self.toggle_windows_flyout(i, &group.key, a);
+        }
+        let latest = winwatch::topmost(&group.windows);
+        self.close_peek();
+        match after_start(click_action(&group, self.tasks.active(), latest, winwatch::is_minimised), start_was_open) {
             TaskClick::Launch => self.launch_group(&group),
             TaskClick::Activate(h) => winwatch::activate(h),
             TaskClick::Minimize(h) => winwatch::minimize(h),
-            TaskClick::Choose => {
-                // More windows than fit as previews are listed instead.
-                if let Some(a) = anchor
-                    && !(g < self.bars[i].shown_tasks() && self.show_peek(i, g))
-                {
-                    self.toggle_windows_flyout(i, &group.key, a);
-                }
-            }
         }
     }
 
@@ -686,7 +739,7 @@ impl Host {
     }
 
     /// Right click on the dock itself, at (`x`, `y`) in bar `i` (client px).
-    /// PixelPerch's own commands are here as well as on the tray icon, so the
+    /// Islet's own commands are here as well as on the tray icon, so the
     /// icon can be hidden without losing Settings, Pause, Restart and Quit.
     pub(super) fn dock_menu(&mut self, i: usize, x: i32, y: i32) {
         let hides = self.cfg.hiding() != BarHide::Off;
@@ -696,11 +749,11 @@ impl Host {
             .map(|l| MenuItem::item(tr(l.label()).into(), l.glyph(), None, l == DockLine::Update, l.cmd()))
             .collect();
         let b = &self.bars[i];
-        let anchor = geometry::pointer_anchor(b.rect, b.rect.left + x, b.rect.top + y, b.side.is_vertical());
+        let anchor = geometry::pointer_anchor(b.on_screen(), b.rect.left + x, b.rect.top + y, b.side.is_vertical());
         self.toggle_menu(i, MenuOf::Dock, items, Some(anchor), flyout::MENU_W);
     }
 
-    /// Right click on a tray icon whose app can't be reached for its own menu.
+   /// Right click on a tray icon whose app can't be reached for its own menu.
     pub(super) fn silent_menu(&mut self, i: usize, icon: &Icon, anchor: Option<RectI>) {
         let open = MenuItem::item(tr("Open").into(), Some(GLYPH_OPEN), None, false, MenuCmd::Start(icon.exe.clone()));
         self.toggle_menu(i, MenuOf::Tray(icon.id), vec![open], anchor, flyout::MENU_W);
@@ -726,7 +779,19 @@ impl Host {
         let (_, size) = flyout::menu_layout(&kinds, width);
         match Flyout::open(&self.dev, &self.theme, kind, anchor, &self.bars[i].monitor, self.side, size) {
             Ok(f) => {
-                let open = OpenFlyout { flyout: f, bar: i, anchor, rows: Vec::new(), items, menu_width: width, hover: None, tracking: false, tray: Vec::new() };
+                let open = OpenFlyout {
+                    flyout: f,
+                    bar: i,
+                    anchor,
+                    rows: Vec::new(),
+                    items,
+                    menu_width: width,
+                    hover: None,
+                    tracking: false,
+                    tray: Vec::new(),
+                    start: None,
+                    start_hover: None,
+                };
                 self.draw_menu(&open);
                 open.flyout.show();
                 self.replace_flyout(open);
@@ -807,8 +872,7 @@ impl Host {
             }
             MenuCmd::Open(key) => {
                 if let Some(g) = find(&key) {
-                    let anchor = self.bars[i].part_on_screen(BarHit::More);
-                    self.click_task(i, g, anchor);
+                    self.click_task(i, g, false);
                 }
             }
             MenuCmd::Run(c) => self.tx.send(AppEvent::Run(c)),
@@ -824,27 +888,29 @@ impl Host {
         }
     }
 
-    /// Ends the app's programs; Explorer's windows are only closed.
+    /// Ends the app's programs; Explorer's windows are only closed. A Store
+    /// app's frame belongs to ApplicationFrameHost, so its process is the
+    /// one running the frame's CoreWindow (`winwatch::process_of`); when that
+    /// can't be found the window is closed, never the shared host killed.
     fn end_task(&self, g: &Group) {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::System::Threading::GetCurrentProcessId;
-        use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-        let running: Vec<(u32, &str, isize)> = g
+        let running: Vec<(u32, String, isize)> = g
             .windows
             .iter()
             .map(|&h| {
-                let mut pid = 0u32;
-                unsafe {
-                    GetWindowThreadProcessId(HWND(h as *mut _), Some(&mut pid));
-                }
-                (pid, self.tasks.window(h).map_or("", |w| w.exe.as_str()), h)
+                let (pid, exe) = winwatch::process_of(HWND(h as *mut _));
+                (pid, exe, h)
             })
             .collect();
-        let pids: Vec<(u32, &str)> = running.iter().map(|&(p, e, _)| (p, e)).collect();
+        let pids: Vec<(u32, &str)> = running.iter().map(|(p, e, _)| (*p, e.as_str())).collect();
         let ending = to_end(&pids, unsafe { GetCurrentProcessId() });
-        for &(pid, _, h) in &running {
-            if !ending.contains(&pid) {
-                winwatch::close(h);
+        for (pid, exe, h) in &running {
+            if !ending.contains(pid) {
+                if exe.to_lowercase().ends_with("\\applicationframehost.exe") {
+                    log::debug("taskbar: end task: the app behind a Store window wasn't found; closing it instead");
+                }
+                winwatch::close(*h);
             }
         }
         ending.into_iter().for_each(end_program);
@@ -912,7 +978,7 @@ impl Host {
         let kind = FlyoutKind::Windows(key.to_string());
         match Flyout::open(&self.dev, &self.theme, kind, anchor, &self.bars[i].monitor, self.side, size) {
             Ok(f) => {
-                let open = OpenFlyout { flyout: f, bar: i, anchor, rows, items: Vec::new(), menu_width: flyout::MENU_W, hover: None, tracking: false, tray: Vec::new() };
+                let open = OpenFlyout { flyout: f, bar: i, anchor, rows, items: Vec::new(), menu_width: flyout::MENU_W, hover: None, tracking: false, tray: Vec::new(), start: None, start_hover: None };
                 self.draw_windows_flyout(&open);
                 open.flyout.show();
                 self.replace_flyout(open);
@@ -976,7 +1042,16 @@ impl Host {
 
     /// Puts `open` up in place of any flyout showing (which fades away).
     pub(super) fn replace_flyout(&mut self, open: OpenFlyout) {
+        let new_hwnd = open.flyout.hwnd;
         if let Some(old) = self.flyout.replace(open) {
+            log::debug(&format!(
+                "startdiag: t={}ms replace_flyout old={:?} new={:?} fading={} {}",
+                flyout::diag_tick(),
+                old.flyout.hwnd.0,
+                new_hwnd.0,
+                self.fading.len(),
+                flyout::diag_fg_summary()
+            ));
             self.fade(old.flyout);
         }
     }
@@ -985,6 +1060,15 @@ impl Host {
     /// after doesn't reopen it.
     pub(super) fn close_flyout(&mut self) {
         if let Some(f) = self.flyout.take() {
+            let hwnd = f.flyout.hwnd;
+            log::debug(&format!(
+                "startdiag: t={}ms close_flyout.enter hwnd={:?} kind={:?} fading={} {}",
+                flyout::diag_tick(),
+                hwnd.0,
+                f.flyout.kind,
+                self.fading.len(),
+                flyout::diag_fg_summary()
+            ));
             let was_tray = f.is_overflow();
             let bar = f.bar;
             self.last_close = Some((f.flyout.kind.clone(), bar, now_ms()));
@@ -993,6 +1077,13 @@ impl Host {
             if was_tray && bar < self.bars.len() {
                 self.redraw(bar);
             }
+            log::debug(&format!(
+                "startdiag: t={}ms close_flyout.exit hwnd={:?} fading={} {}",
+                flyout::diag_tick(),
+                hwnd.0,
+                self.fading.len(),
+                flyout::diag_fg_summary()
+            ));
         }
     }
 
@@ -1001,14 +1092,23 @@ impl Host {
         f.fade_out();
         self.fading.push(f);
         if let Some(b) = self.bars.first() {
+            let ms = flyout::fade_ms(super::pace());
             unsafe {
-                SetTimer(Some(b.hwnd), TIMER_FADE, flyout::FADE_MS, None);
+                SetTimer(Some(b.hwnd), TIMER_FADE, ms, None);
             }
         }
     }
 
     /// The fade is over: the closed flyouts' windows go.
     pub(super) fn drop_faded(&mut self) {
+        if !self.fading.is_empty() {
+            log::debug(&format!(
+                "startdiag: t={}ms drop_faded count={} {}",
+                flyout::diag_tick(),
+                self.fading.len(),
+                flyout::diag_fg_summary()
+            ));
+        }
         self.fading.clear();
         if let Some(b) = self.bars.first() {
             unsafe {
@@ -1016,9 +1116,287 @@ impl Host {
             }
         }
     }
+    pub(super) fn toggle_start_active(&mut self) {
+        let i = self.main_bar().unwrap_or(0);
+        if i < self.bars.len() {
+            self.toggle_start_with_debounce(i, false);
+        }
+    }
+
+    pub(super) fn toggle_start(&mut self, i: usize) {
+        self.toggle_start_with_debounce(i, true);
+    }
+
+    fn toggle_start_with_debounce(&mut self, i: usize, debounce: bool) {
+        let cur = self.flyout.as_ref().map(|f| (f.flyout.hwnd.0, &f.flyout.kind, f.bar));
+        log::debug(&format!(
+            "startdiag: t={}ms toggle_start bar={i} debounce={debounce} current_flyout={cur:?} fading={} {}",
+            flyout::diag_tick(),
+            self.fading.len(),
+            flyout::diag_fg_summary()
+        ));
+        let kind = FlyoutKind::Start;
+        if let Some(f) = self.flyout.as_ref().filter(|f| f.flyout.kind == kind) {
+            let same = f.bar == i;
+            self.close_flyout();
+            if same {
+                return;
+            }
+        }
+        let last = self.last_close.as_ref().filter(|(_, b, _)| *b == i).map(|(k, _, t)| (k, *t));
+        if !flyout::should_reopen_for(last, &kind, now_ms(), debounce) {
+            log::debug(&format!(
+                "startdiag: t={}ms toggle_start suppressed_by_should_reopen {}",
+                flyout::diag_tick(),
+                flyout::diag_fg_summary()
+            ));
+            return;
+        }
+        let anchor = self.bars[i].part_on_screen(BarHit::Start).unwrap_or_else(|| {
+            let a = self.bars[i].area;
+            RectI { left: a.left, top: a.top, right: (a.left + 48).min(a.right), bottom: a.bottom }
+        });
+        if let Ok(f) = Flyout::open(&self.dev, &self.theme, kind, anchor, &self.bars[i].monitor, self.side, (startmenu::WIDTH, startmenu::HEIGHT)) {
+            let pinned_list = match self.cfg.pinned.as_deref() {
+                Some(list) if !list.is_empty() => list.to_vec(),
+                _ => pins::import_windows_pins(),
+            };
+            let state = StartState::new(&pinned_list);
+            let open = OpenFlyout::start_menu(f, i, anchor, state);
+            self.replace_flyout(open);
+            self.draw_start_flyout();
+            if let Some(open) = self.flyout.as_mut() {
+                if let Some(s) = open.start.as_mut() {
+                    s.start_entrance();
+                    s.start_frames(open.flyout.hwnd.0 as isize);
+                }
+                open.flyout.show();
+            }
+            self.front = winwatch::foreground();
+            if flyout::retire_fading_start(&mut self.fading, |f| &f.kind)
+                && let Some(b) = self.bars.first()
+            {
+                unsafe {
+                    let _ = KillTimer(Some(b.hwnd), TIMER_FADE);
+                }
+            }
+        }
+    }
+
+    /// Takes the icons that are ready, and asks for those further down while
+    /// nothing moves. They are read on another thread (`IconLoader`).
+    fn warm_start_icons(&mut self) {
+        let Some(f) = self.flyout.as_mut() else { return };
+        let px = icons::native_icon_px(startmenu::ICON, f.flyout.scale());
+        let Some(s) = f.start.as_mut() else { return };
+        for _ in 0..startmenu::ICONS_A_FRAME {
+            let Some(got) = s.icons.take() else { break };
+            if s.shows(&got.key) {
+                s.mark_dirty();
+            }
+            self.icons.put(&self.dev, got);
+        }
+        if s.is_scrolling() || s.is_entrance_animating() || s.icons.busy() {
+            return;
+        }
+        let mut asked = 0;
+        while asked < startmenu::ICONS_A_FRAME {
+            let Some((key, target)) = s.next_warm_target() else { break };
+            if !target.is_empty() && !self.icons.contains(&key, px) {
+                s.icons.ask(&key, &target, px);
+                asked += 1;
+            }
+        }
+    }
+
+    fn draw_start_flyout(&mut self) {
+        let Some(f) = self.flyout.as_mut() else { return };
+        let px = icons::native_icon_px(startmenu::ICON, f.flyout.scale());
+        let Some(state) = f.start.as_mut() else { return };
+        // An icon not read yet is asked for; the menu is drawn again with it.
+        let mut wanted = Vec::new();
+        let (layout, apps) = state.layout_and_apps();
+        let bitmaps: Vec<Option<ID2D1Bitmap1>> = layout
+            .tiles
+            .iter()
+            .map(|&(idx, _)| {
+                let a = apps.get(idx).filter(|a| !a.target.is_empty())?;
+                if !self.icons.contains(&a.key, px) {
+                    wanted.push((a.key.clone(), a.target.clone()));
+                }
+                self.icons.peek(&a.key, px)
+            })
+            .collect();
+        for (key, target) in wanted {
+            state.icons.ask(&key, &target, px);
+        }
+        if let Err(e) = f.flyout.draw(&self.dev, &self.text, &self.theme, |p| {
+            startmenu::paint(p, state, &bitmaps, &self.theme);
+        }) {
+            log::debug(&format!("taskbar start flyout draw failed: {e}"));
+        }
+    }
+
+    fn on_start_flyout(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        match msg {
+            msg if msg == startmenu::WM_START_TICK => {
+                self.warm_start_icons();
+                let redraw = self.flyout.as_mut().and_then(|f| f.start.as_mut()).is_some_and(StartState::tick);
+                if redraw {
+                    self.draw_start_flyout();
+                }
+            }
+            WM_MOUSEMOVE => {
+    let f = self.flyout.as_mut()?;
+    let (px, py) = point(lp);
+    let (x, y) = f.flyout.to_dip(px, py);
+    if f.start.as_ref().is_some_and(StartState::is_dragging_scroll) {
+        if let Some(s) = f.start.as_mut() {
+            s.drag_scroll(y);
+        }
+        return Some(LRESULT(0));
+    }
+    let found = f.start.as_mut().and_then(|s| s.hit(x, y)).map(|(h, _)| h);
+    if !f.tracking {
+        let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: f.flyout.hwnd, dwHoverTime: 0 };
+        unsafe {
+            let _ = TrackMouseEvent(&mut t);
+        }
+        f.tracking = true;
+    }
+    if let Some(s) = f.start.as_mut() {
+        s.point_at(x, y);
+        s.set_hover(found);
+    }
+}
+            WM_MOUSELEAVE => {
+                let f = self.flyout.as_mut()?;
+                f.tracking = false;
+                if let Some(s) = f.start.as_mut() {
+                    s.clear_hover();
+                }
+            }
+            WM_LBUTTONDOWN => {
+                let f = self.flyout.as_mut()?;
+                let (px, py) = point(lp);
+                let (x, y) = f.flyout.to_dip(px, py);
+                let hit = f.start.as_mut().and_then(|s| s.hit(x, y)).map(|(h, _)| h);
+                if let Some(s) = f.start.as_mut() {
+    s.set_pressed(hit, x, y);
+}
+                self.draw_start_flyout();
+            }
+           WM_MOUSEWHEEL => {
+    let delta = (wp.0 >> 16) as u16 as i16;
+    if let Some(s) = self.flyout.as_mut().and_then(|f| f.start.as_mut()) {
+        s.scroll_by_delta(delta);
+    }
+}
+            WM_CHAR => {
+                let code = wp.0 as u32;
+                if !matches!(code, 8 | 10 | 13 | 27)
+                    && let Some(ch) = char::from_u32(code)
+                    && self.flyout.as_mut().and_then(|f| f.start.as_mut()).is_some_and(|s| s.push_char(ch))
+                {
+                    self.draw_start_flyout();
+                }
+            }
+            WM_KEYDOWN => {
+                let vk = wp.0 as u16;
+                if vk == VK_BACK.0 {
+                    if self.flyout.as_mut().and_then(|f| f.start.as_mut()).is_some_and(StartState::backspace) {
+                        self.draw_start_flyout();
+                    }
+                } else if vk == VK_RETURN.0 {
+                    let app = self.flyout.as_ref().and_then(|f| f.start.as_ref()).and_then(|s| s.app_at(s.selected));
+                    if let Some(app) = app {
+                        self.close_flyout();
+                        app.launch();
+                    }
+                } else if vk == VK_TAB.0 {
+                    if let Some(s) = self.flyout.as_mut().and_then(|f| f.start.as_mut()) {
+                        s.toggle_tab();
+                    }
+                    self.draw_start_flyout();
+                } else {
+                    let step = match vk {
+                        k if k == VK_LEFT.0 => Some(-1),
+                        k if k == VK_RIGHT.0 => Some(1),
+                        k if k == VK_UP.0 => Some(-(startmenu::COLS as isize)),
+                        k if k == VK_DOWN.0 => Some(startmenu::COLS as isize),
+                        _ => None,
+                    };
+                    if let Some(delta) = step
+                        && self.flyout.as_mut().and_then(|f| f.start.as_mut()).is_some_and(|s| s.move_selection(delta))
+                    {
+                        self.draw_start_flyout();
+                    }
+                }
+            }
+            WM_LBUTTONUP => {
+                let hit = {
+                    let f = self.flyout.as_mut()?;
+                    let (px, py) = point(lp);
+                    let (x, y) = f.flyout.to_dip(px, py);
+                    if let Some(s) = f.start.as_mut() {
+                        s.release_pressed();
+                    }
+                    f.start.as_mut().and_then(|s| s.hit(x, y)).map(|(h, _)| h)
+                };
+                match hit {
+                    Some(StartHit::Settings) => {
+    self.close_flyout();
+    startmenu::open_settings();
+}
+Some(StartHit::Scrollbar) => {}
+                    Some(StartHit::Search) => {
+                        self.draw_start_flyout();
+                    }
+                    Some(StartHit::ClearSearch) => {
+                        if self.flyout.as_mut().and_then(|f| f.start.as_mut()).is_some_and(StartState::clear_query) {
+                            self.draw_start_flyout();
+                        }
+                    }
+                    Some(StartHit::ToggleTab) => {
+                        if let Some(s) = self.flyout.as_mut().and_then(|f| f.start.as_mut()) {
+                            s.toggle_tab();
+                        }
+                        self.draw_start_flyout();
+                    }
+                    Some(StartHit::App(idx)) => {
+                        let app = self.flyout.as_ref().and_then(|f| f.start.as_ref()).and_then(|s| s.app_at(idx));
+                        if let Some(app) = app {
+                            self.close_flyout();
+                            app.launch();
+                        }
+                    }
+                    Some(StartHit::Power(action)) => {
+                        let ran = self.flyout.as_mut().and_then(|f| f.start.as_mut()).is_some_and(|s| s.click_power(action));
+                        if ran {
+                            self.close_flyout();
+                        } else {
+                            self.draw_start_flyout();
+                        }
+                    }
+                    _ => {
+                        let cleared = self.flyout.as_mut().and_then(|f| f.start.as_mut()).is_some_and(|s| s.confirm_power.take().is_some());
+                        if cleared {
+                            self.draw_start_flyout();
+                        }
+                    }
+                }
+            }
+            WM_CLOSE => self.on_flyout_left(),
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
 
     /// Messages for the open flyout's window.
     pub(super) fn on_flyout(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if self.flyout.as_ref().is_some_and(OpenFlyout::is_start) {
+            return self.on_start_flyout(msg, wp, lp);
+        }
         let overflow = self.flyout.as_ref().is_some_and(OpenFlyout::is_overflow);
         let icon_at = |f: &OpenFlyout| {
             let (px, py) = point(lp);
@@ -1103,32 +1481,169 @@ impl Host {
         }
         Some(LRESULT(0))
     }
+}
+
+/// Owned lookup outcome for `HSHELL_GETMINRECT`, so any thread-local cache
+/// borrow can be released before touching `SHELLHOOKINFO` or Win32 APIs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum MinRectLookup {
+    NoBars,
+    NoGroup,
+    NoRect { mon: String, part: BarHit },
+    Found { mon: String, part: BarHit, rect: RectI },
+}
+
+/// Pure, reentrancy-safe snapshot of bar-0's task button geometry and window
+/// group indices, allowing `HSHELL_GETMINRECT` to be serviced synchronously
+/// even while `HOST` is mutably borrowed (`BUSY == true`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct MinRectCache {
+    pub bar_hwnds: Vec<isize>,
+    pub monitor_id: Option<String>,
+    pub shown_tasks: usize,
+    pub task_rects: Vec<Option<RectI>>,
+    pub more_rect: Option<RectI>,
+    pub window_groups: HashMap<isize, usize>,
+}
+
+impl MinRectCache {
+    pub(super) fn contains_bar(&self, hwnd: isize) -> bool {
+        self.bar_hwnds.contains(&hwnd)
+    }
+
+    pub(super) fn lookup(&self, hwnd: isize) -> MinRectLookup {
+        let Some(mon) = self.monitor_id.as_deref() else {
+            return MinRectLookup::NoBars;
+        };
+        let Some(&g) = self.window_groups.get(&hwnd) else {
+            return MinRectLookup::NoGroup;
+        };
+        let part = if g < self.shown_tasks { BarHit::Task(g) } else { BarHit::More };
+        let rect = match part {
+            BarHit::Task(idx) => self.task_rects.get(idx).copied().flatten(),
+            BarHit::More => self.more_rect,
+            _ => None,
+        };
+        match rect {
+            Some(rect) => MinRectLookup::Found { mon: mon.to_owned(), part, rect },
+            None => MinRectLookup::NoRect { mon: mon.to_owned(), part },
+        }
+    }
+}
+
+/// Shared synchronous `HSHELL_GETMINRECT` handler used by both idle
+/// (`Host::min_rect`) and `BUSY == true` (`MIN_RECTS` cache) paths.
+pub(super) fn apply_min_rect(lp: isize, source: &str, lookup: impl FnOnce(isize) -> MinRectLookup) -> LRESULT {
+    let t = unsafe { GetTickCount64() };
+    let info = lp as *mut SHELLHOOKINFO;
+    if info.is_null() {
+        log::debug(&format!("restorediag: t={t}ms min_rect({source}) null SHELLHOOKINFO -> LRESULT(0)"));
+        return LRESULT(0);
+    }
+    // SAFETY: for HSHELL_GETMINRECT, lParam is a SHELLHOOKINFO Windows
+    // keeps alive for this synchronous call.
+    let (raw_hwnd, in_rc) = unsafe { ((*info).hwnd, (*info).rc) };
+    let hwnd = raw_hwnd.0 as isize;
+    let (iconic, zoomed, style, exstyle) = unsafe {
+        (
+            IsIconic(raw_hwnd).as_bool(),
+            IsZoomed(raw_hwnd).as_bool(),
+            GetWindowLongPtrW(raw_hwnd, GWL_STYLE) as u32,
+            GetWindowLongPtrW(raw_hwnd, GWL_EXSTYLE) as u32,
+        )
+    };
+    match lookup(hwnd) {
+        MinRectLookup::NoBars => {
+            log::debug(&format!(
+                "restorediag: t={t}ms min_rect({source}) hwnd=0x{:X} iconic={iconic} zoomed={zoomed} in_rc=({},{},{},{}) style=0x{style:08X} exstyle=0x{exstyle:08X} no bars -> LRESULT(0)",
+                hwnd as usize, in_rc.left, in_rc.top, in_rc.right, in_rc.bottom
+            ));
+            LRESULT(0)
+        }
+        MinRectLookup::NoGroup => {
+            log::debug(&format!(
+                "restorediag: t={t}ms min_rect({source}) hwnd=0x{:X} iconic={iconic} zoomed={zoomed} in_rc=({},{},{},{}) style=0x{style:08X} exstyle=0x{exstyle:08X} no group -> LRESULT(0)",
+                hwnd as usize, in_rc.left, in_rc.top, in_rc.right, in_rc.bottom
+            ));
+            LRESULT(0)
+        }
+        MinRectLookup::NoRect { mon, part } => {
+            log::debug(&format!(
+                "restorediag: t={t}ms min_rect({source}) hwnd=0x{:X} iconic={iconic} zoomed={zoomed} in_rc=({},{},{},{}) style=0x{style:08X} exstyle=0x{exstyle:08X} bar=0 mon={mon} part={part:?} no rect -> LRESULT(0)",
+                hwnd as usize, in_rc.left, in_rc.top, in_rc.right, in_rc.bottom
+            ));
+            LRESULT(0)
+        }
+        MinRectLookup::Found { mon, part, rect: r } => {
+            unsafe {
+                (*info).rc = RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+            }
+            log::debug(&format!(
+                "restorediag: t={t}ms min_rect({source}) hwnd=0x{:X} iconic={iconic} zoomed={zoomed} in_rc=({},{},{},{}) style=0x{style:08X} exstyle=0x{exstyle:08X} bar=0 mon={mon} part={part:?} rc=({},{},{},{}) -> LRESULT(1)",
+                hwnd as usize, in_rc.left, in_rc.top, in_rc.right, in_rc.bottom, r.left, r.top, r.right, r.bottom
+            ));
+            LRESULT(1)
+        }
+    }
+}
+
+impl Host {
+    /// Captures bar-0 button screen rects and window group indices for
+    /// synchronous `HSHELL_GETMINRECT` handling while `BUSY` is set.
+    pub(super) fn build_min_rect_cache(&self) -> MinRectCache {
+        let bar_hwnds = self.bars.iter().map(|b| b.hwnd.0 as isize).collect();
+        let mut window_groups = HashMap::new();
+        for (idx, g) in self.tasks.groups().iter().enumerate() {
+            for &w in &g.windows {
+                window_groups.entry(w).or_insert(idx);
+            }
+        }
+        let Some(bar) = self.bars.first() else {
+            return MinRectCache {
+                bar_hwnds,
+                monitor_id: None,
+                shown_tasks: 0,
+                task_rects: Vec::new(),
+                more_rect: None,
+                window_groups,
+            };
+        };
+        let shown_tasks = bar.shown_tasks();
+        let task_rects = (0..shown_tasks).map(|g| bar.part_on_screen(BarHit::Task(g))).collect();
+        let more_rect = bar.part_on_screen(BarHit::More);
+        MinRectCache {
+            bar_hwnds,
+            monitor_id: Some(bar.monitor.id.clone()),
+            shown_tasks,
+            task_rects,
+            more_rect,
+            window_groups,
+        }
+    }
 
     /// `HSHELL_GETMINRECT`: a window is minimising; it animates into its
     /// app's button on the first dock (or into "more").
     pub(super) fn min_rect(&self, lp: isize) -> LRESULT {
-        let info = lp as *mut SHELLHOOKINFO;
-        if info.is_null() {
-            return LRESULT(0);
-        }
-        // SAFETY: for HSHELL_GETMINRECT, lParam is a SHELLHOOKINFO Windows
-        // keeps alive for this call.
-        let hwnd = unsafe { (*info).hwnd.0 as isize };
-        let Some(bar) = self.bars.first() else { return LRESULT(0) };
-        let Some(g) = self.tasks.group_of(hwnd) else { return LRESULT(0) };
-        let part = if g < bar.shown_tasks() { BarHit::Task(g) } else { BarHit::More };
-        let Some(r) = bar.part_on_screen(part) else { return LRESULT(0) };
-        unsafe {
-            (*info).rc = RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-        }
-        LRESULT(1)
+        apply_min_rect(lp, "live", |hwnd| {
+            let Some(bar) = self.bars.first() else {
+                return MinRectLookup::NoBars;
+            };
+            let Some(g) = self.tasks.group_of(hwnd) else {
+                return MinRectLookup::NoGroup;
+            };
+            let part = if g < bar.shown_tasks() { BarHit::Task(g) } else { BarHit::More };
+            match bar.part_on_screen(part) {
+                Some(rect) => MinRectLookup::Found { mon: bar.monitor.id.clone(), part, rect },
+                None => MinRectLookup::NoRect { mon: bar.monitor.id.clone(), part },
+            }
+        })
     }
 
     /// Whether `h` is one of our own windows (their activation isn't a
     /// window change for the dock).
     pub(super) fn is_ours(&self, h: isize) -> bool {
         self.bars.iter().any(|b| b.hwnd.0 as isize == h)
-            || self.peek.as_ref().is_some_and(|p| p.hwnd.0 as isize == h)
+            || self.peek.iter().chain(&self.peek_out).any(|p| p.hwnd.0 as isize == h)
             || self.flyout.as_ref().is_some_and(|f| f.flyout.hwnd.0 as isize == h)
             || self.fading.iter().any(|f| f.hwnd.0 as isize == h)
     }
@@ -1149,15 +1664,15 @@ mod tests {
 
     #[test]
     fn our_own_windows_take_the_icon_from_our_program() {
-        let own = r"E:\app\pixelperch.exe";
-        let pkg = r"shell:AppsFolder\PixelPerch!App".to_string();
+        let own = r"E:\app\islet.exe";
+        let pkg = r"shell:AppsFolder\Islet!App".to_string();
         // Someone else's app: pin, then its app id, then its program.
         assert_eq!(
             icon_order(Some("pin".into()), Some(pkg.clone()), r"C:\x.exe", own, None, None),
             ["pin".to_string(), pkg.clone(), r"C:\x.exe".to_string()]
         );
         // Ours (any letter case): the program first.
-        assert_eq!(icon_order(None, Some(pkg), r"e:\APP\PixelPerch.exe", own, None, None)[0], r"e:\APP\PixelPerch.exe");
+        assert_eq!(icon_order(None, Some(pkg), r"e:\APP\Islet.exe", own, None, None)[0], r"e:\APP\Islet.exe");
     }
 
     #[test]
@@ -1172,7 +1687,7 @@ mod tests {
     #[test]
     fn a_custom_window_icon_comes_after_the_pin_and_before_the_program() {
         // As Windows' taskbar: a pinned app keeps its pin's icon (#63).
-        let own = r"E:\app\pixelperch.exe";
+        let own = r"E:\app\islet.exe";
         let v = icon_order(Some("pin".into()), Some("entry".into()), r"C:\files.exe", own, None, Some("window:7:9".into()));
         assert_eq!(v, ["pin", "window:7:9", "entry", r"C:\files.exe"]);
         let v = icon_order(None, Some("entry".into()), r"C:\files.exe", own, None, Some("window:7:9".into()));
@@ -1182,7 +1697,7 @@ mod tests {
     #[test]
     fn an_app_whose_program_has_no_icon_shows_its_windows_own() {
         // Avalonia apps set their icon on the window only (#49).
-        let own = r"E:\app\pixelperch.exe";
+        let own = r"E:\app\islet.exe";
         let v = icon_order(Some("pin".into()), Some("entry".into()), r"C:\game.exe", own, Some("window:7".into()), None);
         assert_eq!(v, ["window:7", "pin", "entry", r"C:\game.exe"]);
     }
@@ -1213,7 +1728,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dock_menu_keeps_pixelperchs_commands_for_a_hidden_tray_icon() {
+    fn the_dock_menu_keeps_islets_commands_for_a_hidden_tray_icon() {
         // No update ready, notch showing, auto-hide on, our bar replacing Windows'.
         assert_eq!(
             dock_lines(false, true, true, false),
@@ -1240,8 +1755,19 @@ mod tests {
     }
 
     #[test]
-    fn end_task_never_ends_pixelperch_or_explorer_and_ends_each_program_once() {
-        let running = [(10, "C:\\A\\app.exe"), (10, "C:\\A\\app.exe"), (11, "C:\\A\\app.exe"), (7, "C:\\Windows\\Explorer.EXE"), (5, "E:\\pp\\pixelperch.exe")];
+    fn end_task_never_ends_islet_or_explorer_and_ends_each_program_once() {
+        let running = [(10, "C:\\A\\app.exe"), (10, "C:\\A\\app.exe"), (11, "C:\\A\\app.exe"), (7, "C:\\Windows\\Explorer.EXE"), (5, "E:\\pp\\islet.exe")];
         assert_eq!(to_end(&running, 5), [10, 11]);
+    }
+
+    #[test]
+    fn end_task_never_ends_the_shared_store_host_or_a_program_it_cannot_name() {
+        let host = "C:\\Windows\\System32\\ApplicationFrameHost.exe";
+        // A Store app resolved to its own process is ended; one whose app
+        // wasn't found (still the host) is closed instead, as is an unnamed one.
+        let running = [(20, "C:\\Program Files\\WindowsApps\\App\\app.exe"), (30, host), (31, host), (40, ""), (0, "C:\\A\\b.exe")];
+        assert_eq!(to_end(&running, 5), [20]);
+        assert_eq!(to_end(&[(30, host)], 5), Vec::<u32>::new());
+        assert_eq!(to_end(&[(30, &host.to_uppercase())], 5), Vec::<u32>::new());
     }
 }

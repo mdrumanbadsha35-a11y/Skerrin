@@ -13,15 +13,21 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// How stiff the spring is (per second). The glide is over in about 6.6 / this
-/// many seconds: 0.22 s here, quick enough not to feel slow.
-const OMEGA: f32 = 30.0;
+/// The time `GetTickCount64` counts, but to the millisecond: that one moves in
+/// steps of 16 ms, and what slides by it stumbles.
+pub fn ticks_ms() -> u64 {
+    unsafe { windows::Win32::System::WindowsProgramming::QueryInterruptTimePrecise() / 10_000 }
+}
+
+/// How stiff the spring is (per second). The glide settles smoothly in ~0.25 s,
+/// responsive without feeling abrupt on 60–240 Hz displays.
+const OMEGA: f32 = 26.0;
 /// A notch of the wheel goes this much further than a tab's own step says
 /// (not for pages, which go one at a time).
 pub const BOOST: f32 = 1.2;
 /// Closer than this (DIP) with less speed than `REST_SPEED` (DIP/s), it stops.
 const REST_DIST: f32 = 0.05;
-const REST_SPEED: f32 = 4.0;
+const REST_SPEED: f32 = 2.0;
 /// A frame that took longer than this (s) counts as this long: after a stall the
 /// glide goes on from where it was, it doesn't jump.
 const MAX_DT: f32 = 0.05;
@@ -39,11 +45,17 @@ pub fn now_ms() -> u64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 
-/// What a click asks of the glide.
+/// What a click or fallback wheel asks of the glide.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Request {
     /// Take the scroll this much further, gliding.
     By(f32),
+    /// Smoothly glide (or redirect mid-flight) to an absolute scroll offset.
+    To(f32),
+    /// Feed a continuous mouse wheel turn into list gliding (`wheel`).
+    Wheel(i32),
+    /// Feed a mouse wheel turn into paged gliding (`wheel_pages`).
+    WheelPage(i32),
     /// The tab moved the scroll itself: drop what was gliding.
     Stop,
 }
@@ -56,16 +68,32 @@ pub struct Glide {
     speed: f32,
     /// Wheel turned but not yet a whole page (a touchpad sends small pieces).
     part: f32,
-    /// When (ms) the last page was taken, when the wheel last turned, and how
-    /// many pages the turning that goes on has taken.
+    /// When (ms) the last page was taken, when the wheel last turned, how
+    /// many pages the turning that goes on has taken, and its direction.
     last_page: u64,
     last_turn: u64,
     run: u32,
+    last_dir: f32,
 }
 
 impl Glide {
     pub fn pos(&self) -> f32 {
         self.pos
+    }
+
+    /// Where it will come to rest (DIP).
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
+    /// Instantaneous scroll velocity (DIP/s).
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    /// Remaining distance to the scroll target (DIP).
+    pub fn remaining(&self) -> f32 {
+        (self.pos - self.target).abs()
     }
 
     /// Still on its way.
@@ -99,6 +127,11 @@ impl Glide {
         if turn * self.part < 0.0 {
             self.part = 0.0;
         }
+        // Reversing direction mid-flight redirects immediately instead of
+        // waiting for the same-direction flick rate limit.
+        if turn * self.last_dir < 0.0 {
+            self.run = 0;
+        }
         if now.saturating_sub(self.last_turn) > TURN_PAUSE_MS {
             self.run = 0;
         }
@@ -120,6 +153,7 @@ impl Glide {
             let from = (self.target / page).round() * page;
             self.target = (from + one * page).clamp(0.0, max.max(0.0));
             self.last_page = now;
+            self.last_dir = one;
             self.run += 1;
         }
     }
@@ -127,6 +161,15 @@ impl Glide {
     /// Takes the target `by` further (a button, not the wheel).
     pub fn shift(&mut self, by: f32, max: f32) {
         self.target = (self.target + by).clamp(0.0, max.max(0.0));
+    }
+
+    /// Smoothly redirects the glide to an absolute offset `to`, preserving
+    /// current position and velocity so rapid clicks never jump or stall.
+    pub fn go_to(&mut self, to: f32, max: f32) {
+        self.target = to.clamp(0.0, max.max(0.0));
+        self.part = 0.0;
+        self.run = 0;
+        self.last_dir = 0.0;
     }
 
     /// The scrolled thing got shorter (or longer): the target stays inside it.
@@ -185,6 +228,13 @@ impl Frames {
         Self { stop, ready }
     }
 
+    /// Marks the dequeued frame message acknowledged so the next VBlank can
+    /// post without risking a double-VBlank skip while `redraw()` runs (still
+    /// capping queued messages to at most one).
+    pub fn ack(&self) {
+        self.ready.store(true, Ordering::Release);
+    }
+
     /// The frame was dealt with: the next one may be posted.
     pub fn done(&self) {
         self.ready.store(true, Ordering::Release);
@@ -202,6 +252,12 @@ mod tests {
     use super::*;
 
     /// Runs it for `secs` at `fps`; the positions it passes.
+    #[test]
+    fn the_exact_clock_agrees_with_windows_own() {
+        let ticks = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+        assert!(ticks_ms().abs_diff(ticks) < 100, "{} {ticks}", ticks_ms());
+    }
+
     fn run(g: &mut Glide, secs: f32, fps: f32) -> Vec<f32> {
         (0..(secs * fps) as usize).map(|_| g.step(1.0 / fps)).collect()
     }
@@ -385,5 +441,29 @@ mod tests {
         g.jump(40.0);
         assert!(!g.moving());
         assert_eq!(g.pos(), 40.0);
+    }
+
+    #[test]
+    fn go_to_redirects_smoothly_without_jumping() {
+        let mut g = Glide::default();
+        g.go_to(200.0, 200.0);
+        run(&mut g, 0.08, 120.0);
+        let mid = g.pos();
+        assert!(mid > 20.0 && mid < 180.0);
+        g.go_to(0.0, 200.0);
+        assert_eq!(g.pos(), mid, "position does not jump on redirect");
+        run(&mut g, 0.8, 120.0);
+        assert!(!g.moving());
+        assert_eq!(g.pos(), 0.0);
+    }
+
+    #[test]
+    fn reversing_page_wheel_redirects_immediately() {
+        let mut g = Glide::default();
+        g.wheel_pages(-120, 200.0, 200.0, 1000);
+        assert_eq!(g.target, 200.0);
+        // Reverse within FLICK_MS: must redirect back immediately.
+        g.wheel_pages(120, 200.0, 200.0, 1060);
+        assert_eq!(g.target, 0.0);
     }
 }

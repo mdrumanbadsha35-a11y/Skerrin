@@ -6,7 +6,8 @@
 //! so every restore path (quit, the watchdog, the next start) can put it
 //! back exactly.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -61,9 +62,58 @@ pub fn write_marker(m: &Marker) -> std::io::Result<()> {
     std::fs::rename(&tmp, &path)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MarkerFile {
+    Missing,
+    Present(Marker),
+    Unreadable,
+}
+
+impl MarkerFile {
+    fn into_recovery_marker(self) -> Option<Marker> {
+        match self {
+            MarkerFile::Missing => None,
+            MarkerFile::Present(m) => Some(m),
+            MarkerFile::Unreadable => Some(Marker { autohide_was: false }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HideMarkerAction {
+    KeepExisting(Marker),
+    CreateNew,
+    AbortUnreadable,
+}
+
+fn hide_marker_action(state: MarkerFile) -> HideMarkerAction {
+    match state {
+        MarkerFile::Present(m) => HideMarkerAction::KeepExisting(m),
+        MarkerFile::Missing => HideMarkerAction::CreateNew,
+        MarkerFile::Unreadable => HideMarkerAction::AbortUnreadable,
+    }
+}
+
+fn marker_file_from_read(res: std::io::Result<Vec<u8>>) -> MarkerFile {
+    match res {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            MarkerFile::Present(marker_from_file(Some(&text)).unwrap_or(Marker { autohide_was: false }))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => MarkerFile::Missing,
+        Err(e) => {
+            log::debug(&format!("taskbar marker could not be read: {e}"));
+            MarkerFile::Unreadable
+        }
+    }
+}
+
+fn read_marker_file(path: &Path) -> MarkerFile {
+    marker_file_from_read(std::fs::read(path))
+}
+
 pub fn read_marker() -> Option<Marker> {
-    let text = std::fs::read(marker_path()).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
-    marker_from_file(text.as_deref())
+    read_marker_file(&marker_path()).into_recovery_marker()
 }
 
 pub fn clear_marker() {
@@ -136,11 +186,9 @@ fn autohide_on(main: HWND) -> bool {
     state & ABS_AUTOHIDE != 0
 }
 
-fn set_autohide(main: HWND, on: bool) {
+fn set_autohide(main: HWND, on: bool) -> bool {
     let mut d = appbar_data(main, if on { ABS_AUTOHIDE as isize } else { 0 });
-    unsafe {
-        SHAppBarMessage(ABM_SETSTATE, &mut d);
-    }
+    unsafe { SHAppBarMessage(ABM_SETSTATE, &mut d) != 0 }
 }
 
 /// The edge Windows' own taskbar is on; `None` when Windows can't say.
@@ -155,15 +203,18 @@ pub fn windows_side() -> Option<Side> {
 /// is never overwritten by our own auto-hide.
 pub fn hide() -> Result<Marker, String> {
     let main = explorer_main_tray().ok_or("Windows' taskbar was not found")?;
-    let m = match read_marker() {
-        Some(m) => m,
-        None => {
+    let m = match hide_marker_action(read_marker_file(&marker_path())) {
+        HideMarkerAction::KeepExisting(m) => m,
+        HideMarkerAction::AbortUnreadable => {
+            return Err("can't read the existing taskbar marker".into());
+        }
+        HideMarkerAction::CreateNew => {
             let m = Marker { autohide_was: autohide_on(main) };
             write_marker(&m).map_err(|e| format!("can't save the taskbar marker: {e}"))?;
             m
         }
     };
-    set_autohide(main, true);
+    let _ = set_autohide(main, true);
     rehide();
     Ok(m)
 }
@@ -188,6 +239,18 @@ fn is_tray_class(class: &str) -> bool {
 /// front, and its bar would stay beside ours until the next click.
 pub struct Keeper(HWINEVENTHOOK);
 
+static KEEPER_DISARMED: AtomicBool = AtomicBool::new(false);
+
+/// Prevents `Keeper::on_show` from re-hiding Windows' taskbar after emergency
+/// restoration when `Keeper` cannot be dropped immediately.
+pub fn disarm_keeper() {
+    KEEPER_DISARMED.store(true, Ordering::SeqCst);
+}
+
+fn keeper_should_hide(disarmed: bool, object: i32, child: i32, class: &str) -> bool {
+    !disarmed && object == OBJID_WINDOW.0 && child == 0 && is_tray_class(class)
+}
+
 impl Keeper {
     /// Watches the Explorer that runs now; `None` without one.
     pub fn start() -> Option<Keeper> {
@@ -198,6 +261,7 @@ impl Keeper {
             if pid == 0 {
                 return None;
             }
+            KEEPER_DISARMED.store(false, Ordering::SeqCst);
             let hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), pid, 0, WINEVENT_OUTOFCONTEXT);
             (!hook.is_invalid()).then_some(Keeper(hook))
         }
@@ -213,7 +277,10 @@ impl Drop for Keeper {
 }
 
 unsafe extern "system" fn on_show(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND, object: i32, child: i32, _thread: u32, _time: u32) {
-    if object == OBJID_WINDOW.0 && child == 0 && is_tray_class(&winwatch::class_of(hwnd)) {
+    if KEEPER_DISARMED.load(Ordering::SeqCst) {
+        return;
+    }
+    if keeper_should_hide(false, object, child, &winwatch::class_of(hwnd)) {
         // Not `ShowWindowAsync`: a hide still on its way could overtake
         // `restore`.
         unsafe {
@@ -222,20 +289,41 @@ unsafe extern "system" fn on_show(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND,
     }
 }
 
+/// Clears the marker only when Explorer's taskbar was found and its original
+/// auto-hide state was actually restored.
+fn should_clear_marker(explorer_found: bool, autohide_restored: bool) -> bool {
+    explorer_found && autohide_restored
+}
+
 /// Shows Windows' taskbar again with its original auto-hide setting and
-/// removes the marker. `docks`: the strips our docks held.
+/// removes the marker once restoration succeeds. `docks`: the strips our
+/// docks held.
 pub fn restore(m: &Marker, docks: &[RectI]) {
     for h in explorer_trays() {
         unsafe {
             let _ = ShowWindow(h, SW_SHOWNA);
         }
     }
-    match explorer_main_tray() {
-        Some(main) => set_autohide(main, m.autohide_was),
-        None => log::debug("restore: Windows' taskbar was not found"),
+    let (explorer_found, autohide_restored) = match explorer_main_tray() {
+        Some(main) => {
+            let ok = set_autohide(main, m.autohide_was);
+            if !ok {
+                log::debug("restore: failed to restore Windows' taskbar auto-hide state");
+            }
+            (true, ok)
+        }
+        None => {
+            log::debug("restore: Windows' taskbar was not found");
+            (false, false)
+        }
+    };
+    let restored_trays = if explorer_found && !m.autohide_was { tray_rects(true) } else { Vec::new() };
+    workarea::give_back(docks, &restored_trays);
+    if should_clear_marker(explorer_found, autohide_restored) {
+        clear_marker();
+    } else {
+        log::debug("restore: keeping taskbar marker because Windows' taskbar was not restored");
     }
-    workarea::give_back(docks, &if m.autohide_was { Vec::new() } else { tray_rects(true) });
-    clear_marker();
 }
 
 /// At start: a marker left by a run that didn't end cleanly means Windows'
@@ -272,5 +360,74 @@ mod tests {
         assert_eq!(marker_from_file(None), None);
         assert_eq!(marker_from_file(Some("garbage")), Some(Marker { autohide_was: false }));
         assert_eq!(marker_from_file(Some("autohide_was=1\n")), Some(Marker { autohide_was: true }));
+    }
+
+    #[test]
+    fn marker_read_distinguishes_missing_from_io_error() {
+        let missing = marker_file_from_read(Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gone")));
+        assert_eq!(missing, MarkerFile::Missing);
+        assert_eq!(missing.into_recovery_marker(), None);
+
+        let denied = marker_file_from_read(Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked")));
+        assert_eq!(denied, MarkerFile::Unreadable);
+        assert_eq!(denied.into_recovery_marker(), Some(Marker { autohide_was: false }));
+
+        let present_true = marker_file_from_read(Ok(b"autohide_was=1\n".to_vec()));
+        assert_eq!(present_true, MarkerFile::Present(Marker { autohide_was: true }));
+        assert_eq!(present_true.into_recovery_marker(), Some(Marker { autohide_was: true }));
+
+        let corrupt = marker_file_from_read(Ok(b"not-valid".to_vec()));
+        assert_eq!(corrupt, MarkerFile::Present(Marker { autohide_was: false }));
+        assert_eq!(corrupt.into_recovery_marker(), Some(Marker { autohide_was: false }));
+    }
+
+    #[test]
+    fn hide_never_overwrites_unreadable_or_existing_marker() {
+        assert_eq!(hide_marker_action(MarkerFile::Missing), HideMarkerAction::CreateNew);
+        assert_eq!(
+            hide_marker_action(MarkerFile::Present(Marker { autohide_was: false })),
+            HideMarkerAction::KeepExisting(Marker { autohide_was: false })
+        );
+        assert_eq!(
+            hide_marker_action(MarkerFile::Present(Marker { autohide_was: true })),
+            HideMarkerAction::KeepExisting(Marker { autohide_was: true })
+        );
+        assert_eq!(hide_marker_action(MarkerFile::Unreadable), HideMarkerAction::AbortUnreadable);
+    }
+
+    #[test]
+    fn restore_clears_marker_only_when_explorer_restored() {
+        assert!(should_clear_marker(true, true));
+        assert!(!should_clear_marker(false, false));
+        assert!(!should_clear_marker(true, false));
+        assert!(!should_clear_marker(false, true));
+    }
+
+    #[test]
+    fn read_marker_file_handles_missing_valid_and_unreadable_paths() {
+        let dir = std::env::temp_dir().join(format!("islet-marker-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let missing = dir.join("missing.txt");
+        assert_eq!(read_marker_file(&missing), MarkerFile::Missing);
+
+        let valid = dir.join("valid.txt");
+        std::fs::write(&valid, Marker { autohide_was: true }.to_text()).unwrap();
+        assert_eq!(read_marker_file(&valid), MarkerFile::Present(Marker { autohide_was: true }));
+
+        // Reading a directory triggers a non-NotFound I/O error on Windows.
+        assert_eq!(read_marker_file(&dir), MarkerFile::Unreadable);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disarmed_keeper_never_rehides_windows_taskbars() {
+        assert!(keeper_should_hide(false, OBJID_WINDOW.0, 0, "Shell_TrayWnd"));
+        assert!(keeper_should_hide(false, OBJID_WINDOW.0, 0, "Shell_SecondaryTrayWnd"));
+        assert!(!keeper_should_hide(true, OBJID_WINDOW.0, 0, "Shell_TrayWnd"));
+        assert!(!keeper_should_hide(true, OBJID_WINDOW.0, 0, "Shell_SecondaryTrayWnd"));
+        assert!(!keeper_should_hide(false, OBJID_WINDOW.0, 1, "Shell_TrayWnd"));
     }
 }

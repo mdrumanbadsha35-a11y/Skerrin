@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, w};
 
-use super::hide::{Hiding, Place, Seen, cover_of};
+use super::hide::{Hiding, Place, Seen, cover_of, side_by_side};
 use super::{Host, winwatch};
 use crate::config::BarWidth;
 use crate::layout::RectI;
@@ -109,12 +109,12 @@ fn in_front_order(wanted: &HashSet<isize>) -> Vec<HWND> {
 }
 
 /// Whether a dock runs along its screen's whole edge (#21): always, never,
-/// or while a window on that screen is maximised.
-pub(super) fn wants_full(width: BarWidth, maximised_here: bool) -> bool {
+/// or while a window on that screen is maximised or snapped ones fill it.
+pub(super) fn wants_full(width: BarWidth, filled_here: bool) -> bool {
     match width {
         BarWidth::Fit => false,
         BarWidth::Full => true,
-        BarWidth::Maximized => maximised_here,
+        BarWidth::Maximized => filled_here,
     }
 }
 
@@ -155,24 +155,39 @@ impl Host {
             let screen = &self.bars[i].monitor;
             // The desktop is one window over all screens.
             let here: Vec<Seen> = windows.iter().filter(|(id, s)| *id == screen.id || monitors::is_desktop(&s.class)).map(|(_, s)| s.clone()).collect();
+            let paired = side_by_side(&here, screen.rect);
             let cover = cover_of(&here, screen.rect, dock, self.cfg.hiding(), game);
             let busy = self.in_use(i);
             let next = self.bars[i].hiding.set_cover(cover, busy).set_panel(panel_here(&screen.id), busy);
             self.apply_hiding(i, next);
-            let full = wants_full(self.cfg.width, here.iter().any(|s| s.maximised));
-            if self.bars[i].full != full {
-                self.bars[i].full = full;
-                // Flat on the edge it keeps a thinner strip (#37).
-                if let Err(e) = self.bars[i].place(&self.dev) {
-                    crate::log::debug(&format!("taskbar: re-placing a dock failed: {e}"));
-                }
+            let full = wants_full(self.cfg.width, here.iter().any(|s| s.maximised) || paired);
+            if self.bars[i].is_full() != full {
                 reshaped = true;
-                self.redraw(i);
+                self.widen(i, full);
             }
         }
         if reshaped {
             self.keep_space();
         }
+    }
+
+    /// Dock `i` grows to its screen's whole width, or back to its contents.
+    fn widen(&mut self, i: usize, full: bool) {
+        // Its button goes elsewhere.
+        if self.peek.as_ref().is_some_and(|p| p.bar == i) {
+            self.close_peek();
+        }
+        self.tip.hide();
+        self.bars[i].widen(full);
+        if self.bars[i].widening() {
+            self.start_dock_anim();
+            return;
+        }
+        // Nobody sees it: it is just there.
+        if let Err(e) = self.bars[i].place(&self.dev) {
+            log::debug(&format!("taskbar: re-placing a dock failed: {e}"));
+        }
+        self.redraw(i);
     }
 
     /// Where the windows on screen are now. Minimised ones stay with the
@@ -194,11 +209,11 @@ impl Host {
     fn in_use(&self, i: usize) -> bool {
         let b = &self.bars[i];
         let out = b.hiding.place() == Place::Out;
-        (out && pointer_in(b.rect))
+        (out && pointer_in(b.on_screen()))
             || (b.hiding.watching() && pointer_in(b.strip()))
             || self.flyout.as_ref().is_some_and(|f| f.bar == i)
             || self.peek.as_ref().is_some_and(|p| p.bar == i)
-            || (out && menu_against(b.rect, b.monitor.rect))
+            || (out && menu_against(b.on_screen(), b.monitor.rect))
     }
 
     fn apply_hiding(&mut self, i: usize, next: Hiding) {

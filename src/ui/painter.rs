@@ -11,9 +11,10 @@ use windows::UI::Composition::CompositionDrawingSurface;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-    D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1DeviceContext5, ID2D1SvgDocument, ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_CLIP,D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_STROKE_STYLE_PROPERTIES, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1DeviceContext5, ID2D1Geometry, ID2D1SvgDocument, ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
     D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP};
@@ -72,7 +73,8 @@ enum Family {
 /// language): the language's locale picks the glyphs DirectWrite falls back to.
 #[derive(Default)]
 pub struct TextCache {
-    formats: RefCell<HashMap<(u32, u16, Family, Align, bool, Lang, bool), IDWriteTextFormat>>,
+    /// Mode: 0 = wrap, 1 = single-line with ellipsis, 2 = single-line without ellipsis (marquee).
+    formats: RefCell<HashMap<(u32, u16, Family, Align, u8, Lang, bool), IDWriteTextFormat>>,
 }
 
 fn d2d_color(c: Rgba) -> D2D1_COLOR_F {
@@ -86,12 +88,18 @@ fn d2d_rect(r: RectF) -> D2D_RECT_F {
 pub struct Painter<'a> {
     pub ctx: ID2D1DeviceContext,
     pub theme: &'a Theme,
+    scale: f32,
     dwrite: &'a IDWriteFactory,
     cache: &'a TextCache,
     brush: ID2D1SolidColorBrush,
     /// The filled shapes drawn so far, for the light under the pointer; `None`
     /// where nobody asks for them.
     shapes: Option<Vec<Shape>>,
+    /// Active axis-aligned clip rectangles pushed via `push_clip`.
+    clips: Vec<RectF>,
+    /// Per-frame linear gradient brushes keyed by `(colour, top_alpha)` so
+    /// repeated `sheen()` calls reuse one GPU brush via `SetStartPoint`/`SetEndPoint`.
+    sheen_brushes: HashMap<(Rgba, u8), ID2D1LinearGradientBrush>,
 }
 
 /// Sets `ctx` up for DIPs at `scale`. The surface may be an atlas: `offset`
@@ -122,13 +130,28 @@ pub fn draw_on<F: FnOnce(&mut Painter)>(
         place(&ctx, scale, offset);
         ctx.Clear(Some(&D2D1_COLOR_F::default()));
         let brush = ctx.CreateSolidColorBrush(&d2d_color(theme.text), None)?;
-        let mut p = Painter { ctx, theme, dwrite, cache, brush, shapes: None };
+        let mut p = Painter { ctx, theme, scale, dwrite, cache, brush, shapes: None, clips: Vec::new(), sheen_brushes: HashMap::new() };
         f(&mut p);
         interop.EndDraw()
     }
 }
 
 impl Painter<'_> {
+    /// Monitor DPI scale factor (`1.0` at 100%, `1.25` at 125%, etc.).
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// One exact physical pixel expressed in DIPs (crisp hairline at any DPI).
+    pub fn hairline(&self) -> f32 {
+        (1.0 / self.scale.max(1.0)).max(0.5)
+    }
+
+    /// Whether the active theme uses light text on a dark surface.
+    pub fn is_dark(&self) -> bool {
+        self.theme.text.0 > 0x80
+    }
+
     /// From here on, keeps the shapes that are drawn (see `take_shapes`).
     pub fn keep_shapes(&mut self) {
         self.shapes = Some(Vec::new());
@@ -145,10 +168,20 @@ impl Painter<'_> {
         self.note(Shape { rect, radius, meant: true });
     }
 
-    fn note(&mut self, s: Shape) {
-        if let Some(list) = &mut self.shapes {
-            list.push(s);
+    fn note(&mut self, mut s: Shape) {
+        let Some(list) = &mut self.shapes else { return };
+        for c in &self.clips {
+            let x1 = s.rect.x.max(c.x);
+            let y1 = s.rect.y.max(c.y);
+            let x2 = (s.rect.x + s.rect.w).min(c.x + c.w);
+            let y2 = (s.rect.y + s.rect.h).min(c.y + c.h);
+            if x2 <= x1 || y2 <= y1 {
+                return;
+            }
+            s.rect = RectF { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
         }
+        s.radius = s.radius.min(s.rect.w.min(s.rect.h) / 2.0);
+        list.push(s);
     }
 
     fn set(&self, c: Rgba) {
@@ -158,8 +191,13 @@ impl Painter<'_> {
     /// `rtl` lays the text out right to left (Hebrew); `align` still means
     /// the same side of `r`, so layouts made for English stay as they are.
     fn format(&self, size: f32, weight: u16, fam: Family, align: Align, single: bool, rtl: bool) -> Option<IDWriteTextFormat> {
+        self.format_mode(size, weight, fam, align, u8::from(single), rtl)
+    }
+
+    /// `mode`: 0 = wrap, 1 = single line with ellipsis, 2 = single line without ellipsis (marquee).
+    fn format_mode(&self, size: f32, weight: u16, fam: Family, align: Align, mode: u8, rtl: bool) -> Option<IDWriteTextFormat> {
         let lang = crate::i18n::current();
-        let key = ((size * 10.0) as u32, weight, fam, align, single, lang, rtl);
+        let key = ((size * 10.0) as u32, weight, fam, align, mode, lang, rtl);
         if let Some(f) = self.cache.formats.borrow().get(&key) {
             return Some(f.clone());
         }
@@ -191,14 +229,20 @@ impl Painter<'_> {
                 (Align::Right, false) | (Align::Left, true) => DWRITE_TEXT_ALIGNMENT_TRAILING,
             });
             let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            if single {
-                let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                if let Ok(sign) = self.dwrite.CreateEllipsisTrimmingSign(&f) {
-                    let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
-                    let _ = f.SetTrimming(&trim, &sign);
+            match mode {
+                1 => {
+                    let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                    if let Ok(sign) = self.dwrite.CreateEllipsisTrimmingSign(&f) {
+                        let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
+                        let _ = f.SetTrimming(&trim, &sign);
+                    }
                 }
-            } else {
-                let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                2 => {
+                    let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                }
+                _ => {
+                    let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                }
             }
             self.cache.formats.borrow_mut().insert(key, f.clone());
             Some(f)
@@ -223,17 +267,32 @@ impl Painter<'_> {
     /// A rounded rectangle lit from above: `c` at `alpha` at the top fading
     /// to clear at the bottom, as light on glass.
     pub fn sheen(&mut self, r: RectF, radius: f32, c: Rgba, alpha: u8) {
-        let Some(brush) = self.gradient(c, alpha, Vector2 { x: r.x, y: r.y }, Vector2 { x: r.x, y: r.y + r.h }) else { return };
+        let from = Vector2 { x: r.x, y: r.y };
+        let to = Vector2 { x: r.x, y: r.y + r.h };
+        let key = (c, alpha);
+        if let Some(brush) = self.sheen_brushes.get(&key) {
+            unsafe {
+                brush.SetStartPoint(from);
+                brush.SetEndPoint(to);
+                let rr = D2D1_ROUNDED_RECT { rect: d2d_rect(r), radiusX: radius, radiusY: radius };
+                self.ctx.FillRoundedRectangle(&rr, brush);
+            }
+            return;
+        }
+        let Some(brush) = self.gradient(c, alpha, from, to) else { return };
         let rr = D2D1_ROUNDED_RECT { rect: d2d_rect(r), radiusX: radius, radiusY: radius };
         unsafe { self.ctx.FillRoundedRectangle(&rr, &brush) }
+        self.sheen_brushes.insert(key, brush);
     }
 
     /// Clips drawing to `r` until `pop_clip`.
     pub fn push_clip(&mut self, r: RectF) {
+        self.clips.push(r);
         unsafe { self.ctx.PushAxisAlignedClip(&d2d_rect(r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) }
     }
 
     pub fn pop_clip(&mut self) {
+        self.clips.pop();
         unsafe { self.ctx.PopAxisAlignedClip() }
     }
 
@@ -249,6 +308,25 @@ impl Painter<'_> {
         self.draw_string(s, r, st.size, st.weight, fam, st.align, st.ellipsis, st.color);
     }
 
+    /// Like `text`, but disables pixel snapping so scrolling or animated text
+/// glides smoothly without readjusting when motion stops.
+pub fn text_smooth(&mut self, s: &str, r: RectF, st: &TextStyle) {
+    let fam = if st.mono { Family::Mono } else { Family::Text };
+    let rtl = fam == Family::Text && right_to_left(s);
+    let Some(f) = self.format(st.size, st.weight, fam, st.align, st.ellipsis, rtl) else { return };
+    self.set(st.color);
+    let wide = HSTRING::from(&*s);
+    unsafe {
+        self.ctx.DrawText(
+            &wide,
+            &f,
+            &d2d_rect(r),
+            &self.brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+    }
+}
     /// The width `s` takes in style `st` (DIPs), on one line.
     pub fn text_width(&self, s: &str, st: &TextStyle) -> f32 {
         if s.is_empty() {
@@ -267,6 +345,90 @@ impl Painter<'_> {
         }
     }
 
+    /// Where a caret after `s` goes, from the text's start: close behind what is
+    /// seen of the last letter. Letters have some room to their right, and with
+    /// it the caret stood as far off as after a space.
+    pub fn caret_after(&self, s: &str, st: &TextStyle) -> f32 {
+        const GAP: f32 = 1.4;
+        if s.is_empty() || s.ends_with(char::is_whitespace) {
+            return self.text_width(s, st);
+        }
+        let Some(f) = self.format_mode(st.size, st.weight, if st.mono { Family::Mono } else { Family::Text }, Align::Left, 2, false) else { return 0.0 };
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        let full = self.text_width(s, st);
+        let seen = unsafe {
+            self.dwrite.CreateTextLayout(&wide, &f, full.max(1.0), st.size * 2.0).and_then(|l| l.GetOverhangMetrics()).map_or(full, |o| full + o.right)
+        };
+        // An odd font may say anything: never into the letter, never past it.
+        seen.clamp(full - 0.25 * st.size, full) + GAP
+    }
+
+    /// Builds a single-line, non-trimming DirectWrite layout for smooth marquee
+    /// scrolling, returning `(layout, full_width_dip, rtl)`. Uses no ellipsis
+    /// trimming sign and measures actual overhang so long titles never truncate.
+    pub fn marquee_layout(&self, s: &str, h: f32, st: &TextStyle) -> Option<(IDWriteTextLayout, f32, bool)> {
+        if s.is_empty() {
+            return None;
+        }
+        let clean: String = s.chars().map(|c| if matches!(c, '\r' | '\n') { ' ' } else { c }).collect();
+        let fam = if st.mono { Family::Mono } else { Family::Text };
+        let rtl = fam == Family::Text && right_to_left(&clean);
+        let align = if rtl { Align::Right } else { Align::Left };
+        let f = self.format_mode(st.size, st.weight, fam, align, 2, rtl)?;
+        let wide: Vec<u16> = clean.encode_utf16().collect();
+        unsafe {
+            let layout = self.dwrite.CreateTextLayout(&wide, &f, 100_000.0, h.max(1.0)).ok()?;
+            let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut m).ok()?;
+            let base_w = m.widthIncludingTrailingWhitespace.max(m.width).ceil().max(1.0);
+            let _ = layout.SetMaxWidth(base_w);
+            let oh = layout.GetOverhangMetrics().unwrap_or_default();
+            let full_w = (base_w + oh.right.max(0.0) + oh.left.max(0.0) + 2.0).ceil();
+            let _ = layout.SetMaxWidth(full_w);
+            Some((layout, full_w, rtl))
+        }
+    }
+
+    /// Draws a marquee layout clipped cleanly to `clip` and shifted by `offset`
+    /// DIPs (subpixel-smooth, color-emoji enabled, never trimmed with ellipses).
+    /// It fades at the ends where there is more of it.
+    pub fn draw_marquee(&mut self, layout: &IDWriteTextLayout, clip: RectF, offset: f32, text_w: f32, rtl: bool, color: Rgba) {
+        let after = text_w - clip.w - offset;
+        let (left, right) = if rtl { (after, offset) } else { (offset, after) };
+        let Some(brush) = self.ends_brush(clip, left, right, color) else { return };
+        self.push_clip(clip);
+        let x = if rtl { clip.x + clip.w - text_w + offset } else { clip.x - offset };
+        unsafe {
+            self.ctx.DrawTextLayout(
+                Vector2 { x, y: clip.y },
+                layout,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
+        }
+        self.pop_clip();
+    }
+
+    /// `c` along `r`, fading out at an end with text hidden behind it
+    /// (`left` and `right`: how much, DIP).
+    fn ends_brush(&self, r: RectF, left: f32, right: f32, c: Rgba) -> Option<ID2D1LinearGradientBrush> {
+        const FADE: f32 = 14.0;
+        let part = (FADE / r.w.max(1.0)).min(0.5);
+        // It comes with the first pixels that slide under, not all at once.
+        let end = |hidden: f32| (f32::from(c.3) * (1.0 - (hidden / FADE).clamp(0.0, 1.0))) as u8;
+        let stop = |position: f32, a: u8| D2D1_GRADIENT_STOP { position, color: d2d_color(Rgba(c.0, c.1, c.2, a)) };
+        let stops = [stop(0.0, end(left)), stop(part, c.3), stop(1.0 - part, c.3), stop(1.0, end(right))];
+        let rt: &ID2D1RenderTarget = &self.ctx;
+        unsafe {
+            let stops = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { x: r.x, y: r.y },
+                endPoint: Vector2 { x: r.x + r.w, y: r.y },
+            };
+            self.ctx.CreateLinearGradientBrush(&props, None, &stops).ok()
+        }
+    }
+
     /// Text of several lines, `w` wide, from the top down.
     pub fn lines(&self, s: &str, w: f32, st: &TextStyle) -> Option<IDWriteTextLayout> {
         let f = self.format(st.size, st.weight, Family::Text, Align::Left, false, right_to_left(s))?;
@@ -278,15 +440,144 @@ impl Painter<'_> {
         }
     }
 
+    /// A name under an icon: centred, on as many lines as fit in `h`, the last
+    /// one ending in "…" when there is more. It can be kept and drawn again.
+    pub fn label(&self, s: &str, w: f32, h: f32, st: &TextStyle) -> Option<IDWriteTextLayout> {
+        let f = self.format(st.size, st.weight, Family::Text, Align::Center, false, right_to_left(s))?;
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            let layout = self.dwrite.CreateTextLayout(&wide, &f, w, h).ok()?;
+            layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR).ok()?;
+            if let Ok(sign) = self.dwrite.CreateEllipsisTrimmingSign(&f) {
+                let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
+                let _ = layout.SetTrimming(&trim, &sign);
+            }
+            Some(layout)
+        }
+    }
+
+    /// Like `draw_lines`, at any fraction of a pixel, so it can glide.
+    pub fn draw_lines_smooth(&mut self, lines: &IDWriteTextLayout, x: f32, y: f32, c: Rgba) {
+        self.set(c);
+        unsafe { self.ctx.DrawTextLayout(Vector2 { x, y }, lines, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP | D2D1_DRAW_TEXT_OPTIONS_CLIP) }
+    }
+
     pub fn draw_lines(&mut self, lines: &IDWriteTextLayout, x: f32, y: f32, c: Rgba) {
         self.set(c);
         unsafe { self.ctx.DrawTextLayout(Vector2 { x, y }, lines, &self.brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) }
+    }
+
+    /// Measures the laid-out height (DIPs) of a multi-line DirectWrite layout.
+    pub fn lines_height(lines: &IDWriteTextLayout) -> f32 {
+        let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+        match unsafe { lines.GetMetrics(&mut m) } {
+            Ok(()) => m.height.ceil(),
+            Err(_) => 0.0,
+        }
+    }
+
+    /// Pushes a bounded opacity layer for smooth panel overlay transitions.
+    pub fn push_layer_opacity(&mut self, bounds: RectF, opacity: f32) {
+        let params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: d2d_rect(bounds),
+            geometricMask: std::mem::ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: 0.0, m32: 0.0 },
+            opacity: opacity.clamp(0.0, 1.0),
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe {
+            self.ctx.PushLayer(&params, None);
+        }
+    }
+
+    pub fn pop_layer(&mut self) {
+        unsafe {
+            self.ctx.PopLayer();
+        }
+    }
+
+    /// Scales drawing around `(cx, cy)` and returns the previous transform.
+    pub fn push_scale(&mut self, cx: f32, cy: f32, scale: f32) -> Matrix3x2 {
+        unsafe {
+            let mut prev = Matrix3x2::default();
+            self.ctx.GetTransform(&mut prev);
+            let local = Matrix3x2 {
+                m11: scale,
+                m12: 0.0,
+                m21: 0.0,
+                m22: scale,
+                m31: cx * (1.0 - scale),
+                m32: cy * (1.0 - scale),
+            };
+            self.ctx.SetTransform(&(local * prev));
+            prev
+        }
+    }
+
+    pub fn pop_transform(&mut self, prev: Matrix3x2) {
+        unsafe {
+            self.ctx.SetTransform(&prev);
+        }
     }
 
     /// A Segoe Fluent Icons glyph centred in `r`.
     pub fn icon(&mut self, glyph: char, r: RectF, size: f32, c: Rgba) {
         let mut buf = [0u8; 4];
         self.draw_string(glyph.encode_utf8(&mut buf), r, size, 400, Family::Icon, Align::Center, true, c);
+    }
+    /// Like `icon`, but disables pixel snapping so scrolling or animated glyphs
+    /// glide smoothly without readjusting relative to their container.
+    pub fn icon_smooth(&mut self, glyph: char, r: RectF, size: f32, c: Rgba) {
+        let mut buf = [0u8; 4];
+        let s = glyph.encode_utf8(&mut buf);
+        let Some(f) = self.format(size, 400, Family::Icon, Align::Center, true, false) else { return };
+        self.set(c);
+        let wide = HSTRING::from(&*s);
+        unsafe {
+            self.ctx.DrawText(
+                &wide,
+                &f,
+                &d2d_rect(r),
+                &self.brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
+    /// Draws an icon at a fixed `base_size` (one `TextCache` entry) scaled
+    /// smoothly around the centre of `r` via a Direct2D transform, avoiding
+    /// DirectWrite hinting wobble and format-cache churn during animations.
+    pub fn icon_scaled(&mut self, glyph: char, r: RectF, base_size: f32, scale: f32, c: Rgba) {
+        let mut buf = [0u8; 4];
+        let s = glyph.encode_utf8(&mut buf);
+        let Some(f) = self.format(base_size, 400, Family::Icon, Align::Center, true, false) else { return };
+        self.set(c);
+        let wide = HSTRING::from(&*s);
+        let opts = D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP;
+        unsafe {
+            if (scale - 1.0).abs() < 0.0005 {
+                self.ctx.DrawText(&wide, &f, &d2d_rect(r), &self.brush, opts, DWRITE_MEASURING_MODE_NATURAL);
+                return;
+            }
+            let mut was = Matrix3x2::default();
+            self.ctx.GetTransform(&mut was);
+            let cx = r.x + r.w * 0.5;
+            let cy = r.y + r.h * 0.5;
+            let local = Matrix3x2 {
+                m11: scale,
+                m12: 0.0,
+                m21: 0.0,
+                m22: scale,
+                m31: cx * (1.0 - scale),
+                m32: cy * (1.0 - scale),
+            };
+            self.ctx.SetTransform(&(local * was));
+            self.ctx.DrawText(&wide, &f, &d2d_rect(r), &self.brush, opts, DWRITE_MEASURING_MODE_NATURAL);
+            self.ctx.SetTransform(&was);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -315,8 +606,29 @@ impl Painter<'_> {
 
     /// Draws a bitmap scaled to exactly `r`.
     pub fn scaled_image(&mut self, bmp: &ID2D1Bitmap1, r: RectF) {
+        self.scaled_image_alpha(bmp, r, 1.0);
+    }
+
+    /// Draws a bitmap scaled to `r` with `opacity` (`0.0..=1.0`), using
+    /// `DrawBitmap`'s native opacity without allocating a D2D layer.
+    pub fn scaled_image_alpha(&mut self, bmp: &ID2D1Bitmap1, r: RectF, opacity: f32) {
         unsafe {
-            let _ = self.ctx.DrawBitmap(bmp, Some(&d2d_rect(r)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+            let _ = self.ctx.DrawBitmap(
+                bmp,
+                Some(&d2d_rect(r)),
+                opacity.clamp(0.0, 1.0),
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                None,
+                None,
+            );
+        }
+    }
+
+    /// Draws a bitmap scaled to `r` with `opacity`, using bilinear filtering
+    /// (fast for 60–144fps scrolling).
+    pub fn fast_image(&mut self, bmp: &ID2D1Bitmap1, r: RectF, opacity: f32) {
+        unsafe {
+            let _ = self.ctx.DrawBitmap(bmp, Some(&d2d_rect(r)), opacity.clamp(0.0, 1.0), D2D1_INTERPOLATION_MODE_LINEAR, None, None);
         }
     }
 
@@ -334,6 +646,47 @@ impl Painter<'_> {
             brush.SetTransform(&(Matrix3x2 { m11: s, m12: 0.0, m21: 0.0, m22: s, m31: r.x + dx, m32: r.y + dy }));
             let rr = D2D1_ROUNDED_RECT { rect: d2d_rect(r), radiusX: radius, radiusY: radius };
             self.ctx.FillRoundedRectangle(&rr, &brush);
+        }
+    }
+
+    /// Draws a bitmap into `r` using high-quality cubic interpolation, clipped
+    /// to rounded corners of `radius`. Callers should pass an aspect-fitted `r`.
+    /// Kept separate from `image()` so other image surfaces remain unchanged.
+    pub fn image_cubic(&mut self, bmp: &ID2D1Bitmap1, r: RectF, radius: f32) {
+        if r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let rad = radius.clamp(0.0, r.w.min(r.h) / 2.0);
+        let dest = d2d_rect(r);
+        unsafe {
+            if rad <= 0.0 {
+                let _ = self.ctx.DrawBitmap(bmp, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                return;
+            }
+            let rr = D2D1_ROUNDED_RECT { rect: dest, radiusX: rad, radiusY: rad };
+            let mask: Option<ID2D1Geometry> = self
+                .ctx
+                .GetFactory()
+                .ok()
+                .and_then(|f| f.CreateRoundedRectangleGeometry(&rr).ok())
+                .and_then(|g| g.cast().ok());
+            let Some(mask) = mask else {
+                let _ = self.ctx.DrawBitmap(bmp, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                return;
+            };
+            let mut params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: dest,
+                geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: 0.0, m32: 0.0 },
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            self.ctx.PushLayer(&params, None);
+            let _ = self.ctx.DrawBitmap(bmp, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+            self.ctx.PopLayer();
+            std::mem::ManuallyDrop::drop(&mut params.geometricMask);
         }
     }
 
@@ -488,11 +841,16 @@ impl Painter<'_> {
 
     /// A horizontal bar filled to `value` (0..=1).
     pub fn progress(&mut self, r: RectF, value: f32, c: Rgba) {
-        let track = Rgba(c.0, c.1, c.2, c.3 / 4);
-        self.round_rect(r, r.h / 2.0, track);
+        let track = if self.is_dark() {
+            Rgba(self.theme.text.0, self.theme.text.1, self.theme.text.2, 0x24)
+        } else {
+            Rgba(self.theme.text.0, self.theme.text.1, self.theme.text.2, 0x20)
+        };
+        let rad = r.h / 2.0;
+        self.round_rect(r, rad, track);
         let w = (r.w * value.clamp(0.0, 1.0)).max(r.h.min(r.w));
         if value > 0.0 {
-            self.round_rect(RectF { w, ..r }, r.h / 2.0, c);
+            self.round_rect(RectF { w, ..r }, rad, c);
         }
     }
 
@@ -501,13 +859,23 @@ impl Painter<'_> {
         let bar = RectF { y: r.y + r.h / 2.0 - 2.0, h: 4.0, ..r };
         self.progress(bar, value, c);
         let x = r.x + r.w * value.clamp(0.0, 1.0);
-        self.circle(x, r.y + r.h / 2.0, (r.h / 2.0).min(8.0), self.theme.text);
+        let cy = r.y + r.h / 2.0;
+        let rad = (r.h / 2.0).min(8.0);
+        // Subtle contrast ring so the thumb reads cleanly on both light and dark glass.
+        let ring = if self.is_dark() { Rgba(0x00, 0x00, 0x00, 0x36) } else { Rgba(0x00, 0x00, 0x00, 0x22) };
+        self.circle(x, cy, rad, self.theme.text);
+        self.round_rect_stroke(RectF { x: x - rad, y: cy - rad, w: 2.0 * rad, h: 2.0 * rad }, rad, self.hairline(), ring);
     }
 }
 
 /// Whether `s` reads right to left: its first letter is Hebrew or Arabic, as
 /// HTML's `dir="auto"` decides, so a song title in English stays left to
 /// right. In Hebrew any Hebrew word does it, as in "182 GB פנויים".
+/// Whether `s` reads right to left (Hebrew/Arabic), for aligning scrolling text.
+pub fn is_rtl(s: &str) -> bool {
+    right_to_left(s)
+}
+
 fn right_to_left(s: &str) -> bool {
     reads_rtl(s, crate::i18n::current() == Lang::He)
 }
@@ -565,7 +933,7 @@ pub mod shot {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
             let (theme, cache) = (Theme::default(), TextCache::default());
             let brush = ctx.CreateSolidColorBrush(&d2d_color(theme.text), None).unwrap();
-            f(&mut Painter { ctx: ctx.clone(), theme: &theme, dwrite: &dwrite, cache: &cache, brush, shapes: None });
+            f(&mut Painter { ctx: ctx.clone(), theme: &theme, scale, dwrite: &dwrite, cache: &cache, brush, shapes: None, clips: Vec::new(), sheen_brushes: HashMap::new() });
             ctx.EndDraw(None, None).unwrap();
             read.CopyFromBitmap(None, &target, None).unwrap();
             let map = read.Map(D2D1_MAP_OPTIONS_READ).unwrap();
@@ -729,5 +1097,37 @@ mod tests {
         assert!(!reads_rtl("182 GB פנויים", false));
         assert!(reads_rtl("182 GB פנויים", true));
         assert!(!reads_rtl("Wi-Fi", true));
+    }
+
+    #[test]
+    fn image_cubic_renders_inside_rounded_rect_and_clips_corners() {
+        let dev = shot::device();
+        let px = shot::drawn(&dev, (80, 60), 1.0, (0, 0), Rgba(0, 0, 0, 0), |p| {
+            let bmp = shot::landscape(p, 160, 90, 0);
+            p.image_cubic(&bmp, RectF { x: 10.0, y: 10.0, w: 60.0, h: 40.0 }, 10.0);
+        });
+        let alpha = |x: usize, y: usize| px[(y * 80 + x) * 4 + 3];
+        // Centre of drawn image is opaque.
+        assert_eq!(alpha(40, 30), 255);
+        // Outside top-left corner of the rounded rect is clipped to transparent.
+        assert_eq!(alpha(10, 10), 0);
+        assert_eq!(alpha(0, 0), 0);
+    }
+
+    #[test]
+    #[ignore = "a picture of carets behind letters"]
+    fn picture_carets() {
+        shot::take("carets", 420, 300, |p| {
+            for (i, word) in ["note", "Hello", "Wif", "a b", "a b ", "mail"].iter().enumerate() {
+                for (j, size) in [13.0, 15.0].into_iter().enumerate() {
+                    let st = TextStyle { size, color: p.theme.text, ..TextStyle::default() };
+                    let r = RectF { x: 10.0 + 100.0 * j as f32, y: 4.0 + 23.0 * i as f32, w: 90.0, h: 22.0 };
+                    p.text(word, r, &st);
+                    let x = r.x + p.caret_after(word, &st);
+                    let c = p.theme.text;
+                    p.round_rect(RectF { x, y: r.y + 4.0, w: 1.5, h: 14.0 }, 0.75, c);
+                }
+            }
+        });
     }
 }

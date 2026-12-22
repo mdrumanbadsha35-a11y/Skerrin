@@ -1,10 +1,10 @@
-# PixelPerch translations: हिन्दी (Hindi) (hi)
+# Islet translations: हिन्दी (Hindi) (hi)
 #
 # One entry per line: the English text, exactly as in keys.txt, then ONE TAB, then the translation.
 # Keep every {} : a number or a name goes there. You may move it within the sentence,
 # or write {0}, {1}... to put the values in another order.
 # Lines starting with # are comments. Text with no line here shows in English.
-# Don't translate PixelPerch, Windows, or names of other products.
+# Don't translate Islet, Windows, or names of other products.
 +{} background	+{} बैकग्राउंड
 +{} more	+{} और
 0 min	0 मिनट
@@ -329,13 +329,13 @@ On the island, 10 minutes before each one starts	आइलैंड पर, ह�
 On the left, under “Settings for my calendars”, pick a calendar.	बाईं ओर, “Settings for my calendars” के नीचे एक कैलेंडर चुनें।
 One moment	एक क्षण
 Only icons on the buttons	बटनों पर केवल आइकन
-Only read: PixelPerch never changes your calendar.	केवल पढ़ता है: PixelPerch आपका कैलेंडर कभी नहीं बदलता।
+Only read: Islet never changes your calendar.	केवल पढ़ता है: Islet आपका कैलेंडर कभी नहीं बदलता।
 Only that screen's	केवल उस स्क्रीन के
 Opacity	अपारदर्शिता
 Open	खोलें
 Open Google Calendar's settings with the button below.	नीचे दिए बटन से Google Calendar की सेटिंग्स खोलें।
 Open Outlook's shared calendar settings with the button below.	नीचे दिए बटन से Outlook की साझा कैलेंडर सेटिंग्स खोलें।
-Open PixelPerch when you sign in	साइन इन करने पर PixelPerch खोलें
+Open Islet when you sign in	साइन इन करने पर Islet खोलें
 Open Todoist's integration settings with the button below.	नीचे दिए बटन से Todoist की इंटीग्रेशन सेटिंग्स खोलें।
 Open after hovering	होवर करने के बाद खोलें
 Open config file	कॉन्फ़िग फ़ाइल खोलें
@@ -359,16 +359,16 @@ Photos	फ़ोटो
 Pick an area or a window, from any app	किसी भी ऐप से क्षेत्र या विंडो चुनें
 Pin to taskbar	टास्कबार पर पिन करें
 Pinned items are always kept	पिन किए गए आइटम हमेशा रखे जाते हैं
-PixelPerch Settings	PixelPerch सेटिंग्स
-PixelPerch Setup	PixelPerch सेटअप
-PixelPerch is removed	PixelPerch हटा दिया गया
-PixelPerch is running	PixelPerch चल रहा है
-PixelPerch is still in use: {}	PixelPerch अभी भी उपयोग में है: {}
-PixelPerch is still running and couldn't be closed: {}	PixelPerch अभी भी चल रहा है और बंद नहीं हो सका: {}
-PixelPerch isn't in that folder any more	PixelPerch अब उस फ़ोल्डर में नहीं है
-PixelPerch needs Windows 11.	PixelPerch के लिए Windows 11 चाहिए।
-PixelPerch's controls on the island, or Windows' quick settings	आइलैंड पर PixelPerch के नियंत्रण या Windows की त्वरित सेटिंग्स
-PixelPerch's own dock	PixelPerch का अपना डॉक
+Islet Settings	Islet सेटिंग्स
+Islet Setup	Islet सेटअप
+Islet is removed	Islet हटा दिया गया
+Islet is running	Islet चल रहा है
+Islet is still in use: {}	Islet अभी भी उपयोग में है: {}
+Islet is still running and couldn't be closed: {}	Islet अभी भी चल रहा है और बंद नहीं हो सका: {}
+Islet isn't in that folder any more	Islet अब उस फ़ोल्डर में नहीं है
+Islet needs Windows 11.	Islet के लिए Windows 11 चाहिए।
+Islet's controls on the island, or Windows' quick settings	आइलैंड पर Islet के नियंत्रण या Windows की त्वरित सेटिंग्स
+Islet's own dock	Islet का अपना डॉक
 Popup time	पॉपअप समय
 Popups	पॉपअप
 Power and battery	पावर और बैटरी
@@ -389,8 +389,8 @@ Recovery	पुनर्प्राप्ति
 Reminder	रिमाइंडर
 Remote Desktop	रिमोट डेस्कटॉप
 Remove	हटाएँ
-Remove PixelPerch	PixelPerch हटाएँ
-Remove PixelPerch from this PC?	इस PC से PixelPerch हटाएँ?
+Remove Islet	Islet हटाएँ
+Remove Islet from this PC?	इस PC से Islet हटाएँ?
 Removing. Windows may ask for your permission…	हटाया जा रहा है। Windows आपकी अनुमति माँग सकता है…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	इसे खोलने के लिए स्क्रीन के ऊपर आइलैंड पर पॉइंटर रखें। यह Windows के साथ शुरू होता है; यह और बाकी सब इसकी सेटिंग्स में है।
 Restart	पुनः प्रारंभ करें
@@ -478,7 +478,6 @@ That time is over	वह समय बीत चुका है
 The dock sits in the middle of this edge	डॉक इस किनारे के बीच में रहता है
 The last ones show here	हाल के स्क्रीनशॉट यहाँ दिखेंगे
 The link didn't answer: check the internet connection, or copy it again.	लिंक ने जवाब नहीं दिया: इंटरनेट कनेक्शन जाँचें या इसे फिर से कॉपी करें।
-The notch already shows the time when nothing is playing	कुछ न चलने पर नॉच पहले से समय दिखाता है
 The picture service didn't answer	चित्र सेवा ने जवाब नहीं दिया
 The shelf is full	शेल्फ़ भर गया है
 The update couldn't be put in place. Nothing has changed.	अपडेट लागू नहीं किया जा सका। कुछ नहीं बदला।
@@ -501,7 +500,7 @@ This file can't be made into that format	यह फ़ाइल उस फ़ॉ
 This file can't be read: {}	यह फ़ाइल पढ़ी नहीं जा सकती: {}
 This file couldn't be converted	यह फ़ाइल कन्वर्ट नहीं हो सकी
 This file isn't whole ({} names)	यह फ़ाइल पूरी नहीं है ({} नाम)
-This is PixelPerch {}	यह PixelPerch {} है
+This is Islet {}	यह Islet {} है
 This is the newest	यह नवीनतम है
 This needs Microsoft Office or LibreOffice	इसके लिए Microsoft Office या LibreOffice चाहिए
 Thunderstorm	आँधी-तूफ़ान
@@ -539,7 +538,7 @@ Update ready	अपडेट तैयार है
 Updated	अपडेट हो गया
 Updates	अपडेट
 Updates come from the Microsoft Store	अपडेट Microsoft Store से आते हैं
-Use PixelPerch's taskbar	PixelPerch का टास्कबार उपयोग करें
+Use Islet's taskbar	Islet का टास्कबार उपयोग करें
 VPN	VPN
 Version {}	संस्करण {}
 Violet	बैंगनी
@@ -555,7 +554,7 @@ What the closed island shows	बंद आइलैंड क्या दिख
 What you copy, kept for later	आप जो कॉपी करते हैं, वह बाद के लिए रखा जाता है
 Whatever you start shows up here	आप जो भी चलाएँगे, वह यहाँ दिखेगा
 When nothing is playing	जब कुछ नहीं चल रहा हो
-Where PixelPerch goes	PixelPerch कहाँ इंस्टॉल हो
+Where Islet goes	Islet कहाँ इंस्टॉल हो
 Where things are kept, and the version	चीज़ें कहाँ रखी हैं, और संस्करण
 Which monitor shows the island	आइलैंड किस मॉनिटर पर दिखे
 Which tabs the open island has, and their keys	खुले आइलैंड में कौन-से टैब हों, और उनकी कुंजियाँ
@@ -568,7 +567,7 @@ Windows Security	Windows सुरक्षा
 Windows Update	Windows अपडेट
 Windows accent colour	Windows का एक्सेंट रंग
 Windows asks for your permission once	Windows एक बार आपकी अनुमति माँगता है
-Windows asks once; PixelPerch then restarts	Windows एक बार पूछता है; फिर PixelPerch पुनः प्रारंभ होता है
+Windows asks once; Islet then restarts	Windows एक बार पूछता है; फिर Islet पुनः प्रारंभ होता है
 Windows behind don't show through; music colours still do	पीछे की विंडो नहीं झलकतीं; संगीत के रंग फिर भी दिखते हैं
 Windows can't read that picture	Windows वह चित्र नहीं पढ़ सकता
 Windows couldn't join {}	Windows {} से कनेक्ट नहीं हो सका
@@ -718,3 +717,32 @@ Frequent	बार-बार
 Pinned	पिन किए गए
 Tray icons	ट्रे आइकन
 Hidden	छिपा हुआ
+Charging	चार्ज हो रहा है
+Click again: {}	फिर से क्लिक करें: {}
+Dark mode	डार्क मोड
+External display	बाहरी डिस्प्ले
+Image unavailable	छवि उपलब्ध नहीं है
+Keep awake	चालू रखें
+Lock	लॉक करें
+Mirror on both screens	दोनों स्क्रीन पर एक जैसा दिखाएँ
+No matching apps	कोई मेल खाता ऐप नहीं
+Plugged in	प्लग इन है
+Primary display	मुख्य डिस्प्ले
+Search apps	ऐप्स खोजें
+Search results	खोज परिणाम
+Shut down	शट डाउन करें
+Sign out	साइन आउट करें
+Sleep	स्लीप
+Use both as one desktop	दोनों को एक डेस्कटॉप की तरह उपयोग करें
+Voice typing	वॉइस टाइपिंग
+Time and date, while the dock has its full width	समय और तारीख, जब डॉक पूरी चौड़ाई में हो
+Lyrics	बोल
+Captions	कैप्शन
+Lyrics on the closed island	बंद आइलैंड पर गाने के बोल
+The line being sung, beside the cover	गाई जा रही पंक्ति, कवर के बगल में
+Hide Windows' banners	Windows के बैनर छिपाएँ
+Notifications show only on the island. A banner's own buttons, as on a call, can't be pressed there.	सूचनाएँ केवल आइलैंड पर दिखती हैं। बैनर के अपने बटन, जैसे कॉल के, वहाँ नहीं दबाए जा सकते।
+Notifications are off in Windows	Windows में सूचनाएँ बंद हैं
+Apps send none until you turn them on there	वहाँ चालू करने तक ऐप्स कोई सूचना नहीं भेजते
+Open Windows Settings	Windows सेटिंग्स खोलें
+Listening…	सुन रहा है…

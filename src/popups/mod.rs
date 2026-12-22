@@ -2,6 +2,7 @@
 //! notifications), one at a time: levels and single words in a small pill,
 //! the rest at `SizeClass::Popup`.
 
+pub mod banners;
 pub mod osd;
 pub mod sources;
 pub mod volume_keys;
@@ -191,20 +192,26 @@ pub fn popup_content(k: &PopupKind) -> PopupContent {
 /// The small pill: an icon, then a bar and its number, or a name and a word.
 fn draw_small(p: &mut Painter, r: RectF, c: &PopupContent) {
     let theme = p.theme.clone();
+    let dark = p.is_dark();
     let icon = RectF { x: r.x + 12.0, y: r.y, w: 20.0, h: r.h };
-    p.icon(c.glyph, icon, 15.0, theme.text);
-    let word = TextStyle { size: 12.5, weight: 600, color: theme.text, align: Align::Right, ..TextStyle::default() };
-    let (left, right) = (icon.x + icon.w + 10.0, r.x + r.w - 16.0);
+    let icon_color = if c.muted { theme.subtext } else { theme.text };
+    p.icon(c.glyph, icon, 15.0, icon_color);
+    let word_color = if c.muted { theme.subtext } else { theme.text };
+    let word = TextStyle { size: 12.5, weight: 600, color: word_color, align: Align::Right, ..TextStyle::default() };
+    let (left, right) = (icon.x + icon.w + 10.0, r.x + r.w - 14.0);
     // Room for the word, however long it is in this language.
-    let word_w = (p.text_width(&c.detail, &word).ceil() + 2.0).clamp(46.0, (right - left) / 2.0);
+    let word_w = (p.text_width(&c.detail, &word).ceil() + 2.0).clamp(44.0, (right - left) / 2.0);
     p.text(&c.detail, RectF { x: right - word_w, y: r.y, w: word_w, h: r.h }, &word);
-    let rest = RectF { x: left, y: r.y, w: right - word_w - 8.0 - left, h: r.h };
+    let rest = RectF { x: left, y: r.y, w: (right - word_w - 10.0 - left).max(0.0), h: r.h };
     match c.level {
         Some(level) => {
             let color = if c.muted { theme.subtext } else { theme.accent };
-            p.progress(RectF { y: r.y + (r.h - 5.0) / 2.0, h: 5.0, ..rest }, level, color);
+            let bar = RectF { y: r.y + (r.h - 5.5) / 2.0, h: 5.5, ..rest };
+            p.progress(bar, level, color);
+            let border = if dark { Rgba(0xFF, 0xFF, 0xFF, 0x16) } else { Rgba(0x00, 0x00, 0x00, 0x12) };
+            p.round_rect_stroke(bar, bar.h / 2.0, p.hairline(), border);
         }
-        None => p.text(&c.title, rest, &TextStyle { align: Align::Left, ..word }),
+        None => p.text(&c.title, rest, &TextStyle { align: Align::Left, color: theme.text, ..word }),
     }
 }
 
@@ -215,6 +222,8 @@ pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind) {
         return draw_small(p, r, &c);
     }
     let theme = p.theme.clone();
+    let dark = p.is_dark();
+    let hair = p.hairline();
     let accent = if matches!(k, PopupKind::Error(_)) { Rgba(0xFF, 0x6B, 0x6B, 0xFF) } else { theme.accent };
     let tile = RectF { x: r.x + 12.0, y: r.y + (r.h - 40.0) / 2.0, w: 40.0, h: 40.0 };
     // A notification shows its app's own picture once it is ready (#24).
@@ -223,19 +232,31 @@ pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind) {
         _ => None,
     };
     match app {
-        Some(bmp) => p.scaled_image(&bmp, RectF { x: tile.x + 4.0, y: tile.y + 4.0, w: 32.0, h: 32.0 }),
+        Some(bmp) => {
+            let well_bg = Rgba(theme.text.0, theme.text.1, theme.text.2, if dark { 0x10 } else { 0x0A });
+            let well_border = if dark { Rgba(0xFF, 0xFF, 0xFF, 0x1A) } else { Rgba(0x00, 0x00, 0x00, 0x14) };
+            p.round_rect(tile, 12.0, well_bg);
+            p.round_rect_stroke(tile, 12.0, hair, well_border);
+            p.scaled_image(&bmp, RectF { x: tile.x + 4.0, y: tile.y + 4.0, w: 32.0, h: 32.0 });
+        }
         None => {
-            p.round_rect(tile, 12.0, Rgba(accent.0, accent.1, accent.2, 0x2E));
+            let fill_a = if dark { 0x2E } else { 0x22 };
+            p.round_rect(tile, 12.0, Rgba(accent.0, accent.1, accent.2, fill_a));
+            if dark {
+                p.sheen(tile, 12.0, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 14);
+            }
+            p.round_rect_stroke(tile, 12.0, hair, Rgba(accent.0, accent.1, accent.2, if dark { 0x52 } else { 0x48 }));
             p.icon(c.glyph, tile, 18.0, accent);
         }
     }
 
     let text_x = tile.x + tile.w + 12.0;
-    let text_w = r.x + r.w - 16.0 - text_x;
+    let text_w = (r.x + r.w - 16.0 - text_x).max(0.0);
+    let mid = r.y + r.h * 0.5;
     let title = TextStyle { size: 13.0, weight: 600, color: theme.text, ..TextStyle::default() };
     let sub = TextStyle { size: 12.0, weight: 400, color: theme.subtext, ..TextStyle::default() };
-    p.text(&c.title, RectF { x: text_x, y: r.y + 10.0, w: text_w, h: 20.0 }, &title);
-    p.text(&c.detail, RectF { x: text_x, y: r.y + 30.0, w: text_w, h: 18.0 }, &sub);
+    p.text(&c.title, RectF { x: text_x, y: mid - 19.0, w: text_w, h: 19.0 }, &title);
+    p.text(&c.detail, RectF { x: text_x, y: mid + 1.0, w: text_w, h: 18.0 }, &sub);
 }
 
 #[cfg(test)]

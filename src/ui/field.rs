@@ -145,7 +145,7 @@ impl Field {
         }
         if self.active() {
             // A drawn caret, centred in the box (a typed "|" sits low).
-            let x = caret_x(r.x, r.w, tw);
+            let x = caret_x(r.x, r.w, p.caret_after(if hinting { "" } else { text }, &st));
             let caret = RectF { x, y: r.y + (r.h - CARET_H) / 2.0, w: 1.5, h: CARET_H };
             let c = p.theme.text;
             p.round_rect(caret, 0.75, c);
@@ -170,7 +170,7 @@ fn edited(text: &str, c: char) -> String {
 
 /// Where the caret goes: just after the typed text, never past the field's end.
 fn caret_x(field_x: f32, field_w: f32, text_w: f32) -> f32 {
-    field_x + text_w.min(field_w - 2.0) + 1.0
+    field_x + text_w.min(field_w - 2.0)
 }
 
 #[cfg(test)]
@@ -179,9 +179,9 @@ mod tests {
 
     #[test]
     fn caret_sits_after_the_text_and_never_past_the_field() {
-        assert_eq!(caret_x(100.0, 80.0, 0.0), 101.0);
-        assert_eq!(caret_x(100.0, 80.0, 30.0), 131.0);
-        assert_eq!(caret_x(100.0, 80.0, 500.0), 179.0);
+        assert_eq!(caret_x(100.0, 80.0, 0.0), 100.0);
+        assert_eq!(caret_x(100.0, 80.0, 30.0), 130.0);
+        assert_eq!(caret_x(100.0, 80.0, 500.0), 178.0);
     }
 
     #[test]

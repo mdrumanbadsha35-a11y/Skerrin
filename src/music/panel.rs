@@ -6,18 +6,19 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
-use windows::Win32::System::SystemInformation::GetTickCount64;
 
 use super::lyrics::{LyricLine, TrackQuery, current_line, fetch};
 use super::session::MusicService;
-use super::timeline::{estimate_position, steady_position};
+use super::timeline::{after_seek, estimate_position, steady_position};
+use super::captions::Captions;
 use super::{MediaSnapshot, MusicAction, empty};
+use crate::ui::ticker::{self, Way};
 use crate::config::Rgba;
 use crate::controls::audio::{AppVolume, Audio};
 use crate::events::{AppEvent, EventSender};
 use crate::layout::RectF;
 use crate::log;
-use crate::panels::{Ctx, Live, Panel, PanelId};
+use crate::panels::{Ctx, Live, Panel, PanelId, Sung};
 use crate::render::image::decode_art;
 use crate::ui::brand::Brands;
 use crate::ui::hit::{Action, HitRegion};
@@ -33,10 +34,22 @@ const GLYPH_PREV: char = '\u{E892}';
 const GLYPH_NEXT: char = '\u{E893}';
 const GLYPH_MUSIC: char = '\u{E8D6}';
 
-/// Redraw interval while the wave moves or a button press fades (~30 fps).
-const FRAME_MS: u32 = 33;
+/// While the wave or the title moves or a button press fades: with each of
+/// the display's frames (see `tick_ms` in `panels`). A timer's 16 ms come at 16
+/// or 31, and everything here slid unevenly.
+const FRAME_MS: u32 = 8;
+/// How long a new line of lyrics takes to rise into place, and from how far.
+pub const LINE_IN_MS: u64 = 280;
+const LINE_RISE: f32 = 7.0;
 /// How long a pressed button's glow takes to fade.
-const PRESS_MS: u64 = 260;
+const PRESS_MS: u64 = 380;
+/// How far a pressed previous or next darts to its side, and how much a pressed
+/// button gives.
+const DART: f32 = 5.0;
+const GIVE: f32 = 0.16;
+/// "Previous" this soon after the start (or a press of it) goes to the video
+/// before, as players do.
+const AGAIN_MS: u64 = 3_000;
 /// Time for the seek wave to travel one wavelength.
 const WAVE_PERIOD_MS: u64 = 1400;
 const WAVE_LEN: f32 = 17.0;
@@ -72,6 +85,14 @@ fn lyric_note(on: bool, lines: Option<&Vec<LyricLine>>) -> Option<&'static str> 
     (on && lines.is_some_and(|l| l.is_empty())).then_some(NO_LYRICS)
 }
 const ON_ACCENT: Rgba = Rgba(0x10, 0x10, 0x12, 0xFF);
+
+/// How far a line of lyrics has come in after `age_ms` (0 to 1, eased).
+pub fn line_in(age_ms: u64, animate: bool) -> f32 {
+    if !animate || age_ms >= LINE_IN_MS {
+        return 1.0;
+    }
+    1.0 - (1.0 - age_ms as f32 / LINE_IN_MS as f32).powi(3)
+}
 
 fn v(x: f32, y: f32) -> windows::Foundation::Numerics::Vector2 {
     windows::Foundation::Numerics::Vector2 { x, y }
@@ -113,9 +134,26 @@ fn frame_interval(moving: bool, press_age_ms: Option<u64>) -> Option<u32> {
     (moving || fading).then_some(FRAME_MS)
 }
 
-/// The pressed button's glow strength, 1 at the press down to nothing.
+/// The pressed button's glow strength, 1 at the press down to nothing (eased).
 fn press_glow(age_ms: u64) -> Option<f32> {
-    (age_ms < PRESS_MS).then(|| 1.0 - age_ms as f32 / PRESS_MS as f32)
+    if age_ms >= PRESS_MS {
+        return None;
+    }
+    let rem = 1.0 - age_ms as f32 / PRESS_MS as f32;
+    Some(rem * rem)
+}
+
+/// How far into the press a button is out of its place, 0 at both ends: quickly
+/// there, softly back.
+fn dart(glow: f32) -> f32 {
+    // `glow` is the square of what is left of the time.
+    let gone = 1.0 - glow.max(0.0).sqrt();
+    (std::f32::consts::PI * gone.powf(0.6)).sin().max(0.0)
+}
+
+/// Whether "previous" is meant for the video before, not for this one's start.
+fn wants_the_one_before(pos_ms: u64, since_press: Option<u64>) -> bool {
+    pos_ms <= AGAIN_MS || since_press.is_some_and(|a| a <= AGAIN_MS)
 }
 
 /// Where the travelling wave is at `now_ms`, in radians.
@@ -140,6 +178,18 @@ fn local_update(s: &mut MediaSnapshot, a: MusicAction, now: u64) {
             s.position_ms = 0;
             s.updated_at_ms = now;
         }
+    }
+}
+
+/// What a button really does. A player that offers no previous or next (most
+/// videos in a browser) can still be sent to the start, or to the end, where it
+/// goes on to the next one by itself.
+fn does(s: &MediaSnapshot, a: MusicAction) -> Option<MusicAction> {
+    let seeks = s.can_seek && s.duration_ms > 0;
+    match a {
+        MusicAction::Prev if !s.can_prev => seeks.then_some(MusicAction::Seek(0.0)),
+        MusicAction::Next if !s.can_next => seeks.then_some(MusicAction::Seek(1.0)),
+        a => Some(a),
     }
 }
 
@@ -172,19 +222,22 @@ fn chip(p: &mut Painter, x: f32, y: f32, label: &str, fg: Rgba, bg: Rgba) -> f32
     let st = TextStyle { size: 10.5, weight: 600, color: fg, align: Align::Center, ..TextStyle::default() };
     let w = p.text_width(label, &st).ceil() + 2.0 * CHIP_PAD;
     let r = RectF { x, y, w, h: CHIP_H };
-    p.round_rect(r, CHIP_H / 2.0, bg);
+    let rad = CHIP_H / 2.0;
+    let border = if p.is_dark() { Rgba(0xFF, 0xFF, 0xFF, 0x16) } else { Rgba(0x00, 0x00, 0x00, 0x12) };
+    p.round_rect(r, rad, bg);
+    p.round_rect_stroke(r, rad, p.hairline(), border);
     p.text(label, r, &st);
     w
 }
 
 /// Title, artist (in the accent colour), then the app it plays in and,
-/// while paused, a "Paused" label.
+/// while paused, a "Paused" label. A long title slides by.
 fn draw_titles(p: &mut Painter, r: RectF, s: &MediaSnapshot, accent: Rgba, playing: bool) {
     let theme = p.theme.clone();
     let mid = r.y + r.h / 2.0;
     let title = TextStyle { size: 18.0, weight: 700, color: theme.text, ..TextStyle::default() };
     let name = if s.title.is_empty() { tr("Unknown title") } else { s.title.as_str() };
-    p.text(name, RectF { y: mid - 32.0, h: 26.0, ..r }, &title);
+    ticker::title(p, name, RectF { y: mid - 32.0, h: 26.0, ..r }, &title, Way::Loop, crate::ui::hover::animations_on());
     let artist = TextStyle { size: 13.5, weight: 600, color: accent, ..TextStyle::default() };
     let app = app_name(&s.app_id);
     // Browsers often send no artist: where it plays goes in its place, once.
@@ -203,48 +256,87 @@ fn draw_titles(p: &mut Painter, r: RectF, s: &MediaSnapshot, accent: Rgba, playi
 }
 
 /// Previous, play/pause (a filled circle in the accent) and next, at the
-/// right of `r`.
+/// right of `r`. A side button that can do nothing is dimmed and no target.
 fn draw_controls(
     p: &mut Painter,
     r: RectF,
     playing: bool,
+    sides: [bool; 2],
     accent: Rgba,
     glow: Option<(MusicAction, f32)>,
     hits: &mut Vec<HitRegion>,
 ) {
     let theme = p.theme.clone();
     let c = theme.text;
+    let disabled_c = Rgba(theme.subtext.0, theme.subtext.1, theme.subtext.2, 0x4D);
     let cy = r.y + CONTROLS_CY;
     let right = r.x + r.w;
     let (prev, play, next) = (right - PREV_FROM_RIGHT, right - PLAY_FROM_RIGHT, right - NEXT_FROM_RIGHT);
-    if let Some((a, k)) = glow {
-        let x = match a {
-            MusicAction::Prev => Some(prev),
-            MusicAction::PlayPause => Some(play),
-            MusicAction::Next => Some(next),
-            MusicAction::Seek(_) => None,
-        };
-        if let Some(x) = x {
-            let alpha = (k * 64.0) as u8;
-            let grow = BUTTON_R * (0.9 + 0.35 * (1.0 - k));
-            p.circle(x, cy, grow, Rgba(theme.text.0, theme.text.1, theme.text.2, alpha));
-        }
-    }
-    skip_glyph(p, prev, cy, 18.0, -1.0, c);
-    p.circle(play, cy, PLAY_R, accent);
-    let ink = ink_on(accent);
-    if playing {
-        pause_glyph(p, play, cy, 18.0, ink);
-    } else {
-        play_glyph(p, play + 2.0, cy, 18.0, ink);
-    }
-    skip_glyph(p, next, cy, 18.0, 1.0, c);
+    let pressed = |a: MusicAction| glow.filter(|(g, _)| *g == a).map(|(_, k)| k);
+    let animate = crate::ui::hover::animations_on();
     for (x, a) in [(prev, MusicAction::Prev), (play, MusicAction::PlayPause), (next, MusicAction::Next)] {
+        let Some(k) = pressed(a) else { continue };
+        // A ring that runs out from under the button.
+        let c = if a == MusicAction::PlayPause { accent } else { theme.text };
+        let base = if a == MusicAction::PlayPause { PLAY_R } else { BUTTON_R * 0.8 };
+        p.circle(x, cy, base + 9.0 * (1.0 - k), Rgba(c.0, c.1, c.2, (k * 76.0) as u8));
+    }
+    // A pressed one darts the way it points, and gives a little.
+    let side = |p: &mut Painter, x: f32, dir: f32, a: MusicAction, on: bool| {
+        let d = pressed(a).filter(|_| animate).map_or(0.0, dart);
+        skip_glyph(p, x + dir * DART * d, cy, 18.0 * (1.0 - GIVE * d), dir, if on { c } else { disabled_c });
+    };
+    side(p, prev, -1.0, MusicAction::Prev, sides[0]);
+    let press = pressed(MusicAction::PlayPause).filter(|_| animate);
+    let play_r = PLAY_R * (1.0 - 0.5 * GIVE * press.map_or(0.0, dart));
+    let play_box = RectF { x: play - play_r, y: cy - play_r, w: 2.0 * play_r, h: 2.0 * play_r };
+    p.circle(play, cy, play_r, accent);
+    p.sheen(play_box, play_r, Rgba(0xFF, 0xFF, 0xFF, 0xFF), if p.is_dark() { 36 } else { 44 });
+    p.round_rect_stroke(play_box, play_r, p.hairline(), Rgba(0xFF, 0xFF, 0xFF, if p.is_dark() { 0x38 } else { 0x50 }));
+    let ink = ink_on(accent);
+    // The old sign shrinks away while the new one grows in its place.
+    let turn = press.map_or(1.0, |k| ((1.0 - k.sqrt()) * 1.6).min(1.0));
+    let mut sign = |playing: bool, k: f32| {
+        let (s, ink) = (18.0 * (0.45 + 0.55 * k), Rgba(ink.0, ink.1, ink.2, (255.0 * k) as u8));
+        if playing {
+            pause_glyph(p, play, cy, s, ink);
+        } else {
+            play_glyph(p, play + 2.0, cy, s, ink);
+        }
+    };
+    if turn < 1.0 {
+        sign(!playing, (1.0 - 2.0 * turn).max(0.0));
+    }
+    sign(playing, (2.0 * turn - 1.0).max(0.0));
+    side(p, next, 1.0, MusicAction::Next, sides[1]);
+    for (x, a, on) in [(prev, MusicAction::Prev, sides[0]), (play, MusicAction::PlayPause, true), (next, MusicAction::Next, sides[1])] {
+        if !on {
+            continue;
+        }
         let rect = RectF { x: x - BUTTON_R, y: cy - BUTTON_R, w: 2.0 * BUTTON_R, h: 2.0 * BUTTON_R };
         if a != MusicAction::PlayPause {
-            p.light_as(rect, BUTTON_R);
+            p.light_as(rect.inset(3.0), BUTTON_R - 3.0);
         }
         hits.push(HitRegion { rect, action: Action::Music(a), drag: false });
+    }
+}
+
+/// The switches under the seek line, between the two times: each a small
+/// label, in the accent colour while on.
+fn draw_switches(p: &mut Painter, r: RectF, switches: &[(&str, Action, bool)], accent: Rgba, hits: &mut Vec<HitRegion>) {
+    const GAP: f32 = 8.0;
+    let theme = p.theme.clone();
+    let st = TextStyle { size: 10.5, weight: 600, ..TextStyle::default() };
+    let widths: Vec<f32> = switches.iter().map(|(l, _, _)| p.text_width(l, &st).ceil() + 2.0 * CHIP_PAD).collect();
+    let all = widths.iter().sum::<f32>() + GAP * switches.len().saturating_sub(1) as f32;
+    let mut x = r.x + ((r.w - all) / 2.0).round();
+    let tone = |c: Rgba, a: u8| Rgba(c.0, c.1, c.2, a);
+    for ((label, action, on), w) in switches.iter().zip(widths) {
+        let (fg, bg) = if *on { (accent, tone(accent, 0x2E)) } else { (theme.subtext, tone(theme.text, 0x12)) };
+        chip(p, x, r.y, label, fg, bg);
+        p.light_as(RectF { x, y: r.y, w, h: CHIP_H }, CHIP_H / 2.0);
+        hits.push(HitRegion { rect: RectF { x, y: r.y - 3.0, w, h: CHIP_H + 6.0 }, action: action.clone(), drag: false });
+        x += w + GAP;
     }
 }
 
@@ -262,9 +354,13 @@ fn draw_seek(p: &mut Painter, r: RectF, frac: f32, phase: Option<f32>, accent: R
         p.stroke(&pts, 3.0, c);
     }
     if thumb + 6.0 < x1 {
-        p.stroke(&[v(thumb + 6.0, y), v(x1, y)], 3.0, Rgba(theme.text.0, theme.text.1, theme.text.2, 0x2E));
+        let track_alpha = if p.is_dark() { 0x2C } else { 0x24 };
+        p.stroke(&[v(thumb + 6.0, y), v(x1, y)], 3.0, Rgba(theme.text.0, theme.text.1, theme.text.2, track_alpha));
     }
-    p.round_rect(RectF { x: thumb - 2.0, y: y - 8.0, w: 4.0, h: 16.0 }, 2.0, theme.text);
+    let pill = RectF { x: thumb - 2.0, y: y - 8.0, w: 4.0, h: 16.0 };
+    p.round_rect(pill, 2.0, theme.text);
+    let thumb_ring = if p.is_dark() { Rgba(0x00, 0x00, 0x00, 0x38) } else { Rgba(0x00, 0x00, 0x00, 0x22) };
+    p.round_rect_stroke(pill, 2.0, p.hairline(), thumb_ring);
 }
 
 /// Lyrics kept for this many recent tracks.
@@ -329,7 +425,7 @@ fn player_row<'a>(apps: &'a [AppVolume], app_id: &str) -> Option<&'a AppVolume> 
 }
 
 fn now_ms() -> u64 {
-    unsafe { GetTickCount64() }
+    crate::ui::glide::ticks_ms()
 }
 
 pub struct MusicPanel {
@@ -341,6 +437,15 @@ pub struct MusicPanel {
     /// Seek fraction while the user drags the bar.
     drag: Option<f32>,
     lyrics_on: bool,
+    /// The line being sung also shows on the closed island.
+    lyrics_closed: bool,
+    /// Windows' live captions; `None` where there are none.
+    captions: Option<bool>,
+    /// They run for this tab, unseen, and what they wrote last.
+    captioning: Option<Captions>,
+    said: String,
+    /// The place the user went to, in which track, and when.
+    sought: Option<(TrackKey, u64, u64)>,
     /// Recent tracks' lyrics (empty = looked up, none found).
     lyrics: VecDeque<(TrackKey, Vec<LyricLine>)>,
     lyrics_pending: Option<TrackKey>,
@@ -370,6 +475,11 @@ impl MusicPanel {
             art_accent: None,
             drag: None,
             lyrics_on: false,
+            lyrics_closed: false,
+            captions: None,
+            captioning: None,
+            said: String::new(),
+            sought: None,
             lyrics: VecDeque::new(),
             lyrics_pending: None,
             pressed: None,
@@ -407,6 +517,7 @@ impl MusicPanel {
         let y = r.y + r.h - 10.0;
         let icon = RectF { x: r.x + 4.0, y: y - 10.0, w: 20.0, h: 20.0 };
         p.icon(crate::controls::panel::volume_glyph(level, muted), icon, 12.0, theme.subtext);
+        p.light_as(icon, icon.w * 0.5);
         hits.push(HitRegion { rect: icon, action: Action::ToggleMute, drag: false });
         let x = icon.x + icon.w + 8.0;
         let bar = RectF { x, y: y - 6.0, w: r.x + r.w - 10.0 - x, h: 12.0 };
@@ -419,9 +530,14 @@ impl MusicPanel {
         self.lyrics.iter().find(|(k, _)| k == key).map(|(_, l)| l)
     }
 
-    /// Asks LRCLIB once per track, only when lyrics are turned on.
     fn maybe_fetch_lyrics(&mut self, ctx: &Ctx) {
         self.lyrics_on = ctx.cfg.music.lyrics;
+        self.lyrics_closed = ctx.cfg.music.lyrics_closed;
+        self.fetch_lyrics(ctx.tx);
+    }
+
+    /// Asks LRCLIB once per track, only when lyrics are turned on.
+    fn fetch_lyrics(&mut self, tx: &EventSender) {
         let Some(s) = &self.snap else { return };
         if !self.lyrics_on || s.title.is_empty() {
             return;
@@ -431,18 +547,61 @@ impl MusicPanel {
             return;
         }
         self.lyrics_pending = Some(key.clone());
-        fetch(ctx.tx.clone(), TrackQuery { key, album: s.album.clone(), duration_ms: s.duration_ms });
+        fetch(tx.clone(), TrackQuery { key, album: s.album.clone(), duration_ms: s.duration_ms });
     }
 
-    /// The current and next lyric lines, when lyrics are on and known.
-    fn lyric_pair(&self, s: &MediaSnapshot, pos_ms: u64) -> Option<(String, String)> {
-        if !self.lyrics_on {
-            return None;
-        }
-        let lines = self.lines_for(&(s.title.clone(), s.artist.clone()))?;
-        let i = current_line(lines, pos_ms)?;
+    /// The lyrics of what plays, when they are on and there are any.
+    fn lines_on(&self, s: &MediaSnapshot) -> Option<&[LyricLine]> {
+        let lines = self.lines_for(&(s.title.clone(), s.artist.clone())).filter(|_| self.lyrics_on)?;
+        (!lines.is_empty()).then_some(lines)
+    }
+
+    /// The line being sung, how long it has been (ms), and the one after it.
+    /// Before the first, only that one: the tab keeps its shape.
+    fn lyric_pair(&self, s: &MediaSnapshot, pos_ms: u64) -> Option<(String, u64, String)> {
+        let lines = self.lines_on(s)?;
+        let Some(i) = current_line(lines, pos_ms) else { return Some((String::new(), 0, lines[0].text.clone())) };
         let next = lines.get(i + 1).map(|l| l.text.clone()).unwrap_or_default();
-        Some((lines[i].text.clone(), next))
+        Some((lines[i].text.clone(), pos_ms - u64::from(lines[i].at_ms), next))
+    }
+
+    /// The same for the closed island, which is drawn again at each line.
+    fn sung(&self, s: &MediaSnapshot, pos_ms: u64) -> Option<Sung> {
+        let lines = self.lines_on(s).filter(|_| self.lyrics_closed)?;
+        let i = current_line(lines, pos_ms);
+        let rate = if s.rate.is_finite() && s.rate > 0.0 { s.rate } else { 1.0 };
+        let next = lines.get(i.map_or(0, |i| i + 1)).map(|l| (u64::from(l.at_ms).saturating_sub(pos_ms) as f64 / rate).ceil() as u32);
+        Some(Sung {
+            line: i.map(|i| lines[i].text.trim().to_string()).unwrap_or_default(),
+            age_ms: i.map_or(0, |i| pos_ms - u64::from(lines[i].at_ms)),
+            next_ms: next.map(|n| n.max(1)),
+        })
+    }
+
+    /// What is being said, in the lyrics' place. Not before the first words:
+    /// the closed island keeps its size until there is something to read.
+    fn caption(&self) -> Option<Sung> {
+        self.captioning.as_ref()?;
+        (!self.said.is_empty()).then(|| Sung { line: self.said.clone(), age_ms: LINE_IN_MS, next_ms: None })
+    }
+
+    /// Where playback is, as far as the player can be believed.
+    fn position(&self, s: &MediaSnapshot, now: u64) -> u64 {
+        let estimate = estimate_position(s, now);
+        match &self.sought {
+            Some((key, to, at)) if key.0 == s.title && key.1 == s.artist => after_seek(s, estimate, *to, now.saturating_sub(*at)),
+            _ => estimate,
+        }
+    }
+
+    /// Looks whether live captions run, away from the UI thread.
+    fn ask_captions(&self, tx: &EventSender) {
+        // Ours say themselves when they end.
+        if self.captioning.is_some() {
+            return;
+        }
+        let tx = tx.clone();
+        crate::net::spawn("captions", move || tx.send(AppEvent::Captions(crate::controls::access::live_captions())));
     }
 
     fn accent(&self, theme_accent: Rgba) -> Rgba {
@@ -482,6 +641,7 @@ impl MusicPanel {
         }
         if let Some(s) = &mut self.snap {
             local_update(s, a, now);
+            self.sought = matches!(a, MusicAction::Seek(_)).then(|| ((s.title.clone(), s.artist.clone()), s.position_ms, now));
         }
         // A seek or track change is a real jump: don't hold the old time.
         self.shown_pos = None;
@@ -495,20 +655,33 @@ impl MusicPanel {
         if phase.is_some() {
             p.glow(art.x + art.w / 2.0, art.y + art.h / 2.0, art.w * 0.9, Rgba(accent.0, accent.1, accent.2, GLOW_ALPHA));
         }
+        let dark = p.is_dark();
+        let hair = p.hairline();
         match &self.art {
-            Some(bmp) => p.image(bmp, art, ART_RADIUS),
+            Some(bmp) => {
+                p.image(bmp, art, ART_RADIUS);
+                if dark {
+                    p.sheen(art, ART_RADIUS, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 14);
+                }
+            }
             _ => {
-                p.round_rect(art, ART_RADIUS, Rgba(theme.text.0, theme.text.1, theme.text.2, 0x14));
+                p.round_rect(art, ART_RADIUS, Rgba(theme.text.0, theme.text.1, theme.text.2, if dark { 0x14 } else { 0x0E }));
                 p.icon(GLYPH_MUSIC, art, 28.0, theme.subtext);
             }
         }
         if phase.is_none() {
-            p.round_rect(art, ART_RADIUS, Rgba(0, 0, 0, PAUSED_SHADE));
+            p.round_rect(art, ART_RADIUS, Rgba(0, 0, 0, if dark { PAUSED_SHADE } else { 0x38 }));
         }
-        let ring = RectF { x: art.x + art.w - 22.0, y: art.y + art.h - 22.0, w: 30.0, h: 30.0 };
-        p.round_rect(ring, 10.0, Rgba(theme.tint.0, theme.tint.1, theme.tint.2, 0xFF));
-        let badge = ring.inset(3.0);
-        p.round_rect(badge, 8.0, accent);
+        let art_border = if dark { Rgba(0xFF, 0xFF, 0xFF, 0x24) } else { Rgba(0x00, 0x00, 0x00, 0x1A) };
+        p.round_rect_stroke(art, ART_RADIUS, hair, art_border);
+
+        let ring = RectF { x: art.x + art.w - 22.0, y: art.y + art.h - 22.0, w: 28.0, h: 28.0 };
+        let ring_bg = if dark { Rgba(0x10, 0x12, 0x18, 0xC8) } else { Rgba(0xFF, 0xFF, 0xFF, 0xD8) };
+        p.round_rect(ring, 9.5, ring_bg);
+        p.round_rect_stroke(ring, 9.5, hair, if dark { Rgba(0xFF, 0xFF, 0xFF, 0x22) } else { Rgba(0x00, 0x00, 0x00, 0x14) });
+        let badge = ring.inset(2.5);
+        p.round_rect(badge, 7.5, accent);
+        p.sheen(badge, 7.5, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 24);
         let ink = ink_on(accent);
         let (bar_w, gap, tall) = (2.6, 2.4, badge.h * 0.56);
         let x0 = badge.x + (badge.w - 3.0 * bar_w - 2.0 * gap) / 2.0;
@@ -526,6 +699,8 @@ impl Panel for MusicPanel {
     }
 
     fn on_open(&mut self, ctx: &mut Ctx) {
+        self.maybe_fetch_lyrics(ctx);
+        self.ask_captions(ctx.tx);
         if self.snap.is_none() {
             self.places = empty::places(ctx.dev, &ctx.cfg.music.player, ctx.cfg.taskbar.pinned.as_deref().unwrap_or_default(), ctx.cfg.music.icons_only);
         }
@@ -542,18 +717,20 @@ impl Panel for MusicPanel {
         let now = now_ms();
         let key = (s.title.clone(), s.artist.clone());
         let last = self.shown_pos.as_ref().filter(|(k, _)| *k == key).map(|(_, p)| *p);
-        let pos = steady_position(last, estimate_position(&s, now), s.playing);
+        let pos = steady_position(last, self.position(&s, now), s.playing);
         let lyric = self.lyric_pair(&s, pos);
         let note = lyric_note(self.lyrics_on, self.lines_for(&key));
         self.shown_pos = Some((key, pos));
-        let block = ART + SEEK_GAP + 26.0 + if lyric.is_some() || note.is_some() { LYRIC_H } else { 0.0 };
+        let captioned = self.captioning.is_some();
+        let block = ART + SEEK_GAP + 26.0 + if captioned || lyric.is_some() || note.is_some() { LYRIC_H } else { 0.0 };
         let top = (area.y + (area.h - block) / 2.0).max(area.y).round();
         let (art, text, ctl) = row_boxes(area, top);
         let phase = s.playing.then(|| wave_phase(now));
         self.draw_art(p, art, accent, phase);
         draw_titles(p, text, &s, accent, s.playing);
         let glow = self.pressed.and_then(|(a, at)| press_glow(now.saturating_sub(at)).map(|k| (a, k)));
-        draw_controls(p, ctl, s.playing, accent, glow, hits);
+        let sides = [MusicAction::Prev, MusicAction::Next].map(|a| does(&s, a).is_some());
+        draw_controls(p, ctl, s.playing, sides, accent, glow, hits);
         self.draw_volume(p, ctl, accent, hits);
 
         let duration = s.duration_ms;
@@ -564,7 +741,7 @@ impl Panel for MusicPanel {
         };
         let seek_y = art.y + ART + SEEK_GAP;
         draw_seek(p, RectF { x: area.x, y: seek_y, w: area.w, h: 0.0 }, frac, phase, accent);
-        if duration > 0 {
+        if duration > 0 && s.can_seek {
             hits.push(HitRegion {
                 rect: RectF { x: area.x, y: seek_y - 12.0, w: area.w, h: 24.0 },
                 action: Action::Music(MusicAction::Seek(0.0)),
@@ -578,10 +755,31 @@ impl Panel for MusicPanel {
         let rem = format!("-{}", fmt_time(left_ms(duration, shown_ms)));
         p.text(&rem, times, &TextStyle { align: Align::Right, ..mono });
 
-        if let Some((cur, next)) = lyric {
+        let mut switches = vec![(tr("Lyrics"), Action::Lyrics, self.lyrics_on)];
+        if let Some(on) = self.captions {
+            switches.push((tr("Captions"), Action::Captions, on));
+        }
+        draw_switches(p, times, &switches, accent, hits);
+
+        if captioned {
+            let waits = self.said.is_empty();
+            let color = if waits { theme.subtext } else { theme.text };
+            let st = TextStyle { size: 14.0, weight: if waits { 400 } else { 600 }, color, align: Align::Center, ..TextStyle::default() };
+            for (i, line) in (if waits { tr("Listening\u{2026}") } else { self.said.as_str() }).lines().enumerate() {
+                p.text(line, RectF { x: area.x, y: times.y + 24.0 + 20.0 * i as f32, w: area.w, h: 20.0 }, &st);
+            }
+        } else if let Some((cur, age, next)) = lyric {
             let y = times.y + 24.0;
-            let st = TextStyle { size: 14.0, weight: 700, color: theme.text, align: Align::Center, ..TextStyle::default() };
-            p.text(&cur, RectF { x: area.x, y, w: area.w, h: 20.0 }, &st);
+            // A new line rises into its place.
+            let k = line_in(age, crate::ui::hover::animations_on());
+            let Rgba(red, green, blue, alpha) = theme.text;
+            let st = TextStyle { size: 14.0, weight: 700, color: Rgba(red, green, blue, (f32::from(alpha) * k) as u8), align: Align::Center, ..TextStyle::default() };
+            let line = RectF { x: area.x, y, w: area.w, h: 20.0 };
+            if k < 1.0 {
+                p.text_smooth(&cur, RectF { y: y + LINE_RISE * (1.0 - k), ..line }, &st);
+            } else {
+                p.text(&cur, line, &st);
+            }
             let nx = TextStyle { size: 12.0, weight: 400, color: theme.subtext, ..st };
             p.text(&next, RectF { x: area.x, y: y + 20.0, w: area.w, h: 18.0 }, &nx);
         } else if let Some(n) = note {
@@ -600,9 +798,57 @@ impl Panel for MusicPanel {
                 false
             }
             Action::Music(m) => {
+                let act = match &self.snap {
+                    Some(s) => match does(s, *m) {
+                        Some(a) => a,
+                        None => return false,
+                    },
+                    None => *m,
+                };
                 self.drag = None;
-                self.svc.act(*m);
-                self.apply_local(*m);
+                // Twice "previous" in a browser: the video before.
+                if *m == MusicAction::Prev
+                    && matches!(act, MusicAction::Seek(_))
+                    && let Some(s) = &self.snap
+                {
+                    let now = now_ms();
+                    let since = self.pressed.filter(|(a, _)| *a == MusicAction::Prev).map(|(_, at)| now.saturating_sub(at));
+                    if wants_the_one_before(self.position(s, now), since) && super::browser::back(&s.title) {
+                        self.pressed = Some((*m, now));
+                        return true;
+                    }
+                }
+                if !self.svc.act(act) {
+                    return false;
+                }
+                self.apply_local(act);
+                if act != *m {
+                    self.pressed = Some((*m, now_ms()));
+                }
+                true
+            }
+            Action::SeekDropped => self.drag.take().is_some(),
+            Action::Lyrics => {
+                let on = !self.lyrics_on;
+                match crate::settings::edit::save_key("music", "lyrics", if on { "true" } else { "false" }) {
+                    Ok(_) => {
+                        self.lyrics_on = on;
+                        self.fetch_lyrics(ctx.tx);
+                    }
+                    Err(e) => log::debug(&format!("lyrics switch: {e}")),
+                }
+                true
+            }
+            Action::Captions => {
+                let Some(on) = self.captions.map(|on| !on) else { return false };
+                self.captions = Some(on);
+                self.said.clear();
+                if on {
+                    self.captioning = Some(Captions::start(ctx.tx.clone()));
+                } else if self.captioning.take().is_none() {
+                    // Started elsewhere.
+                    crate::net::spawn("captions", || crate::controls::access::set_live_captions(false));
+                }
                 true
             }
             Action::SeekPreview(f) => {
@@ -669,6 +915,19 @@ impl Panel for MusicPanel {
                     self.snap.is_some()
                 }
             }
+            AppEvent::Captions(on) => {
+                if *on == Some(false) {
+                    self.captioning = None;
+                    self.said.clear();
+                }
+                std::mem::replace(&mut self.captions, *on) != *on
+            }
+            AppEvent::Said(s) => {
+                let s = if self.captioning.is_some() { s.as_str() } else { "" };
+                let new = self.said != s;
+                self.said = s.to_string();
+                new
+            }
             AppEvent::Lyrics { key, lines } => {
                 if self.lyrics_pending.as_ref() == Some(key) {
                     self.lyrics_pending = None;
@@ -700,6 +959,7 @@ impl Panel for MusicPanel {
             playing: true,
             title: s.title.clone(),
             artist: s.artist.clone(),
+            sung: self.caption().or_else(|| self.sung(s, self.position(s, now_ms()))),
         })
     }
 }
@@ -800,6 +1060,9 @@ mod tests {
             artist: "The Paper Lanterns".into(),
             album: "Slow Roads".into(),
             playing: true,
+            can_prev: true,
+            can_next: true,
+            can_seek: true,
             position_ms: 83_000,
             duration_ms: 214_000,
             updated_at_ms: now_ms(),
@@ -809,6 +1072,7 @@ mod tests {
         m.art_accent = Some(Rgba(0xFF, 0xA8, 0x8C, 0xFF));
         m.volume = Some((0.62, false));
         m.lyrics_on = true;
+        m.captions = Some(false);
         let line = |at_ms, text: &str| LyricLine { at_ms, text: text.into() };
         m.lyrics.push_back((("Evening over the hills".into(), "The Paper Lanterns".into()), vec![line(80_000, "And the lights come on below"), line(88_000, "One by one by one")]));
         m
@@ -822,6 +1086,104 @@ mod tests {
             m.art = Some(shot::landscape(p, 320, 320, 0));
             m.draw(p, area, hits);
         });
+    }
+
+    #[test]
+    fn unsupported_skip_controls_omit_hit_regions_and_keep_play_pause() {
+        let mut m = playing();
+        if let Some(s) = m.snap.as_mut() {
+            s.can_prev = false;
+            s.can_next = false;
+            s.can_seek = false;
+        }
+        let mut hits = Vec::new();
+        shot::take("music-no-skip", 528, 202, |p| m.draw(p, RectF { x: 0.0, y: 0.0, w: 528.0, h: 202.0 }, &mut hits));
+        assert!(!hits.iter().any(|h| h.action == Action::Music(MusicAction::Prev)));
+        assert!(!hits.iter().any(|h| h.action == Action::Music(MusicAction::Next)));
+        assert!(hits.iter().any(|h| h.action == Action::Music(MusicAction::PlayPause)));
+        // Nor can its line be dragged: it would only jump back.
+        assert!(!hits.iter().any(|h| matches!(h.action, Action::Music(MusicAction::Seek(_)))));
+    }
+
+    #[test]
+    fn previous_and_next_work_for_players_that_offer_none() {
+        let mut s = MediaSnapshot { duration_ms: 60_000, ..Default::default() };
+        // Spotify and the like: what the buttons say.
+        assert_eq!([MusicAction::Prev, MusicAction::Next].map(|a| does(&s, a)), [Some(MusicAction::Prev), Some(MusicAction::Next)]);
+        // A video: to its start, and to its end, where the next one begins.
+        (s.can_prev, s.can_next) = (false, false);
+        assert_eq!([MusicAction::Prev, MusicAction::Next].map(|a| does(&s, a)), [Some(MusicAction::Seek(0.0)), Some(MusicAction::Seek(1.0))]);
+        // A live stream has nowhere to go.
+        s.duration_ms = 0;
+        assert_eq!([MusicAction::Prev, MusicAction::Next, MusicAction::PlayPause].map(|a| does(&s, a)), [None, None, Some(MusicAction::PlayPause)]);
+    }
+
+    #[test]
+    fn previous_pressed_again_or_at_the_start_means_the_video_before() {
+        assert!(!wants_the_one_before(40_000, None));
+        assert!(!wants_the_one_before(40_000, Some(9_000)));
+        assert!(wants_the_one_before(1_500, None) && wants_the_one_before(40_000, Some(700)));
+    }
+
+    #[test]
+    fn a_pressed_button_is_back_in_place_at_the_end() {
+        assert!(dart(1.0) < 0.01 && dart(0.0) < 0.01);
+        assert!((1..100).map(|i| dart(i as f32 / 100.0)).fold(0.0, f32::max) > 0.95);
+    }
+
+    #[test]
+    fn the_closed_island_gets_the_line_being_sung_and_when_the_next_comes() {
+        let mut m = playing();
+        m.lyrics_closed = true;
+        let s = m.snap.clone().unwrap();
+        let sung = m.sung(&s, 83_000).unwrap();
+        assert_eq!((sung.line.as_str(), sung.age_ms, sung.next_ms), ("And the lights come on below", 3_000, Some(5_000)));
+        // Before the first there is no line, only the wait for it.
+        let sung = m.sung(&s, 79_000).unwrap();
+        assert_eq!((sung.line.as_str(), sung.next_ms), ("", Some(1_000)));
+        assert_eq!(m.sung(&s, 90_000).unwrap().next_ms, None);
+        // At double speed it comes in half the time.
+        let fast = MediaSnapshot { rate: 2.0, ..s.clone() };
+        assert_eq!(m.sung(&fast, 83_000).unwrap().next_ms, Some(2_500));
+        m.lyrics_closed = false;
+        assert!(m.sung(&s, 83_000).is_none());
+    }
+
+    #[test]
+    fn a_new_line_rises_in_and_then_stays() {
+        assert_eq!((line_in(0, true), line_in(LINE_IN_MS, true), line_in(0, false)), (0.0, 1.0, 1.0));
+        assert!(line_in(100, true) > 0.5);
+    }
+
+    #[test]
+    #[ignore = "a picture to look at"]
+    fn picture_music_video() {
+        let mut m = playing();
+        if let Some(s) = m.snap.as_mut() {
+            (s.can_prev, s.can_next) = (false, false);
+            s.title = "How paper lanterns are made, from the first fold to the last".into();
+            s.app_id = "Chrome".into();
+        }
+        m.lyrics_on = false;
+        m.captions = Some(true);
+        m.captioning = Some(Captions::for_a_picture());
+        for (name, said) in [("tab-music-video", "First you fold the paper along its middle, and\nthen each half once more"), ("tab-music-listening", "")] {
+            m.said = said.into();
+            shot::tab_as(name, PanelId::Music, |p, area, hits| {
+                m.art = Some(shot::landscape(p, 320, 320, 1));
+                m.draw(p, area, hits);
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "pictures of pressed buttons to look at"]
+    fn picture_music_pressed() {
+        for (i, a) in [MusicAction::Prev, MusicAction::PlayPause, MusicAction::PlayPause, MusicAction::Next].into_iter().enumerate() {
+            let mut m = playing();
+            m.pressed = Some((a, now_ms().saturating_sub(if i == 2 { 170 } else { 70 })));
+            shot::tab_as(&format!("tab-music-pressed-{i}"), PanelId::Music, |p, area, hits| m.draw(p, area, hits));
+        }
     }
 
     #[test]

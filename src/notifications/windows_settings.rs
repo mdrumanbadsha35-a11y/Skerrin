@@ -48,6 +48,12 @@ pub fn for_app(aumid: &str) -> Allowed {
     allowed(all, number(&key, w!("Enabled")), number(&key, w!("ShowBanner")))
 }
 
+/// Whether notifications are switched off in Windows for all apps. Then none
+/// is even sent, and there is nothing to list.
+pub fn all_off() -> bool {
+    read_number(w!(r"Software\Microsoft\Windows\CurrentVersion\PushNotifications"), w!("ToastEnabled")) == Some(0)
+}
+
 fn number(key: &HSTRING, name: PCWSTR) -> Option<u32> {
     read_number(PCWSTR(key.as_ptr()), name)
 }

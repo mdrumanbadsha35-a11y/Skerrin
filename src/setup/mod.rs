@@ -1,5 +1,5 @@
-//! Setting PixelPerch up on a PC. There is one program: released as
-//! PixelPerch-Setup.exe it opens a window that puts a copy of itself where
+//! Setting Islet up on a PC. There is one program: released as
+//! Islet-Setup.exe it opens a window that puts a copy of itself where
 //! the user wants it; that copy is the app, and can update and remove itself.
 
 pub mod identity;
@@ -94,18 +94,18 @@ mod tests {
     #[test]
     #[cfg_attr(feature = "store", ignore = "the Store sets it up")]
     fn the_download_installs_and_the_copy_is_the_app() {
-        assert_eq!(asked(r"C:\D\PixelPerch-Setup.exe", &[]), Some(Job::Install));
-        assert_eq!(asked(r"C:\D\pixelperch-setup (2).exe", &[]), Some(Job::Install));
-        assert_eq!(asked(r"C:\Setup\pixelperch.exe", &[]), None);
-        assert_eq!(asked(r"C:\P\pixelperch.exe", &["--settings"]), None);
+        assert_eq!(asked(r"C:\D\Islet-Setup.exe", &[]), Some(Job::Install));
+        assert_eq!(asked(r"C:\D\islet-setup (2).exe", &[]), Some(Job::Install));
+        assert_eq!(asked(r"C:\Setup\islet.exe", &[]), None);
+        assert_eq!(asked(r"C:\P\islet.exe", &["--settings"]), None);
     }
 
     #[test]
     #[cfg_attr(feature = "store", ignore = "the Store sets it up")]
     fn folders_must_be_whole_paths() {
-        assert_eq!(asked(r"C:\T\PixelPerch-Setup.exe", &[UPDATE, r"D:\P"]), Some(Job::Update(r"D:\P".into())));
-        assert_eq!(asked(r"C:\T\PixelPerch-Setup.exe", &[UPDATE]), None);
-        assert_eq!(asked(r"C:\T\PixelPerch-Setup.exe", &[UNINSTALL_FROM, "P"]), None);
-        assert_eq!(asked(r"C:\T\PixelPerch-Setup.exe", &[TRUST]), Some(Job::Trust(true)));
+        assert_eq!(asked(r"C:\T\Islet-Setup.exe", &[UPDATE, r"D:\P"]), Some(Job::Update(r"D:\P".into())));
+        assert_eq!(asked(r"C:\T\Islet-Setup.exe", &[UPDATE]), None);
+        assert_eq!(asked(r"C:\T\Islet-Setup.exe", &[UNINSTALL_FROM, "P"]), None);
+        assert_eq!(asked(r"C:\T\Islet-Setup.exe", &[TRUST]), Some(Job::Trust(true)));
     }
 }

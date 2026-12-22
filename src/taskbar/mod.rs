@@ -39,6 +39,7 @@ mod tip;
 pub mod tray;
 mod traybar;
 mod tuck;
+pub mod startmenu;
 pub mod watchdog;
 pub mod winwatch;
 pub mod workarea;
@@ -56,6 +57,7 @@ pub(super) fn pace() -> f32 {
     PACE.with(Cell::get)
 }
 use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Power::{HPOWERNOTIFY, RegisterPowerSettingNotification, UnregisterPowerSettingNotification};
@@ -63,7 +65,7 @@ use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_BATTER
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT, TRACKMOUSEEVENT_FLAGS, TrackMouseEvent, VK_LWIN};
 
 use windows::Win32::UI::WindowsAndMessaging::{
-    DEVICE_NOTIFY_WINDOW_HANDLE, HSHELL_GETMINRECT, HWND_BROADCAST, KillTimer, PBT_POWERSETTINGCHANGE, PostMessageW, RegisterWindowMessageW, SPI_SETWORKAREA, SetTimer, WM_CLOSE, WM_SETTINGCHANGE, WM_LBUTTONUP, WM_MBUTTONUP,
+    DEVICE_NOTIFY_WINDOW_HANDLE, HSHELL_GETMINRECT, HWND_BROADCAST, KillTimer, PBT_POWERSETTINGCHANGE, PostMessageW, RegisterWindowMessageW, SPI_SETWORKAREA, SetTimer, WM_CLOSE, WM_SETTINGCHANGE, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN,
     WM_CAPTURECHANGED, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER,
 };
 
@@ -71,7 +73,7 @@ use windows::core::w;
 
 use crate::config::{BatteryOpens, Config, TaskbarCfg, Theme};
 use crate::controls::system::send_keys;
-use crate::events::{AppEvent, EventSender, WM_APP_ANIM_DONE, WM_APP_APPBAR, WM_APP_NET, WM_APP_NUMBER, WM_APP_PINS, WM_APP_TASKS};
+use crate::events::{AppEvent, EventSender, WM_APP_ANIM_DONE, WM_APP_APPBAR, WM_APP_FRAME, WM_APP_NET, WM_APP_NUMBER, WM_APP_PINS, WM_APP_TASKS};
 use windows::Win32::UI::Shell::ABN_POSCHANGED;
 use crate::layout::RectI;
 use crate::log;
@@ -94,8 +96,6 @@ const TIMER_CLOCK: usize = 1;
 const TIMER_FADE: usize = 2;
 /// After Explorer came back: hides its taskbar again as it finishes starting.
 const TIMER_EXPLORER: usize = 5;
-/// The next frame of the icons growing or shrinking.
-const TIMER_LENS: usize = 7;
 /// A second look at the windows; see `look_again`.
 const TIMER_LOOK: usize = 8;
 /// A work area change the guard held back, tried again (issue #9).
@@ -190,6 +190,8 @@ enum Deferred {
     Notifications(Vec<NotifItem>),
     /// Win and a digit (the app, and whether for a new window).
     Number(usize, bool),
+    /// A VSync dock animation frame beat (`WM_APP_FRAME`).
+    Frame,
 }
 
 thread_local! {
@@ -199,11 +201,20 @@ thread_local! {
     static QUEUE: RefCell<VecDeque<Deferred>> = const { RefCell::new(VecDeque::new()) };
     /// Whether our bar is replacing Windows' (readable while busy).
     static ENABLED: Cell<bool> = const { Cell::new(false) };
+    /// Active recovery marker for the current Real-mode host (readable while busy).
+    static ACTIVE_MARKER: Cell<Option<Marker>> = const { Cell::new(None) };
+    /// True once emergency shutdown restored Windows' taskbar while `HOST` was busy.
+    static EMERGENCY_RESTORED: Cell<bool> = const { Cell::new(false) };
+    /// Re-entrancy guard while `emergency_shutdown` is running.
+    static EMERGENCY_ACTIVE: Cell<bool> = const { Cell::new(false) };
     /// Whether the island is paused, as `App` last said; the dock menu's
     /// "Pause notch" line reads it.
     static PAUSED: Cell<bool> = const { Cell::new(false) };
     /// The shell hook's message id (0 until registered; readable while busy).
     static SHELL_MSG: Cell<u32> = const { Cell::new(0) };
+    /// Snapshot of bar-0 task button screen rects and window->group mapping so
+    /// synchronous `HSHELL_GETMINRECT` can be serviced while `HOST` is busy.
+    static MIN_RECTS: RefCell<buttons::MinRectCache> = RefCell::new(buttons::MinRectCache::default());
     /// The notifications as last reported, for a dock started later.
     static NOTES: RefCell<Vec<NotifItem>> = const { RefCell::new(Vec::new()) };
     /// What Explorer broadcasts when it has made its taskbar.
@@ -223,6 +234,18 @@ enum RightMenu {
     Dock,
 }
 
+/// Where dock `i` of the docks `before` (their keys, in order) is among
+/// those `now`: `None` when it is gone, or never was.
+fn reindex(before: &[isize], now: &[isize], i: usize) -> Option<usize> {
+    let key = before.get(i)?;
+    now.iter().position(|k| k == key)
+}
+
+/// The button a waiting aim timer is for, if its dock is still there.
+fn live_aim(aim: Option<(usize, usize)>, bars: usize) -> Option<(usize, usize)> {
+    aim.filter(|&(b, _)| b < bars)
+}
+
 fn right_menu(hit: Option<BarHit>) -> RightMenu {
     match hit {
         Some(BarHit::Start) => RightMenu::WinX,
@@ -238,6 +261,104 @@ fn is_explorer_news(msg: u32, wp: WPARAM) -> bool {
     (msg != 0 && msg == CREATED_MSG.with(|m| *m))
         || (msg == WM_SETTINGCHANGE && wp.0 as u32 == SPI_SETWORKAREA.0)
         || (msg == WM_APP_APPBAR && wp.0 as u32 == ABN_POSCHANGED)
+}
+
+/// Reconciles `current` (`TaskList::active()`) when a foreground or minimize
+/// WinEvent arrives, returning the updated active task `Option<isize>`.
+///
+/// - If `front` is a tracked, non-minimized task window (and not one of ours),
+///   it becomes active.
+/// - Otherwise (Islet window, popup, overlay, Start/Search, or unrelated
+///   foreground window), preserve `current` unless `current` itself is
+///   genuinely minimized, in which case clear it to `None`.
+fn reconcile_active(
+    current: Option<isize>,
+    current_minimised: bool,
+    front: Option<isize>,
+    front_is_ours: bool,
+    front_is_task: bool,
+    front_minimised: bool,
+) -> Option<isize> {
+    if let Some(h) = front
+        && !front_is_ours
+        && front_is_task
+        && !front_minimised
+    {
+        return Some(h);
+    }
+    if current.is_some() && current_minimised {
+        return None;
+    }
+    current
+}
+
+/// Shared VSync-paced `dt` driver for dock animations on `Host`.
+#[derive(Default)]
+struct DockAnim {
+    /// Active `DwmFlush` beat and the bar HWND it posts `WM_APP_FRAME` to.
+    frames: Option<(isize, crate::ui::glide::Frames)>,
+    /// Timestamp of the previous tick (or animation start).
+    last_tick: Option<Instant>,
+    /// Diagnostic counters for the current animation run (transition-only logging).
+    run_frames: u32,
+    run_repaints: u32,
+}
+
+impl DockAnim {
+    fn start(&mut self, hwnd: isize) {
+        if self.frames.as_ref().is_some_and(|(h, _)| *h == hwnd) {
+            return;
+        }
+        self.frames = Some((hwnd, crate::ui::glide::Frames::start(hwnd, WM_APP_FRAME)));
+        self.last_tick = Some(Instant::now());
+        self.run_frames = 0;
+        self.run_repaints = 0;
+        log::debug(&format!("dockanim: start frames hwnd=0x{:X}", hwnd as usize));
+    }
+
+    fn stop(&mut self) {
+        if self.frames.is_some() {
+            log::debug(&format!("dockanim: stop frames={} repaints={}", self.run_frames, self.run_repaints));
+        }
+        self.frames = None;
+        self.last_tick = None;
+        self.run_frames = 0;
+        self.run_repaints = 0;
+    }
+
+    fn is_running(&self) -> bool {
+        self.frames.is_some()
+    }
+
+    fn take_dt(&mut self, now: Instant) -> f32 {
+        self.last_tick
+            .replace(now)
+            .map_or(1.0 / 60.0, |prev| now.saturating_duration_since(prev).as_secs_f32())
+            .clamp(0.0, bar::MAX_ANIM_DT)
+    }
+
+    fn rebind(&mut self, first_hwnd: Option<isize>) {
+        if self.frames.is_none() {
+            return;
+        }
+        match first_hwnd {
+            Some(h) if self.frames.as_ref().is_some_and(|(old, _)| *old != h) => {
+                self.frames = Some((h, crate::ui::glide::Frames::start(h, WM_APP_FRAME)));
+            }
+            None => self.stop(),
+            _ => {}
+        }
+    }
+
+    fn on_frame_done(&mut self, keep_running: bool) {
+        if keep_running {
+            if let Some((_, f)) = &self.frames {
+                f.done();
+            }
+        } else {
+            self.stop();
+        }
+    }
 }
 
 struct Host {
@@ -281,6 +402,8 @@ struct Host {
     quick_was_open: bool,
     /// Whether Windows' Search was open when its button was pressed.
     search_was_open: bool,
+    /// Start was open when the button went down (that press closed it).
+    start_was_open: bool,
     /// The network as its button last showed it.
     net: Net,
     /// The network's speed, while its popup shows.
@@ -313,11 +436,15 @@ struct Host {
     tip: tip::Tip,
     /// Previews of an app's windows.
     peek: Option<peek::Peek>,
+    /// The previews on their way out.
+    peek_out: Option<peek::Peek>,
     /// Where the pointer was as it came onto the button it is on (screen px).
     aim: Option<(i32, i32)>,
     /// A button crossed on the way to the previews (bar, group): it shows
     /// its own only if the pointer stays on it.
     aim_wait: Option<(usize, usize)>,
+    /// Where the pointer was when that wait began.
+    aim_from: (i32, i32),
     badges: badges::Badges,
     /// The screen (monitor id) each window is on.
     screens: HashMap<isize, String>,
@@ -329,6 +456,8 @@ struct Host {
     over: drop::DragOver,
     /// Win+1 to 9, while ours replaces Windows' taskbar.
     number_keys: Option<numkeys::NumberKeys>,
+    /// Shared VSync-paced animation driver for dock animations.
+    dock_anim: DockAnim,
 }
 
 /// Runs `f` on the host unless it is already running; `None` when busy.
@@ -367,9 +496,16 @@ fn run(job: Deferred) {
         Deferred::Tray => slot.iter_mut().for_each(Host::on_tray_changed),
         Deferred::Explorer => slot.iter_mut().for_each(Host::check_explorer),
         Deferred::Notifications(all) => slot.iter_mut().for_each(|h| h.on_notifications(&all)),
-        Deferred::Number(n, new) => slot.iter_mut().for_each(|h| h.on_number(n, new)),
+        Deferred::Number(n, new) => slot.iter_mut().for_each(|h| {
+            if n == numkeys::WIN_START_SIGNAL {
+                h.toggle_start_active();
+            } else {
+                h.on_number(n, new);
+            }
+        }),
         Deferred::Pins => slot.iter_mut().for_each(Host::on_windows_pins),
         Deferred::Net => slot.iter_mut().for_each(Host::on_net_changed),
+        Deferred::Frame => slot.iter_mut().for_each(Host::on_anim_frame),
     });
 }
 
@@ -444,6 +580,100 @@ pub fn shutdown() {
     run(Deferred::Shutdown);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EmergencyAction {
+    SkipReentrant,
+    SyncShutdown,
+    DeferredAndRestore(Marker),
+    DeferredOnly,
+}
+
+fn plan_emergency_shutdown(
+    emergency_active: bool,
+    busy: bool,
+    real_mode_active: bool,
+    already_restored: bool,
+    marker: Option<Marker>,
+) -> EmergencyAction {
+    if emergency_active {
+        return EmergencyAction::SkipReentrant;
+    }
+    if !busy {
+        return EmergencyAction::SyncShutdown;
+    }
+    if real_mode_active && !already_restored
+        && let Some(m) = marker
+    {
+        EmergencyAction::DeferredAndRestore(m)
+    } else {
+        EmergencyAction::DeferredOnly
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DropRestoreAction {
+    None,
+    FullRestore(Marker),
+    WorkAreaFallbackOnly,
+}
+
+fn plan_drop_restore(is_real: bool, already_restored: bool, marker: Option<Marker>, has_held_workarea: bool) -> DropRestoreAction {
+    if !is_real {
+        return DropRestoreAction::None;
+    }
+    if already_restored {
+        if has_held_workarea { DropRestoreAction::WorkAreaFallbackOnly } else { DropRestoreAction::None }
+    } else {
+        match marker {
+            Some(m) => DropRestoreAction::FullRestore(m),
+            None => DropRestoreAction::None,
+        }
+    }
+}
+
+/// Idempotent synchronous recovery for `WM_ENDSESSION` (`ENDSESSION_CLOSEAPP`).
+/// Runs full `shutdown()` when idle, or restores Windows' taskbar directly
+/// without borrowing `HOST` when `BUSY` is set.
+pub fn emergency_shutdown() {
+    let active = EMERGENCY_ACTIVE.get();
+    let busy = BUSY.get();
+    let real_mode_active = ENABLED.get() || ACTIVE_MARKER.get().is_some();
+    let already_restored = EMERGENCY_RESTORED.get();
+    let marker = if busy && real_mode_active && !already_restored {
+        ACTIVE_MARKER.get().or_else(explorer::read_marker)
+    } else {
+        None
+    };
+    let action = plan_emergency_shutdown(active, busy, real_mode_active, already_restored, marker);
+    if action == EmergencyAction::SkipReentrant {
+        return;
+    }
+    struct ResetActive;
+    impl Drop for ResetActive {
+        fn drop(&mut self) {
+            EMERGENCY_ACTIVE.set(false);
+        }
+    }
+    EMERGENCY_ACTIVE.set(true);
+    let _guard = ResetActive;
+    match action {
+        EmergencyAction::SkipReentrant => {}
+        EmergencyAction::SyncShutdown => {
+            shutdown();
+        }
+        EmergencyAction::DeferredAndRestore(m) => {
+            QUEUE.with_borrow_mut(|q| q.push_back(Deferred::Shutdown));
+            EMERGENCY_RESTORED.set(true);
+            ACTIVE_MARKER.set(None);
+            explorer::disarm_keeper();
+            explorer::restore(&m, &[]);
+        }
+        EmergencyAction::DeferredOnly => {
+            QUEUE.with_borrow_mut(|q| q.push_back(Deferred::Shutdown));
+        }
+    }
+}
+
 /// Whether our bar is replacing Windows' right now (not a preview).
 pub fn enabled() -> bool {
     ENABLED.get()
@@ -457,6 +687,27 @@ pub fn set_paused(paused: bool) {
 /// Whether the island is paused, as `App` last said.
 pub(super) fn paused() -> bool {
     PAUSED.with(|p| p.get())
+}
+
+/// Services synchronous `HSHELL_GETMINRECT` while `BUSY == true` using the
+/// reentrancy-safe `MIN_RECTS` snapshot without borrowing `HOST`.
+fn handle_busy_min_rect(hwnd: HWND, lp: LPARAM) -> Option<LRESULT> {
+    let is_bar = MIN_RECTS.with(|cell| cell.try_borrow().map(|c| c.contains_bar(hwnd.0 as isize)));
+    match is_bar {
+        Ok(false) => return None,
+        Ok(true) => {}
+        Err(_) => {
+            log::debug("restorediag: min_rect(busy_cache) cache borrowed -> LRESULT(0)");
+            return Some(LRESULT(0));
+        }
+    }
+    let res = buttons::apply_min_rect(lp.0, "busy_cache", |w| {
+        MIN_RECTS.with(|cell| match cell.try_borrow() {
+            Ok(cache) => cache.lookup(w),
+            Err(_) => buttons::MinRectLookup::NoBars,
+        })
+    });
+    Some(res)
 }
 
 /// Window procedure hook for every taskbar window.
@@ -475,6 +726,9 @@ pub fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             return Some(LRESULT(0));
         }
         if msg != 0 && msg == SHELL_MSG.get() {
+            if wp.0 as u32 == HSHELL_GETMINRECT {
+                return handle_busy_min_rect(hwnd, lp);
+            }
             QUEUE.with_borrow_mut(|q| q.push_back(Deferred::Shell(wp.0, lp.0)));
             return Some(LRESULT(0));
         }
@@ -490,7 +744,18 @@ pub fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             QUEUE.with_borrow_mut(|q| q.push_back(Deferred::Pins));
             return Some(LRESULT(0));
         }
+        if msg == WM_APP_FRAME {
+            QUEUE.with_borrow_mut(|q| q.push_back(Deferred::Frame));
+            return Some(LRESULT(0));
+        }
         if msg == WM_APP_NUMBER {
+            if wp.0 == numkeys::WIN_START_SIGNAL {
+                log::debug(&format!(
+                    "startdiag: t={}ms WIN_START_SIGNAL queued (BUSY=true) {}",
+                    flyout::diag_tick(),
+                    flyout::diag_fg_summary()
+                ));
+            }
             QUEUE.with_borrow_mut(|q| q.push_back(Deferred::Number(wp.0, lp.0 != 0)));
             return Some(LRESULT(0));
         }
@@ -542,6 +807,7 @@ impl Host {
             battery: crate::controls::system::battery(),
             quick_was_open: false,
             search_was_open: false,
+            start_was_open: false,
             net: net::link(),
             speed: None,
             live: None,
@@ -559,20 +825,24 @@ impl Host {
             tray_view: traybar::TrayView::default(),
             tip: tip::Tip::default(),
             peek: None,
+            peek_out: None,
             aim: None,
             aim_wait: None,
+            aim_from: (0, 0),
             badges: badges::Badges::default(),
             screens: HashMap::new(),
             press: None,
             flyout_press: None,
             over: drop::DragOver::default(),
             number_keys: None,
+            dock_anim: DockAnim::default(),
         };
         if mode == Mode::Real {
             // The watchdog first: from the moment Windows' bar is hidden,
             // something outside this process can put it back.
             h.watchdog = watchdog::spawn().map_err(|e| log::debug(&format!("taskbar: {e}"))).ok();
             h.marker = explorer::hide().map_err(|e| log::debug(&format!("taskbar: {e}"))).ok();
+            ACTIVE_MARKER.set(h.marker);
             // Only with a marker: without one nothing could bring it back.
             h.keeper = h.marker.and_then(|_| explorer::Keeper::start());
         }
@@ -590,6 +860,7 @@ impl Host {
         }
         h.tasks.set_active(winwatch::foreground());
         log::debug(&format!("taskbar: watching windows, {} buttons", h.tasks.groups().len()));
+        h.log_task_groups("startup");
         // A preview shows the real icons too: everything still reaches
         // Windows' own bar.
         h.start_tray();
@@ -624,7 +895,7 @@ impl Host {
     fn place_tray(&self) {
         let primary = self.bars.iter().find(|b| b.monitor.primary).or(self.bars.first());
         if let (Some(t), Some(b)) = (&self.tray, primary) {
-            t.set_frame(b.rect);
+            t.set_frame(b.on_screen());
         }
     }
 
@@ -703,6 +974,12 @@ impl Host {
             // The marker on disk still says what to put back.
             if self.mode == Mode::Real {
                 let hidden = explorer::hide().map_err(|e| log::debug(&format!("taskbar: {e}"))).ok();
+                if hidden.is_some() && self.marker.is_none() {
+                    self.marker = hidden;
+                }
+                if let Some(m) = self.marker.or(hidden) {
+                    ACTIVE_MARKER.set(Some(m));
+                }
                 self.keeper = hidden.and_then(|_| explorer::Keeper::start());
             }
             if let Some(t) = &self.tray {
@@ -788,13 +1065,30 @@ impl Host {
         }
     }
 
+    /// Publishes the latest bar-0 button screen rects and window group map so
+    /// synchronous `HSHELL_GETMINRECT` calls can be answered while `BUSY` is set.
+    fn sync_min_rect_cache(&self) {
+        let cache = self.build_min_rect_cache();
+        MIN_RECTS.with(|c| {
+            if let Ok(mut slot) = c.try_borrow_mut() {
+                *slot = cache;
+            }
+        });
+    }
+
     /// Draws dock `i`; one that is tucked away is drawn when it comes out.
     pub(super) fn redraw(&mut self, i: usize) {
-        if self.bars[i].hiding.place() != Place::Out {
+        if self.bars.get(i).is_none_or(|b| b.hiding.place() != Place::Out) {
             return;
         }
         let scene = self.scene(i);
         self.bars[i].draw(&self.dev, &self.text, &self.theme, scene);
+        if i == 0 {
+            self.sync_min_rect_cache();
+        }
+        if self.bars[i].has_animations() {
+            self.start_dock_anim();
+        }
         if self.main_bar() == Some(i) {
             self.publish_tray_rects_for(Some(i));
         }
@@ -803,6 +1097,9 @@ impl Host {
     fn redraw_all(&mut self) {
         for i in 0..self.bars.len() {
             self.redraw(i);
+        }
+        if self.bars.first().is_none_or(|b| b.hiding.place() != Place::Out) {
+            self.sync_min_rect_cache();
         }
     }
 
@@ -906,12 +1203,57 @@ impl Host {
         self.keep_search_clear();
         // Also called as the front window moves: the rest is only for a new one.
         let front = winwatch::foreground();
+        // Reconcile `TaskList::active()` on every foreground/minimize WinEvent
+        // so title-bar minimize/restore updates focus animations even when
+        // `HSHELL_WINDOWACTIVATED` is delayed or omitted.
+        let current = self.tasks.active();
+        let front_is_ours = front.is_some_and(|h| self.is_ours(h));
+        let front_is_task = !front_is_ours && front.is_some_and(|h| self.tasks.window(h).is_some());
+        let front_minimised = front_is_task && front.is_some_and(winwatch::is_minimised);
+        let current_minimised = match current {
+            Some(a) if Some(a) == front => front_minimised || (!front_is_task && winwatch::is_minimised(a)),
+            Some(a) => winwatch::is_minimised(a),
+            None => false,
+        };
+        let next_active = reconcile_active(current, current_minimised, front, front_is_ours, front_is_task, front_minimised);
+        if next_active != current {
+            self.update_tasks(|t| t.set_active(next_active));
+            if next_active.is_some() {
+                self.saw_active();
+            }
+        }
         if front != self.front {
+            let prev_front = self.front;
+            log::debug(&format!(
+                "startdiag: t={}ms on_foreground prev={prev_front:?} new={front:?} start_open={} fading={} {}",
+                flyout::diag_tick(),
+                self.flyout.as_ref().is_some_and(|f| f.is_start()),
+                self.fading.len(),
+                flyout::diag_fg_summary()
+            ));
             self.front = front;
+            let open_kind = self.flyout.as_ref().map(|f| &f.flyout.kind);
+            let new_is_ours = front.is_some_and(|h| self.is_ours(h));
+            if should_close_start_on_foreground(open_kind, front, new_is_ours) {
+                log::debug(&format!(
+                    "startdiag: t={}ms on_foreground -> close_flyout {}",
+                    flyout::diag_tick(),
+                    flyout::diag_fg_summary()
+                ));
+                self.close_flyout();
+            }
             self.bars.iter().for_each(Bar::raise_strip);
             self.recheck_tray_settings();
             // Each app can keep its own language.
             self.refresh_lang();
+        } else if !self.fading.is_empty() {
+            log::debug(&format!(
+                "startdiag: t={}ms on_foreground (unchanged front={front:?}) start_open={} fading={} {}",
+                flyout::diag_tick(),
+                self.flyout.as_ref().is_some_and(|f| f.is_start()),
+                self.fading.len(),
+                flyout::diag_fg_summary()
+            ));
         }
     }
 
@@ -932,6 +1274,7 @@ impl Host {
         let all = monitors::enumerate();
         let wanted = geometry::wanted_monitors(&all, self.cfg.monitors);
         let ids: Vec<String> = self.bars.iter().map(|b| b.monitor.id.clone()).collect();
+        let before = self.bar_keys();
         let (create, remove) = geometry::reconcile(&ids, &wanted);
         self.bars.retain(|b| !remove.contains(&b.monitor.id));
         for b in &mut self.bars {
@@ -943,12 +1286,16 @@ impl Host {
             }
         }
         self.add_bars(create);
+        // Docks went or came: whatever names one by its place in the list is
+        // followed to where it is now, or let go if it is gone.
+        self.rebind_bars(&before, &self.bar_keys());
         self.keep_space();
         self.hover = None;
         // New scales need new icons, and a flyout may hang from a gone bar.
         self.icons.clear();
         self.flyout = None;
         self.peek = None;
+        self.peek_out = None;
         self.fading.clear();
         self.redraw_all();
         self.refresh_hiding();
@@ -1048,7 +1395,8 @@ impl Host {
     }
 
     /// The pointer is at `at` (px along dock `i`), or has left it: the icons
-    /// grow or shrink.
+    /// grow or shrink. Moving along the dock draws nothing by itself: how large
+    /// an icon is depends on which one is under the pointer, not on where.
     fn move_lens(&mut self, i: usize, at: Option<i32>) {
         let b = &mut self.bars[i];
         if b.hiding.place() != Place::Out {
@@ -1064,31 +1412,122 @@ impl Host {
         let turned = next.on != b.lens.on;
         b.lens = next;
         if turned {
-            unsafe {
-                SetTimer(Some(b.hwnd), TIMER_LENS, lens::FRAME_MS, None);
-            }
             // Come in over a gap between buttons, no part armed the leave
             // message: without it the dock stayed swollen against the
             // windows above it (#37) and kept a stale highlight.
             if next.on {
                 track_leave(b.hwnd, TME_LEAVE);
             }
-        } else if next.step(self.cfg.speed.pace()).is_none() {
-            // Still coming in, the timer paints it.
-            self.bars[i].repaint(&self.dev, &self.text, &self.theme);
+            self.start_dock_anim();
         }
     }
 
-    fn on_lens_timer(&mut self, i: usize) {
-        let out = self.bars[i].hiding.place() == Place::Out;
-        match self.bars[i].lens.step(self.cfg.speed.pace()).filter(|_| out) {
-            Some(l) => {
-                self.bars[i].lens = l;
-                self.bars[i].draw_lens(&self.dev, &self.text, &self.theme);
+    /// Starts the shared VSync dock animation driver if any visible bar has
+    /// active animations. When Windows animations are disabled (reduced motion),
+    /// snaps immediately to target and repaints once without starting a loop.
+    fn start_dock_anim(&mut self) {
+        let any_pending = self.peek_moves() || self.bars.iter().any(|b| b.hiding.place() == Place::Out && b.has_animations());
+        if !any_pending {
+            log::debug(&format!(
+                "dockanim: start_dock_anim skipped (any_pending=false bars={} zoom_cfg={} anim_on={})",
+                self.bars.len(),
+                self.cfg.zoom,
+                crate::ui::hover::animations_on()
+            ));
+            return;
+        }
+        if !crate::ui::hover::animations_on() {
+            let pace = self.cfg.speed.pace();
+            self.step_peek(0.0, pace, false);
+            let mut repainted = 0u32;
+            for b in &mut self.bars {
+                if b.hiding.place() != Place::Out {
+                    continue;
+                }
+                let step = b.step_animations(0.0, pace, false);
+                if step.changed {
+                    b.draw_lens(&self.dev, &self.text, &self.theme);
+                    repainted += 1;
+                }
             }
-            None => unsafe {
-                let _ = KillTimer(Some(self.bars[i].hwnd), TIMER_LENS);
-            },
+            log::debug(&format!("dockanim: snapped (animations_on=false pace={pace} repainted={repainted})"));
+            self.dock_anim.stop();
+            return;
+        }
+        if let Some(first) = self.bars.first() {
+            self.dock_anim.start(first.hwnd.0 as isize);
+        }
+    }
+
+    /// Advances all active dock animations on the shared VSync beat and stops
+    /// the driver as soon as every bar has converged.
+    fn on_anim_frame(&mut self) {
+        if !self.dock_anim.is_running() && !self.peek_moves() && !self.bars.iter().any(|b| b.hiding.place() == Place::Out && b.has_animations()) {
+            return;
+        }
+        let dt = self.dock_anim.take_dt(Instant::now());
+        let pace = self.cfg.speed.pace();
+        let animate = crate::ui::hover::animations_on();
+        self.dock_anim.run_frames = self.dock_anim.run_frames.saturating_add(1);
+        let mut any_changed = false;
+        let mut any_active = self.step_peek(dt, pace, animate);
+        let mut landed = Vec::new();
+        for (i, b) in self.bars.iter_mut().enumerate() {
+            if b.hiding.place() != Place::Out {
+                continue;
+            }
+            let was_widening = b.widening();
+            let step = b.step_animations(dt, pace, animate);
+            if was_widening && !b.widening() {
+                landed.push(i);
+            }
+            if step.changed {
+                b.draw_lens(&self.dev, &self.text, &self.theme);
+                any_changed = true;
+                self.dock_anim.run_repaints = self.dock_anim.run_repaints.saturating_add(1);
+            }
+            any_active |= step.active;
+        }
+        if self.dock_anim.run_frames == 1 {
+            let lens_s = self.bars.first().map_or(0.0, |b| b.lens.strength);
+            log::debug(&format!(
+                "dockanim: frame#1 dt={:.4}s pace={pace} animate={animate} changed={any_changed} active={any_active} lens_s={lens_s:.3}",
+                dt
+            ));
+        }
+        self.dock_anim.on_frame_done(any_active);
+        // The highlight and what others know of the buttons' places follow.
+        for i in landed {
+            self.redraw(i);
+        }
+    }
+
+    /// Temporary diagnostic dump of current task groups and member window identities.
+    fn log_task_groups(&self, reason: &str) {
+        let groups = self.tasks.groups();
+        log::debug(&format!("groupdiag: --- {reason} ({} groups) ---", groups.len()));
+        for (idx, g) in groups.iter().enumerate() {
+            log::debug(&format!(
+                "groupdiag: [group #{idx}] key={:?} pinned={} windows={}",
+                g.key,
+                g.pin.is_some(),
+                g.windows.len()
+            ));
+            for &hwnd in &g.windows {
+                match self.tasks.window(hwnd) {
+                    Some(w) => {
+                        let aumid = w.aumid.as_deref().filter(|s| !s.is_empty()).unwrap_or("<none>");
+                        let exe = if w.exe.is_empty() { "<empty>" } else { w.exe.as_str() };
+                        log::debug(&format!(
+                            "groupdiag:   |- hwnd=0x{:X} exe={:?} aumid={:?}",
+                            hwnd as usize, exe, aumid
+                        ));
+                    }
+                    None => {
+                        log::debug(&format!("groupdiag:   |- hwnd=0x{:X} <missing from TaskList>", hwnd as usize));
+                    }
+                }
+            }
         }
     }
 
@@ -1097,7 +1536,11 @@ impl Host {
     fn update_tasks(&mut self, f: impl FnOnce(&mut TaskList) -> bool) {
         let (groups, active) = (self.tasks.groups().to_vec(), self.tasks.active());
         if f(&mut self.tasks) && (self.tasks.groups() != groups.as_slice() || self.tasks.active() != active) {
+            let groups_changed = self.tasks.groups() != groups.as_slice();
             log::debug(&format!("taskbar: {} buttons", self.tasks.groups().len()));
+            if groups_changed {
+                self.log_task_groups("groups_changed");
+            }
             self.redraw_all();
             self.refresh_flyout();
             self.refresh_peek();
@@ -1180,6 +1623,52 @@ impl Host {
         }
     }
 
+    /// Each dock's raw HWND, in order: what tells one from another once the
+    /// list changes.
+    fn bar_keys(&self) -> Vec<isize> {
+        self.bars.iter().map(|b| b.hwnd.0 as isize).collect()
+    }
+
+    /// Brings what refers to a dock by its index (`before`: the docks' keys
+    /// as it was made) in step with the docks now (`now`). A reference to a
+    /// dock that is gone is dropped, so a late timer or mouse message can't
+    /// index one that isn't there (a panic aborts the process).
+    fn rebind_bars(&mut self, before: &[isize], now: &[isize]) {
+        self.aim_wait = self.aim_wait.and_then(|(b, g)| reindex(before, now, b).map(|b| (b, g)));
+        self.last_close = self.last_close.take().and_then(|(k, b, t)| reindex(before, now, b).map(|b| (k, b, t)));
+        self.press = self.press.take().and_then(|mut p| {
+            p.bar = reindex(before, now, p.bar)?;
+            Some(p)
+        });
+        // A press on the "^" flyout and the flyout itself go below.
+        self.flyout_press = None;
+        if let Some(mut sp) = self.speed.take() {
+            // Its timer went with its dock's window when that is gone.
+            match reindex(before, now, sp.bar) {
+                Some(b) => {
+                    sp.bar = b;
+                    self.speed = Some(sp);
+                }
+                None => self.tip.hide(),
+            }
+        }
+        // Timers that sat on the first dock, if another is first now.
+        if before.first() != now.first() {
+            self.dock_anim.rebind(self.bars.first().map(|b| b.hwnd.0 as isize));
+            self.look_again();
+            if let Some(b) = self.bars.first() {
+                unsafe {
+                    if self.explorer_looks > 0 {
+                        SetTimer(Some(b.hwnd), TIMER_EXPLORER, EXPLORER_MS, None);
+                    }
+                    if self.dead_looks > 0 {
+                        SetTimer(Some(b.hwnd), TIMER_DEAD, DEAD_MS, None);
+                    }
+                }
+            }
+        }
+    }
+
     fn bar_index(&self, hwnd: HWND) -> Option<usize> {
         self.bars.iter().position(|b| b.hwnd == hwnd)
     }
@@ -1210,6 +1699,16 @@ impl Host {
             self.check_explorer();
             return Some(LRESULT(0));
         }
+        // The dock never takes the focus, so an open Start doesn't lose it
+        // to a click here and has to be told.
+        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+            let (x, y) = point(lp);
+            let start_open = self.flyout.as_ref().is_some_and(|f| f.is_start());
+            self.start_was_open = start_open;
+            if press_closes_start(start_open, msg == WM_LBUTTONDOWN, self.bars[i].hit(x, y)) {
+                self.close_flyout();
+            }
+        }
         // A click leaves the previews to what it opens.
         if matches!(msg, WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP) {
             self.close_peek();
@@ -1217,8 +1716,12 @@ impl Host {
         match msg {
             WM_TIMER if wp.0 == peekbar::TIMER_PEEK => self.on_peek_timer(i),
             WM_TIMER if wp.0 == peekbar::TIMER_AIM => self.on_aim_timer(i),
-            WM_TIMER if wp.0 == TIMER_LENS => self.on_lens_timer(i),
-            WM_APP_NUMBER => self.on_number(wp.0, lp.0 != 0),
+            WM_APP_FRAME => self.on_anim_frame(),
+            WM_APP_NUMBER if wp.0 == numkeys::WIN_START_SIGNAL => {
+                self.toggle_start_active();
+            }
+WM_APP_NUMBER => self.on_number(wp.0, lp.0 != 0),
+            
             WM_APP_PINS => self.on_windows_pins(),
             WM_APP_NET => self.on_net_changed(),
             WM_TIMER if wp.0 == TIMER_NET => self.on_speed_timer(),
@@ -1280,11 +1783,12 @@ impl Host {
                 self.tip.hide();
                 let (x, y) = point(lp);
                 match self.bars[i].hit(x, y) {
+                    Some(BarHit::Start) => self.toggle_start(i),
                     Some(BarHit::Tray(k)) => self.click_tray(i, k, msg),
                     Some(BarHit::Chevron) => self.toggle_overflow(i),
-                    Some(h @ BarHit::Task(g)) => {
-                        let anchor = self.bars[i].part_on_screen(h);
-                        self.click_task(i, g, anchor);
+                    Some(BarHit::Task(g)) => {
+                        let start_was_open = std::mem::take(&mut self.start_was_open);
+                        self.click_task(i, g, start_was_open);
                     }
                     Some(BarHit::More) => self.more_menu(i),
                     Some(BarHit::Lang) => self.lang_menu(i),
@@ -1339,8 +1843,27 @@ impl Host {
             track_leave(self.bars[i].hwnd, TME_HOVER | TME_LEAVE);
         }
         self.bars[i].show_hover(part, &self.theme);
+        log::debug(&format!(
+            "dockanim: set_hover bar={i} part={part:?} zoom_cfg={} place={:?} lens_on={} lens_s={:.2} has_anim={} anim_on={}",
+            self.cfg.zoom,
+            self.bars[i].hiding.place(),
+            self.bars[i].lens.on,
+            self.bars[i].lens.strength,
+            self.bars[i].has_animations(),
+            crate::ui::hover::animations_on()
+        ));
+        if self.cfg.zoom {
+            self.start_dock_anim();
+        }
         self.peek_follows(i, part);
     }
+}
+
+/// Whether pressing a mouse button on the dock closes an open Start. Its own
+/// button does so when a left click ends, so a click there doesn't close it
+/// and open it again.
+fn press_closes_start(start_open: bool, left: bool, hit: Option<BarHit>) -> bool {
+    start_open && !(left && hit == Some(BarHit::Start))
 }
 
 /// Asks Windows for `WM_MOUSELEAVE` (and `WM_MOUSEHOVER` with `TME_HOVER`)
@@ -1380,6 +1903,11 @@ fn mic_muted() -> Option<bool> {
     crate::controls::audio::Audio::new().ok()?.mic_muted()
 }
 
+/// Whether an external foreground change should dismiss an open custom Start Menu.
+fn should_close_start_on_foreground(open_flyout: Option<&flyout::FlyoutKind>, new_front: Option<isize>, is_ours: bool) -> bool {
+    matches!(open_flyout, Some(flyout::FlyoutKind::Start)) && new_front.is_some() && !is_ours
+}
+
 /// The keyboard language to show: `None` when off or with only one.
 fn shown_lang(on: bool) -> Option<lang::LangLabel> {
     lang::worth_showing(on, lang::layouts()).then(lang::current).flatten()
@@ -1390,7 +1918,7 @@ fn click(h: BarHit, tx: &EventSender, battery: BatteryOpens, quick_was_open: boo
     match h {
         BarHit::Start => send_keys(&[win]),
         BarHit::Search => winwatch::open_search(),
-        BarHit::Clock => send_keys(&[win, u16::from(b'N')]),
+        BarHit::Clock => tx.send(AppEvent::OpenCalendar),
         BarHit::Desktop => send_keys(&[win, u16::from(b'D')]),
         BarHit::Mic => crate::controls::system::open(tray::MIC_SETTINGS),
         BarHit::Battery | BarHit::Quick | BarHit::Sound => match battery {
@@ -1410,6 +1938,7 @@ impl Drop for Host {
         self.tray = None;
         self.tip.hide();
         self.peek = None;
+        self.peek_out = None;
         self.flyout = None;
         self.fading.clear();
         self.unwatch_power();
@@ -1417,13 +1946,27 @@ impl Drop for Host {
             winwatch::stop(HWND(w as *mut _));
             SHELL_MSG.set(0);
         }
+        self.dock_anim.stop();
         self.bars.clear();
+        MIN_RECTS.with(|c| {
+            if let Ok(mut slot) = c.try_borrow_mut() {
+                *slot = buttons::MinRectCache::default();
+            }
+        });
         self.keeper = None;
         self.tx.send(AppEvent::WorkArea);
-        if self.mode == Mode::Real
-            && let Some(m) = self.marker.take().or_else(explorer::read_marker)
-        {
-            explorer::restore(&m, &self.held);
+        ACTIVE_MARKER.set(None);
+        let already_restored = EMERGENCY_RESTORED.replace(false);
+        let marker = if self.mode == Mode::Real && !already_restored {
+            self.marker.take().or_else(explorer::read_marker)
+        } else {
+            self.marker.take();
+            None
+        };
+        match plan_drop_restore(self.mode == Mode::Real, already_restored, marker, !self.held.is_empty()) {
+            DropRestoreAction::FullRestore(m) => explorer::restore(&m, &self.held),
+            DropRestoreAction::WorkAreaFallbackOnly => workarea::give_back(&self.held, &[]),
+            DropRestoreAction::None => {}
         }
         self.watchdog = None;
     }
@@ -1432,6 +1975,68 @@ impl Drop for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_anywhere_on_the_dock_closes_start_but_its_own_button_does_so_itself() {
+        // The empty dock, an app, the clock: closed at once.
+        for hit in [None, Some(BarHit::Task(0)), Some(BarHit::Net), Some(BarHit::Search)] {
+            assert!(press_closes_start(true, true, hit), "{hit:?}");
+            assert!(!press_closes_start(false, true, hit), "nothing open");
+        }
+        assert!(!press_closes_start(true, true, Some(BarHit::Start)), "or the release would open it again");
+        // A right click there opens Windows' quick links instead.
+        assert!(press_closes_start(true, false, Some(BarHit::Start)));
+    }
+
+    #[test]
+    fn removing_monitor_0_moves_the_others_up_and_drops_its_own() {
+        let (before, now) = ([10, 20, 30], [20, 30]);
+        assert_eq!(reindex(&before, &now, 0), None);
+        assert_eq!(reindex(&before, &now, 1), Some(0));
+        assert_eq!(reindex(&before, &now, 2), Some(1));
+    }
+
+    #[test]
+    fn the_dock_that_was_targeted_is_let_go_when_it_goes_and_followed_when_it_stays() {
+        let (before, now) = ([10, 20], [10]);
+        assert_eq!(reindex(&before, &now, 1), None, "removed");
+        assert_eq!(reindex(&before, &now, 0), Some(0), "kept");
+        // A new dock arriving doesn't shift the ones that were there.
+        assert_eq!(reindex(&[10, 20], &[10, 20, 30], 1), Some(1));
+    }
+
+    #[test]
+    fn with_every_monitor_gone_nothing_is_referred_to() {
+        for i in 0..3 {
+            assert_eq!(reindex(&[10, 20, 30], &[], i), None);
+        }
+        assert_eq!(live_aim(Some((0, 2)), 0), None);
+        // And from nothing to something, nothing was referred to either.
+        assert_eq!(reindex(&[], &[10], 0), None);
+    }
+
+    #[test]
+    fn a_stale_aim_timer_finds_no_dock_that_is_not_there() {
+        assert_eq!(live_aim(Some((1, 4)), 2), Some((1, 4)));
+        assert_eq!(live_aim(Some((2, 4)), 2), None, "its dock was removed meanwhile");
+        assert_eq!(live_aim(None, 2), None);
+    }
+
+    #[test]
+    fn rapid_display_changes_follow_a_dock_through_each_and_never_point_past_the_end() {
+        // A dock (key 30) at index 2: monitors come and go several times.
+        let steps: [&[isize]; 5] = [&[10, 20, 30], &[20, 30], &[], &[30], &[30, 40]];
+        let mut at = Some(2usize);
+        let mut keys: &[isize] = steps[0];
+        for next in &steps[1..] {
+            at = at.and_then(|i| reindex(keys, next, i));
+            assert!(at.is_none_or(|i| i < next.len()));
+            keys = next;
+        }
+        // It was gone at the empty step; a dock with the same key coming
+        // back later is a new dock, not the one the timer was for.
+        assert_eq!(at, None);
+    }
 
     /// A preview dock goes from edge to edge in every shape (#108). A crash
     /// ends the test run. Run: cargo test live_the_dock_changes_edges -- --ignored
@@ -1474,8 +2079,74 @@ mod tests {
     }
 
     #[test]
+    fn reconcile_active_handles_minimize_restore_popups_and_steady_state() {
+        // 1. Active task minimized with no task in front (desktop / None) -> clears to None.
+        assert_eq!(reconcile_active(Some(10), true, None, false, false, false), None);
+        assert_eq!(reconcile_active(Some(10), true, Some(99), false, false, false), None);
+
+        // 2. Active task minimized while still reported as front -> clears to None.
+        assert_eq!(reconcile_active(Some(10), true, Some(10), false, true, true), None);
+
+        // 3. Another tracked non-minimized task becomes foreground -> switches to Some(other).
+        assert_eq!(reconcile_active(Some(10), true, Some(20), false, true, false), Some(20));
+        assert_eq!(reconcile_active(Some(10), false, Some(20), false, true, false), Some(20));
+
+        // 4. Minimized task restored to foreground -> sets Some(restored).
+        assert_eq!(reconcile_active(None, false, Some(10), false, true, false), Some(10));
+
+        // 5. Islet-owned window takes foreground while active task is not minimized -> preserves current.
+        assert_eq!(reconcile_active(Some(10), false, Some(500), true, false, false), Some(10));
+        assert_eq!(reconcile_active(Some(10), false, Some(500), true, true, false), Some(10));
+
+        // 6. Unrelated popup / overlay / non-task window takes foreground while active task is not minimized -> preserves current.
+        assert_eq!(reconcile_active(Some(10), false, Some(777), false, false, false), Some(10));
+
+        // 7. Unchanged active non-minimized task (e.g. LOCATIONCHANGE during drag) -> returns current unchanged.
+        assert_eq!(reconcile_active(Some(10), false, Some(10), false, true, false), Some(10));
+
+        // 8. When current == None and a tracked non-minimized application becomes foreground -> becomes active.
+        assert_eq!(reconcile_active(None, false, Some(30), false, true, false), Some(30));
+    }
+
+    #[test]
+    fn external_foreground_change_closes_only_open_start_flyout() {
+        let start = flyout::FlyoutKind::Start;
+        // Start open + external window becomes foreground -> close.
+        assert!(should_close_start_on_foreground(Some(&start), Some(42), false));
+        // Start open + Islet-owned window becomes foreground -> keep open.
+        assert!(!should_close_start_on_foreground(Some(&start), Some(42), true));
+        // Start open + no foreground window -> keep open.
+        assert!(!should_close_start_on_foreground(Some(&start), None, false));
+        // Start not open -> do not close.
+        assert!(!should_close_start_on_foreground(None, Some(42), false));
+        // Other flyout types -> do not close.
+        assert!(!should_close_start_on_foreground(Some(&flyout::FlyoutKind::TrayOverflow), Some(42), false));
+        assert!(!should_close_start_on_foreground(Some(&flyout::FlyoutKind::Windows("app".into())), Some(42), false));
+        assert!(!should_close_start_on_foreground(Some(&flyout::FlyoutKind::Menu(flyout::MenuOf::Dock)), Some(42), false));
+    }
+
+    #[test]
+    fn dock_anim_clamps_dt_and_resets_on_stop() {
+        let mut anim = DockAnim::default();
+        let t0 = Instant::now();
+        // First tick without a prior timestamp falls back to 1/60s.
+        let dt0 = anim.take_dt(t0);
+        assert!((dt0 - 1.0 / 60.0).abs() < 1e-5);
+        // Normal 10 ms tick is preserved.
+        let dt1 = anim.take_dt(t0 + std::time::Duration::from_millis(10));
+        assert!((dt1 - 0.010).abs() < 1e-4);
+        // Large stall is clamped to MAX_ANIM_DT.
+        let dt2 = anim.take_dt(t0 + std::time::Duration::from_secs(2));
+        assert_eq!(dt2, bar::MAX_ANIM_DT);
+        // Stopping clears last_tick so the next animation starts fresh.
+        anim.stop();
+        assert!(anim.last_tick.is_none());
+        assert!(!anim.is_running());
+    }
+
+    #[test]
     fn the_dock_timers_never_share_an_id() {
-        let ids = [TIMER_CLOCK, TIMER_FADE, TIMER_EXPLORER, TIMER_LENS, TIMER_LOOK, TIMER_SPACE, TIMER_DEAD, TIMER_LANG, TIMER_NET, TIMER_LANG_WATCH, TIMER_NET_LIVE];
+        let ids = [TIMER_CLOCK, TIMER_FADE, TIMER_EXPLORER, TIMER_LOOK, TIMER_SPACE, TIMER_DEAD, TIMER_LANG, TIMER_NET, TIMER_LANG_WATCH, TIMER_NET_LIVE];
         let mut seen = std::collections::HashSet::new();
         assert!(ids.iter().all(|i| seen.insert(*i)), "{ids:?}");
         // Win+Space changes it without a reliable word from Windows (#37),
@@ -1534,5 +2205,214 @@ mod tests {
         assert!(!same_bars(&base, &TaskbarCfg { edge: crate::config::BarEdge::Left, ..base.clone() }));
         // Turning auto-hide on or off moves windows, not the docks.
         assert!(same_bars(&base, &TaskbarCfg { autohide: false, ..base.clone() }));
+    }
+
+    #[test]
+    fn emergency_shutdown_plans_for_idle_busy_reentrant_duplicate_and_preview() {
+        let m = Marker { autohide_was: false };
+
+        // Idle (BUSY=false): runs full synchronous shutdown.
+        assert_eq!(plan_emergency_shutdown(false, false, true, false, Some(m)), EmergencyAction::SyncShutdown);
+        assert_eq!(plan_emergency_shutdown(false, false, false, false, None), EmergencyAction::SyncShutdown);
+
+        // Busy (BUSY=true) in Real mode with marker: defers Host drop and restores synchronously.
+        assert_eq!(plan_emergency_shutdown(false, true, true, false, Some(m)), EmergencyAction::DeferredAndRestore(m));
+
+        // Re-entrant call while emergency_shutdown is already executing: skipped.
+        assert_eq!(plan_emergency_shutdown(true, false, true, false, Some(m)), EmergencyAction::SkipReentrant);
+        assert_eq!(plan_emergency_shutdown(true, true, true, false, Some(m)), EmergencyAction::SkipReentrant);
+
+        // Duplicate call after emergency restoration already occurred: defers only, never restores twice.
+        assert_eq!(plan_emergency_shutdown(false, true, true, true, Some(m)), EmergencyAction::DeferredOnly);
+
+        // Preview mode or dock disabled (real_mode_active=false): defers only, never touches Explorer.
+        assert_eq!(plan_emergency_shutdown(false, true, false, false, Some(m)), EmergencyAction::DeferredOnly);
+        assert_eq!(plan_emergency_shutdown(false, true, false, false, None), EmergencyAction::DeferredOnly);
+    }
+
+    #[test]
+    fn host_drop_avoids_duplicate_restore_while_preserving_workarea_cleanup() {
+        let m = Marker { autohide_was: true };
+
+        // Normal Real-mode drop: full restore.
+        assert_eq!(plan_drop_restore(true, false, Some(m), true), DropRestoreAction::FullRestore(m));
+        assert_eq!(plan_drop_restore(true, false, Some(m), false), DropRestoreAction::FullRestore(m));
+
+        // After emergency restore already ran: skip duplicate Explorer restore,
+        // but still free fallback work-area strips if any were held.
+        assert_eq!(plan_drop_restore(true, true, Some(m), true), DropRestoreAction::WorkAreaFallbackOnly);
+        assert_eq!(plan_drop_restore(true, true, Some(m), false), DropRestoreAction::None);
+
+        // Preview mode: never restores.
+        assert_eq!(plan_drop_restore(false, false, Some(m), true), DropRestoreAction::None);
+        assert_eq!(plan_drop_restore(false, true, Some(m), true), DropRestoreAction::None);
+    }
+
+    #[test]
+    fn emergency_shutdown_while_busy_queues_shutdown_without_borrowing_host() {
+        // Simulates BUSY=true with Preview/disabled (real_mode_active=false) so no
+        // live Explorer call occurs, verifying no RefCell panic and Deferred::Shutdown queued.
+        BUSY.set(true);
+        ENABLED.set(false);
+        ACTIVE_MARKER.set(None);
+        EMERGENCY_RESTORED.set(false);
+        EMERGENCY_ACTIVE.set(false);
+        QUEUE.with_borrow_mut(|q| q.clear());
+
+        emergency_shutdown();
+
+        let queued_shutdown = QUEUE.with_borrow(|q| matches!(q.back(), Some(Deferred::Shutdown)));
+        let active_reset = !EMERGENCY_ACTIVE.get();
+        QUEUE.with_borrow_mut(|q| q.clear());
+        BUSY.set(false);
+
+        assert!(queued_shutdown);
+        assert!(active_reset);
+    }
+
+    #[test]
+    fn busy_route_services_hshell_getminrect_synchronously_without_deferring() {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::{HSHELL_WINDOWACTIVATED, SHELLHOOKINFO};
+
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                BUSY.set(false);
+                SHELL_MSG.set(0);
+                QUEUE.with_borrow_mut(|q| q.clear());
+                MIN_RECTS.with(|c| *c.borrow_mut() = buttons::MinRectCache::default());
+            }
+        }
+        let _cleanup = Cleanup;
+
+        const TEST_SHELL_MSG: u32 = 0xC123;
+        let bar_hwnd = HWND(0x1000 as *mut _);
+        let other_hwnd = HWND(0x5555 as *mut _);
+        let r0 = RectI { left: 100, top: 1030, right: 148, bottom: 1078 };
+        let r1 = RectI { left: 156, top: 1030, right: 204, bottom: 1078 };
+        let r_more = RectI { left: 900, top: 1030, right: 940, bottom: 1078 };
+
+        let mut window_groups = HashMap::new();
+        window_groups.insert(0x2001, 1);
+        window_groups.insert(0x2002, 4); // overflows shown_tasks=2 -> BarHit::More
+        MIN_RECTS.with(|c| {
+            *c.borrow_mut() = buttons::MinRectCache {
+                bar_hwnds: vec![bar_hwnd.0 as isize],
+                monitor_id: Some("mon0".to_owned()),
+                shown_tasks: 2,
+                task_rects: vec![Some(r0), Some(r1)],
+                more_rect: Some(r_more),
+                window_groups,
+            };
+        });
+        SHELL_MSG.set(TEST_SHELL_MSG);
+        QUEUE.with_borrow_mut(|q| q.clear());
+
+        // Hold an active mutable borrow of HOST while BUSY is true, proving
+        // synchronous HSHELL_GETMINRECT routing never re-borrows HOST.
+        HOST.with_borrow_mut(|_host_locked| {
+            BUSY.set(true);
+
+            // 1. Matching visible task button -> writes rect and returns LRESULT(1), not queued.
+            let mut info = SHELLHOOKINFO {
+                hwnd: HWND(0x2001 as *mut _),
+                rc: RECT { left: 1, top: 2, right: 3, bottom: 4 },
+            };
+            let res = route(
+                bar_hwnd,
+                TEST_SHELL_MSG,
+                WPARAM(HSHELL_GETMINRECT as usize),
+                LPARAM(&mut info as *mut SHELLHOOKINFO as isize),
+            );
+            assert_eq!(res, Some(LRESULT(1)));
+            assert_eq!((info.rc.left, info.rc.top, info.rc.right, info.rc.bottom), (r1.left, r1.top, r1.right, r1.bottom));
+            assert!(QUEUE.with_borrow(|q| q.is_empty()), "HSHELL_GETMINRECT must not be deferred");
+
+            // 2. Overflow task -> falls back to BarHit::More rect and returns LRESULT(1).
+            let mut overflow_info = SHELLHOOKINFO {
+                hwnd: HWND(0x2002 as *mut _),
+                rc: RECT::default(),
+            };
+            let res = route(
+                bar_hwnd,
+                TEST_SHELL_MSG,
+                WPARAM(HSHELL_GETMINRECT as usize),
+                LPARAM(&mut overflow_info as *mut SHELLHOOKINFO as isize),
+            );
+            assert_eq!(res, Some(LRESULT(1)));
+            assert_eq!(
+                (overflow_info.rc.left, overflow_info.rc.top, overflow_info.rc.right, overflow_info.rc.bottom),
+                (r_more.left, r_more.top, r_more.right, r_more.bottom)
+            );
+            assert!(QUEUE.with_borrow(|q| q.is_empty()));
+
+            // 3. Unknown window -> returns LRESULT(0), leaves rc intact, not queued.
+            let mut unknown_info = SHELLHOOKINFO {
+                hwnd: HWND(0x9999 as *mut _),
+                rc: RECT { left: 7, top: 8, right: 9, bottom: 10 },
+            };
+            let res = route(
+                bar_hwnd,
+                TEST_SHELL_MSG,
+                WPARAM(HSHELL_GETMINRECT as usize),
+                LPARAM(&mut unknown_info as *mut SHELLHOOKINFO as isize),
+            );
+            assert_eq!(res, Some(LRESULT(0)));
+            assert_eq!((unknown_info.rc.left, unknown_info.rc.top, unknown_info.rc.right, unknown_info.rc.bottom), (7, 8, 9, 10));
+            assert!(QUEUE.with_borrow(|q| q.is_empty()));
+
+            // 4. Null SHELLHOOKINFO pointer -> returns LRESULT(0), not queued.
+            let res = route(bar_hwnd, TEST_SHELL_MSG, WPARAM(HSHELL_GETMINRECT as usize), LPARAM(0));
+            assert_eq!(res, Some(LRESULT(0)));
+            assert!(QUEUE.with_borrow(|q| q.is_empty()));
+
+            // 5. Non-bar HWND -> returns None, leaves rc intact, not queued.
+            let mut non_bar_info = SHELLHOOKINFO {
+                hwnd: HWND(0x2001 as *mut _),
+                rc: RECT { left: 11, top: 12, right: 13, bottom: 14 },
+            };
+            let res = route(
+                other_hwnd,
+                TEST_SHELL_MSG,
+                WPARAM(HSHELL_GETMINRECT as usize),
+                LPARAM(&mut non_bar_info as *mut SHELLHOOKINFO as isize),
+            );
+            assert_eq!(res, None);
+            assert_eq!((non_bar_info.rc.left, non_bar_info.rc.top, non_bar_info.rc.right, non_bar_info.rc.bottom), (11, 12, 13, 14));
+            assert!(QUEUE.with_borrow(|q| q.is_empty()));
+
+            // 6. Other shell messages while BUSY are still deferred as before.
+            let res = route(bar_hwnd, TEST_SHELL_MSG, WPARAM(HSHELL_WINDOWACTIVATED as usize), LPARAM(0x2001));
+            assert_eq!(res, Some(LRESULT(0)));
+            assert!(QUEUE.with_borrow(|q| matches!(q.back(), Some(Deferred::Shell(c, 0x2001)) if *c == HSHELL_WINDOWACTIVATED as usize)));
+        });
+    }
+
+    #[test]
+    fn min_rect_cache_lookup_handles_missing_bars_groups_and_rects() {
+        let empty = buttons::MinRectCache::default();
+        assert_eq!(empty.lookup(0x10), buttons::MinRectLookup::NoBars);
+
+        let mut wg = HashMap::new();
+        wg.insert(0x10, 0);
+        wg.insert(0x20, 2);
+        let cache = buttons::MinRectCache {
+            bar_hwnds: vec![0x1000],
+            monitor_id: Some("mon0".to_owned()),
+            shown_tasks: 1,
+            task_rects: vec![None],
+            more_rect: None,
+            window_groups: wg,
+        };
+        assert_eq!(cache.lookup(0x99), buttons::MinRectLookup::NoGroup);
+        assert_eq!(
+            cache.lookup(0x10),
+            buttons::MinRectLookup::NoRect { mon: "mon0".to_owned(), part: BarHit::Task(0) }
+        );
+        assert_eq!(
+            cache.lookup(0x20),
+            buttons::MinRectLookup::NoRect { mon: "mon0".to_owned(), part: BarHit::More }
+        );
     }
 }

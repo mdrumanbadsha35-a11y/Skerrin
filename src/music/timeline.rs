@@ -37,6 +37,21 @@ pub fn steady_position(last_shown: Option<u64>, estimate: u64, playing: bool) ->
     }
 }
 
+/// How long the place just sought is shown whatever the player says.
+pub const SEEK_HOLD_MS: u64 = 2_000;
+
+/// Where playback is `age_ms` after the user went to `to_ms`. Players report
+/// the old place once or twice more, and the thumb jumped back to it and then
+/// on again; if one never goes there, `estimate` counts again after a while.
+pub fn after_seek(s: &MediaSnapshot, estimate: u64, to_ms: u64, age_ms: u64) -> u64 {
+    if age_ms >= SEEK_HOLD_MS {
+        return estimate;
+    }
+    let since = MediaSnapshot { position_ms: to_ms, updated_at_ms: 0, ..s.clone() };
+    let expected = estimate_position(&since, age_ms);
+    if estimate.abs_diff(expected) > BACK_JITTER_MS { expected } else { estimate }
+}
+
 /// Which session to show: a playing one (the most recently started), else
 /// the one Windows calls current, else the most recently active.
 pub fn pick_session(list: &[SessionState], current: Option<&str>) -> Option<usize> {
@@ -123,6 +138,20 @@ mod tests {
 
     fn snap(playing: bool, pos: u64, dur: u64, at: u64, rate: f64) -> MediaSnapshot {
         MediaSnapshot { playing, position_ms: pos, duration_ms: dur, updated_at_ms: at, rate, ..Default::default() }
+    }
+
+    #[test]
+    fn an_old_report_after_a_seek_does_not_pull_the_time_back() {
+        let s = snap(true, 10_000, 200_000, 0, 1.0);
+        // The player still says 0:10 half a second after going to 1:30.
+        assert_eq!(after_seek(&s, 10_500, 90_000, 500), 90_500);
+        // It is there: its own word counts, to the millisecond.
+        assert_eq!(after_seek(&s, 90_300, 90_000, 500), 90_300);
+        // It never went: after a while the truth is shown.
+        assert_eq!(after_seek(&s, 12_000, 90_000, SEEK_HOLD_MS), 12_000);
+        // Paused, the time stands still, and it never passes the end.
+        assert_eq!(after_seek(&snap(false, 10_000, 200_000, 0, 1.0), 10_000, 90_000, 500), 90_000);
+        assert_eq!(after_seek(&s, 10_000, 199_900, 500), 200_000);
     }
 
     #[test]
