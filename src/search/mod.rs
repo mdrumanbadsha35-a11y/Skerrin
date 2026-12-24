@@ -3,15 +3,21 @@
 //! out, and only when it is picked.
 
 pub mod calc;
+pub mod habits;
 pub mod index;
+pub mod matching;
 pub mod pages;
 pub mod panel;
 pub mod recent;
 pub mod shell;
+pub mod units;
 
 use std::collections::HashMap;
 
 use crate::i18n::{Lang, tr, trf};
+use habits::Habits;
+use matching::{Query, SLIPPED, score_for};
+pub use matching::score;
 use pages::PAGES;
 
 /// An app from Windows' Applications folder.
@@ -78,35 +84,12 @@ pub enum News {
 /// Most results kept.
 const MOST: usize = 14;
 /// Where a file stands against an app that matches as well.
-const PAGE_AFTER: u32 = 2;
-const FILE_AFTER: u32 = 4;
+/// As good as a word of its name.
+const LEARNED_SCORE: i32 = 24;
+const PAGE_AFTER: i32 = 2;
+const FILE_AFTER: i32 = 4;
 /// Files of one name shown at most.
 const SAME_NAME: usize = 2;
-
-/// How well `name` answers `query`, lower being better; `None`: not at all.
-pub fn score(name: &str, query: &str) -> Option<u32> {
-    let (name, query) = (name.to_lowercase(), query.trim().to_lowercase());
-    if query.is_empty() {
-        return None;
-    }
-    if name == query {
-        return Some(0);
-    }
-    if name.starts_with(&query) {
-        return Some(10);
-    }
-    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let asked: Vec<&str> = query.split_whitespace().collect();
-    if asked.iter().all(|q| words.iter().any(|w| w.starts_with(q))) {
-        return Some(20);
-    }
-    let initials: String = words.iter().filter_map(|w| w.chars().next()).collect();
-    if query.chars().count() > 1 && initials.starts_with(&query) {
-        return Some(30);
-    }
-    // One or two letters inside a word match nearly everything.
-    (query.chars().count() > 2 && asked.iter().all(|q| name.contains(q))).then_some(50)
-}
 
 /// A path's last part, and the folder it is in.
 pub fn split_path(path: &str) -> (&str, &str) {
@@ -237,28 +220,59 @@ fn local_page(lang: Lang, query: &str) -> Option<&'static str> {
 }
 
 /// The results for `query`, the best first. `files` are paths that already
-/// match, the newest first.
-pub fn rank(apps: &[AppItem], files: &[String], query: &str) -> Vec<Found> {
-    rank_in(apps, files, query, crate::i18n::current())
+/// match, the newest first; `habits`: what is mostly opened, at `now_ms`.
+pub fn rank(apps: &[AppItem], files: &[String], query: &str, habits: &Habits, now_ms: i64) -> Vec<Found> {
+    let all = matching_all(apps, files, query, habits, now_ms, crate::i18n::current());
+    listed(all, query)
 }
 
+#[cfg(test)]
 fn rank_in(apps: &[AppItem], files: &[String], query: &str, lang: Lang) -> Vec<Found> {
+    listed(matching_all(apps, files, query, &Habits::default(), 0, lang), query)
+}
+
+/// An answer first, the best of the rest, and the web last.
+fn listed(all: Vec<Found>, query: &str) -> Vec<Found> {
+    let Some(web) = web_for(query) else { return Vec::new() };
+    answer_to(query).into_iter().chain(all.into_iter().take(MOST)).chain([web]).collect()
+}
+
+/// The words to look for on the web, unless nothing is typed.
+pub fn web_for(query: &str) -> Option<Found> {
+    let query = query.trim();
+    (!query.is_empty()).then(|| Found { name: trf("Search the web for “{}”", &[&query]), detail: String::new(), target: Target::Web(query.into()) })
+}
+
+/// The answer to a sum, or to a measure in another unit.
+pub fn answer_to(query: &str) -> Option<Found> {
+    let v = calc::eval(query).map(calc::shown).or_else(|| units::eval(query))?;
+    Some(Found { name: format!("= {v}"), detail: k!("Copy").into(), target: Target::Answer(v) })
+}
+
+/// Every app, settings page and file that answers `query`, the best first.
+pub fn matching_all(apps: &[AppItem], files: &[String], query: &str, habits: &Habits, now_ms: i64, lang: Lang) -> Vec<Found> {
     let query = query.trim();
     if query.is_empty() {
         return Vec::new();
     }
+    let q = Query::new(query);
+    let score = |name: &str| score_for(name, &q).map(|s| s as i32);
+    // Opened after the same letters before: found, whatever it is called.
+    let learned = |t: &Target| habits.learned(t, query).then_some(LEARNED_SCORE);
     let of_apps = apps.iter().filter_map(|a| {
-        let s = score(&a.name, query)?;
-        Some((s, Found { name: a.name.clone(), detail: k!("App").into(), target: Target::App(a.id.clone()) }))
+        let target = Target::App(a.id.clone());
+        let s = score(&a.name).into_iter().chain(learned(&target)).min()?;
+        Some((s, Found { name: a.name.clone(), detail: k!("App").into(), target }))
     });
     let local = local_page(lang, query);
     let of_pages = PAGES.iter().filter_map(|p| {
         // What it is also called counts a little less than its name.
         // Its name in the language shown, or in English.
-        let named = score(tr(p.name), query).into_iter().chain(score(p.name, query)).min();
+        let named = score(tr(p.name)).into_iter().chain(score(p.name)).min();
         let alias = if local == Some(p.name) { Some(5) } else { None };
         let s = named.into_iter().chain(alias).min()
-            .or_else(|| p.also.split(',').filter_map(|w| score(w, query)).min().map(|s| s + 5))?;
+            .or_else(|| p.also.split(',').filter_map(score).min().map(|s| s + 5))
+            .into_iter().chain(learned(&Target::Page(p.address))).min()?;
         Some((s + PAGE_AFTER, Found { name: p.name.into(), detail: k!("Settings").into(), target: Target::Page(p.address) }))
     });
     let mut seen: HashMap<String, usize> = HashMap::new();
@@ -267,20 +281,29 @@ fn rank_in(apps: &[AppItem], files: &[String], query: &str, lang: Lang) -> Vec<F
         let times = seen.entry(name.to_lowercase()).or_default();
         *times += 1;
         // A file's whole name is no better than the start of an app's.
-        let s = score(name, query).unwrap_or(40).max(10);
+        let s = score(name).unwrap_or(40).max(10);
         (*times <= SAME_NAME).then(|| (s + FILE_AFTER, Found { name: name.into(), detail: short_folder(dir), target: Target::File(path.clone()) }))
     });
-    let mut all: Vec<(u32, Found)> = of_apps.chain(of_pages).chain(of_files).collect();
+    let mut all: Vec<(i32, Found)> = of_apps.chain(of_pages).chain(of_files).collect();
+    // A slip is only forgiven when nothing answers as it is typed.
+    if all.iter().any(|(s, _)| *s < SLIPPED as i32) {
+        all.retain(|(s, _)| *s < SLIPPED as i32);
+    }
+    for (s, f) in &mut all {
+        *s -= habits.lift(&f.target, query, now_ms);
+    }
     // Equals keep their order (files: the newest first).
     all.sort_by_key(|(s, _)| *s);
-    let web = Found { name: trf("Search the web for “{}”", &[&query]), detail: String::new(), target: Target::Web(query.into()) };
-    let answer = calc::eval(query).map(|v| Found { name: format!("= {}", calc::shown(v)), detail: k!("Copy").into(), target: Target::Answer(calc::shown(v)) });
-    answer.into_iter().chain(all.into_iter().map(|(_, f)| f).take(MOST)).chain([web]).collect()
+    all.into_iter().map(|(_, f)| f).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn found_for(apps: &[AppItem], files: &[String], query: &str) -> Vec<Found> {
+        super::rank(apps, files, query, &Habits::default(), 0)
+    }
 
     fn app(name: &str) -> AppItem {
         AppItem { name: name.into(), id: format!("id-{name}") }
@@ -299,9 +322,33 @@ mod tests {
 
     #[test]
     fn a_sum_is_answered_first_and_words_are_not() {
-        let r = rank(&[app("Calculator")], &[], "6*7");
+        let r = found_for(&[app("Calculator")], &[], "6*7");
         assert_eq!((r[0].name.as_str(), &r[0].target), ("= 42", &Target::Answer("42".into())));
-        assert!(rank(&[app("Calculator")], &[], "calc").iter().all(|f| !matches!(f.target, Target::Answer(_))));
+        assert!(found_for(&[app("Calculator")], &[], "calc").iter().all(|f| !matches!(f.target, Target::Answer(_))));
+    }
+
+    #[test]
+    fn what_was_opened_for_the_same_letters_comes_first_next_time() {
+        let apps = [app("Notepad"), app("Notion"), app("OneNote")];
+        let mut h = Habits::default();
+        assert_eq!(rank(&apps, &[], "not", &h, 0)[0].name, "Notepad");
+        h.add(&Target::App("id-OneNote".into()), "not", 0);
+        assert_eq!(rank(&apps, &[], "no", &h, 0)[0].name, "OneNote", "also on the way there");
+        assert_eq!(rank(&apps, &[], "notion", &h, 0)[0].name, "Notion", "a whole name is meant");
+    }
+
+    #[test]
+    fn a_slip_is_forgiven_only_when_nothing_answers_as_typed() {
+        let apps = [app("Notepad"), app("Chrome")];
+        assert!(found_for(&apps, &[], "note").iter().all(|f| f.name != "Notifications"));
+        assert_eq!(found_for(&apps, &[], "chorme")[0].name, "Chrome");
+        assert_eq!(found_for(&[app("Snapshot")], &[], "psho")[0].name, "Snapshot", "inside a word is as typed");
+    }
+
+    #[test]
+    fn a_measure_is_answered_like_a_sum() {
+        let r = rank_in(&[], &[], "10 km in miles", Lang::En);
+        assert_eq!((r[0].name.as_str(), &r[0].target), ("= 6.2137 mi", &Target::Answer("6.2137 mi".into())));
     }
 
     #[test]
@@ -313,7 +360,7 @@ mod tests {
     #[test]
     fn an_app_stands_before_a_file_of_the_same_name_and_the_web_is_last() {
         let files = ["D:\\a\\notes.txt".to_string(), "D:\\b\\Notepad guide.pdf".to_string()];
-        let r = rank(&[app("Paint"), app("Notepad")], &files, "note");
+        let r = found_for(&[app("Paint"), app("Notepad")], &files, "note");
         let kinds: Vec<&str> = r.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(kinds, ["Notepad", "notes.txt", "Notepad guide.pdf", "Search the web for “note”"]);
         assert_eq!(r[1].detail, "D:\\a");
@@ -322,7 +369,7 @@ mod tests {
     #[test]
     fn files_of_one_name_dont_push_out_the_settings_page() {
         let files: Vec<String> = (0..20).map(|i| format!("D:\\{i}\\Bluetooth")).collect();
-        let r = rank(&[], &files, "bluetooth");
+        let r = found_for(&[], &files, "bluetooth");
         assert_eq!(r[0].target, Target::Page("ms-settings:bluetooth"));
         assert_eq!(r.iter().filter(|f| f.name == "Bluetooth").count(), 2);
     }
@@ -336,7 +383,7 @@ mod tests {
 
     #[test]
     fn settings_pages_are_found_by_what_people_call_them() {
-        let first = |q: &str| rank(&[], &[], q)[0].target.clone();
+        let first = |q: &str| found_for(&[], &[], q)[0].target.clone();
         assert_eq!(first("bluetooth"), Target::Page("ms-settings:bluetooth"));
         assert_eq!(first("wifi"), Target::Page("ms-settings:network-wifi"));
         assert_eq!(first("uninstall"), Target::Page("ms-settings:appsfeatures"));
@@ -345,9 +392,9 @@ mod tests {
 
     #[test]
     fn nothing_typed_finds_nothing_and_long_lists_are_cut() {
-        assert!(rank(&[app("Paint")], &[], " ").is_empty());
+        assert!(found_for(&[app("Paint")], &[], " ").is_empty());
         let many: Vec<AppItem> = (0..40).map(|i| app(&format!("Paint {i}"))).collect();
-        assert_eq!(rank(&many, &[], "paint").len(), MOST + 1);
+        assert_eq!(found_for(&many, &[], "paint").len(), MOST + 1);
     }
 
     #[test]

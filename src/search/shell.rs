@@ -1,13 +1,16 @@
 //! The apps Windows knows and icons for results, read on a thread of their
 //! own; and showing a file in its folder.
 
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SHGetIDListFromObject, SHOpenFolderAndSelectItems, SIGDN,
+    BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SHGetIDListFromObject, SHOpenFolderAndSelectItems, SIGDN, ShellExecuteW,
     SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, Result, w};
 
 use super::{AppItem, News};
@@ -85,13 +88,62 @@ fn apps() -> Result<Vec<AppItem>> {
             let Some(item) = next[0].take().filter(|_| got == 1) else { break };
             let both = (name_of(&item, SIGDN_NORMALDISPLAY), name_of(&item, SIGDN_PARENTRELATIVEPARSING));
             if let (Some(name), Some(id)) = both {
-                if valid_app_id(&id) {
+                if valid_app_id(&id) && !crate::taskbar::startmenu::is_document(&id) {
                     out.push(AppItem { name, id });
                 }
             }
         }
     }
     Ok(out)
+}
+
+/// The apps as last read, and how often that was.
+static KNOWN: Mutex<(Vec<AppItem>, u64)> = Mutex::new((Vec::new(), 0));
+static LOOKING: AtomicBool = AtomicBool::new(false);
+
+/// The apps, unless `version` is the newest there is.
+pub fn known_apps(version: u64) -> Option<(Vec<AppItem>, u64)> {
+    let known = KNOWN.lock().ok()?;
+    (known.1 != version).then(|| known.clone())
+}
+
+/// Reads the apps anew on a thread of its own; the old ones serve meanwhile.
+pub fn look_for_apps() {
+    if LOOKING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("search-apps".into()).spawn(|| {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        match apps() {
+            Ok(list) => {
+                if let Ok(mut known) = KNOWN.lock()
+                    && known.0 != list
+                {
+                    *known = (list, known.1 + 1);
+                }
+            }
+            Err(e) => log::debug(&format!("listing apps failed: {e}")),
+        }
+        LOOKING.store(false, Ordering::Release);
+    });
+    if let Err(e) = spawned {
+        log::debug(&format!("app list thread failed: {e}"));
+        LOOKING.store(false, Ordering::Release);
+    }
+}
+
+/// Starts app `id` as administrator; Windows asks first.
+pub fn run_as_admin(id: &str) {
+    if !valid_app_id(id) {
+        return;
+    }
+    let item = HSTRING::from(format!("shell:AppsFolder\\{id}"));
+    let done = unsafe { ShellExecuteW(None, w!("runas"), &item, None, None, SW_SHOWNORMAL) };
+    if done.0 as isize <= 32 {
+        log::debug("an app didn't start as administrator");
+    }
 }
 
 /// The apps Windows lists, as (name, AppUserModelID); none if they can't

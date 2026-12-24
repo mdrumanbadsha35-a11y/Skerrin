@@ -11,7 +11,6 @@ use windows::Win32::System::Search::{
 use windows::core::{GUID, HSTRING, IUnknown, Interface, Result, w};
 
 use super::{News, split_path};
-use crate::events::{AppEvent, EventSender};
 use crate::log;
 
 /// Rows looked through at most, and files kept.
@@ -170,9 +169,10 @@ unsafe fn read_rows(rows: &IRowset, accessor: HACCESSOR) -> Result<Vec<String>> 
 pub struct Files(Sender<(u64, String)>);
 
 impl Files {
-    pub fn start(tx: EventSender) -> Files {
+    /// `reply` is given the answers, on the index's thread.
+    pub fn start(reply: impl Fn(News) + Send + 'static) -> Files {
         let (ask, asked) = channel();
-        let spawned = std::thread::Builder::new().name("search-files".into()).spawn(move || run(&asked, &tx));
+        let spawned = std::thread::Builder::new().name("search-files".into()).spawn(move || run(&asked, &reply));
         if let Err(e) = spawned {
             log::debug(&format!("file search thread failed: {e}"));
         }
@@ -185,7 +185,7 @@ impl Files {
     }
 }
 
-fn run(asked: &Receiver<(u64, String)>, tx: &EventSender) {
+fn run(asked: &Receiver<(u64, String)>, reply: &dyn Fn(News)) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -196,7 +196,7 @@ fn run(asked: &Receiver<(u64, String)>, tx: &EventSender) {
             None => Some(Vec::new()),
             Some(sql) => look(&mut index, &sql).inspect_err(|e| log::debug(&format!("file search failed: {e}"))).ok(),
         };
-        tx.send(AppEvent::Search(News::Files { asked: number, paths }));
+        reply(News::Files { asked: number, paths });
     }
 }
 

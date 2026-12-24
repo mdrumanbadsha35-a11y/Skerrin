@@ -9,10 +9,10 @@ use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+    GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK, VK_CONTROL, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, IsIconic, IsZoomed, KillTimer, SHELLHOOKINFO, SetTimer, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    ASFW_ANY, AllowSetForegroundWindow, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, IsIconic, IsZoomed, KillTimer, SHELLHOOKINFO, SetTimer, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER,
 };
 
@@ -22,6 +22,7 @@ use super::geometry;
 use super::jumplist::{self, JumpAction};
 use super::pins::{self, PinTarget};
 use super::startmenu::{self, StartHit, StartState};
+use super::startsearch::{self, Chosen};
 use super::tasks::{self, Group, TaskClick, TaskWindow, after_start, click_action};
 use super::tray::host::Icon;
 use super::{Host, LANG_MS, TIMER_FADE, TIMER_LANG, TIMER_TRAY_MENU, WM_MOUSELEAVE, badges, icons, lang, point, relaunch, winwatch};
@@ -1127,7 +1128,16 @@ impl Host {
         self.toggle_start_with_debounce(i, true);
     }
 
+    /// The dock's search button: Start, ready to search.
+    pub(super) fn toggle_search(&mut self, i: usize) {
+        self.toggle_start_as(i, true, true);
+    }
+
     fn toggle_start_with_debounce(&mut self, i: usize, debounce: bool) {
+        self.toggle_start_as(i, debounce, false);
+    }
+
+    fn toggle_start_as(&mut self, i: usize, mut debounce: bool, search: bool) {
         let cur = self.flyout.as_ref().map(|f| (f.flyout.hwnd.0, &f.flyout.kind, f.bar));
         log::debug(&format!(
             "startdiag: t={}ms toggle_start bar={i} debounce={debounce} current_flyout={cur:?} fading={} {}",
@@ -1137,11 +1147,13 @@ impl Host {
         ));
         let kind = FlyoutKind::Start;
         if let Some(f) = self.flyout.as_ref().filter(|f| f.flyout.kind == kind) {
-            let same = f.bar == i;
+            let same = f.bar == i && f.start.as_ref().is_some_and(|s| s.search_first == search);
             self.close_flyout();
             if same {
                 return;
             }
+            // From one to the other: that isn't the same click twice.
+            debounce = false;
         }
         let last = self.last_close.as_ref().filter(|(_, b, _)| *b == i).map(|(k, _, t)| (k, *t));
         if !flyout::should_reopen_for(last, &kind, now_ms(), debounce) {
@@ -1152,7 +1164,7 @@ impl Host {
             ));
             return;
         }
-        let anchor = self.bars[i].part_on_screen(BarHit::Start).unwrap_or_else(|| {
+        let anchor = self.bars[i].part_on_screen(if search { BarHit::Search } else { BarHit::Start }).unwrap_or_else(|| {
             let a = self.bars[i].area;
             RectI { left: a.left, top: a.top, right: (a.left + 48).min(a.right), bottom: a.bottom }
         });
@@ -1161,7 +1173,7 @@ impl Host {
                 Some(list) if !list.is_empty() => list.to_vec(),
                 _ => pins::import_windows_pins(),
             };
-            let state = StartState::new(&pinned_list);
+            let state = StartState::new(&pinned_list, search);
             let open = OpenFlyout::start_menu(f, i, anchor, state);
             self.replace_flyout(open);
             self.draw_start_flyout();
@@ -1227,13 +1239,53 @@ impl Host {
                 self.icons.peek(&a.key, px)
             })
             .collect();
+        let mut found = HashMap::new();
+        if let Some((finder, view)) = state.finding() {
+            for (item, key, source) in finder.icons(view) {
+                match self.icons.peek(&key, px) {
+                    Some(b) => _ = found.insert(item, b),
+                    None if !self.icons.contains(&key, px) => wanted.push((key, source)),
+                    None => {}
+                }
+            }
+        }
         for (key, target) in wanted {
             state.icons.ask(&key, &target, px);
         }
         if let Err(e) = f.flyout.draw(&self.dev, &self.text, &self.theme, |p| {
-            startmenu::paint(p, state, &bitmaps, &self.theme);
+            startmenu::paint(p, state, &bitmaps, &found, &self.theme);
         }) {
             log::debug(&format!("taskbar start flyout draw failed: {e}"));
+        }
+    }
+
+    /// Does what was chosen among what was found.
+    fn found_chosen(&mut self, chosen: Option<Chosen>) {
+        let hwnd = self.flyout.as_ref().map(|f| f.flyout.hwnd).unwrap_or_default();
+        match chosen {
+            None => {}
+            Some(Chosen::Redraw) => self.draw_start_flyout(),
+            Some(Chosen::Power(action)) => {
+                // The same question as for the button at the bottom.
+                let ran = self.flyout.as_mut().and_then(|f| f.start.as_mut()).is_some_and(|s| s.click_power(action));
+                if ran {
+                    self.close_flyout();
+                } else {
+                    self.draw_start_flyout();
+                }
+            }
+            Some(Chosen::Open(found)) => {
+                unsafe {
+                    // What opens may come to the front.
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                }
+                startsearch::perform(&found, None, hwnd);
+                self.close_flyout();
+            }
+            Some(Chosen::With(found, act)) => {
+                startsearch::perform(&found, Some(act), hwnd);
+                self.close_flyout();
+            }
         }
     }
 
@@ -1294,7 +1346,16 @@ impl Host {
 }
             WM_CHAR => {
                 let code = wp.0 as u32;
-                if !matches!(code, 8 | 10 | 13 | 27)
+                let state = self.flyout.as_mut().and_then(|f| Some((f.flyout.hwnd, f.start.as_mut()?)));
+                let edited = match (code, state) {
+                    // Ctrl+V, and Ctrl+Backspace.
+                    (0x16, Some((h, s))) => crate::clipboard::watch::read_text(h).is_some_and(|t| s.paste(&t)),
+                    (0x7F, Some((_, s))) => s.delete_word(),
+                    _ => false,
+                };
+                if edited {
+                    self.draw_start_flyout();
+                } else if !matches!(code, 8 | 10 | 13 | 27)
                     && let Some(ch) = char::from_u32(code)
                     && self.flyout.as_mut().and_then(|f| f.start.as_mut()).is_some_and(|s| s.push_char(ch))
                 {
@@ -1307,6 +1368,16 @@ impl Host {
                     if self.flyout.as_mut().and_then(|f| f.start.as_mut()).is_some_and(StartState::backspace) {
                         self.draw_start_flyout();
                     }
+                } else if vk == VK_RETURN.0 && self.flyout.as_ref().and_then(|f| f.start.as_ref()).is_some_and(StartState::is_finding) {
+                    let ctrl = unsafe { GetKeyState(VK_CONTROL.0.into()) } < 0;
+                    let chosen = self.flyout.as_mut().and_then(|f| f.start.as_mut()).and_then(|s| s.finding()?.0.enter(ctrl));
+                    self.found_chosen(chosen);
+                } else if vk == VK_TAB.0 && self.flyout.as_ref().and_then(|f| f.start.as_ref()).is_some_and(StartState::is_finding) {
+                    let back = unsafe { GetKeyState(VK_SHIFT.0.into()) } < 0;
+                    if let Some((f, _)) = self.flyout.as_mut().and_then(|f| f.start.as_mut()).and_then(StartState::finding) {
+                        f.next_filter(back);
+                    }
+                    self.draw_start_flyout();
                 } else if vk == VK_RETURN.0 {
                     let app = self.flyout.as_ref().and_then(|f| f.start.as_ref()).and_then(|s| s.app_at(s.selected));
                     if let Some(app) = app {
@@ -1362,6 +1433,10 @@ Some(StartHit::Scrollbar) => {}
                             s.toggle_tab();
                         }
                         self.draw_start_flyout();
+                    }
+                    Some(StartHit::Find(hit)) => {
+                        let chosen = self.flyout.as_mut().and_then(|f| f.start.as_mut()).and_then(|s| s.finding()?.0.click(hit));
+                        self.found_chosen(chosen);
                     }
                     Some(StartHit::App(idx)) => {
                         let app = self.flyout.as_ref().and_then(|f| f.start.as_ref()).and_then(|s| s.app_at(idx));

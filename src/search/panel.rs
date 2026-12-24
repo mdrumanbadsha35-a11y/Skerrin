@@ -6,10 +6,13 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DOWN, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
+use super::habits::Habits;
 use super::index::Files;
+use super::matching::marks;
 use super::recent::Recent;
 use super::shell::{Shell, show_in_folder};
 use super::{AppItem, Found, News, Target, rank};
+use crate::clipboard::panel::now_unix_ms;
 use crate::clipboard::watch::{Payload, write};
 use crate::config::{Rgba, data_dir};
 use crate::controls::system;
@@ -76,6 +79,8 @@ pub struct SearchPanel {
     found: Vec<Found>,
     /// What was opened before; it stands in `found` while nothing is typed.
     recent: Recent,
+    /// What is opened mostly, and after typing what.
+    habits: Habits,
     selected: usize,
     /// The web row was gone to on purpose: Enter may send the words there.
     web_meant: bool,
@@ -168,7 +173,7 @@ fn glyph_of(t: &Target) -> char {
 }
 
 /// False when it couldn't be opened.
-fn open(t: &Target) -> bool {
+pub fn open(t: &Target) -> bool {
     unsafe {
         // What opens may come to the front.
         let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -217,7 +222,7 @@ impl SearchPanel {
         self.failed = false;
         // The same result stays selected when better ones come in above it.
         let was = self.found.get(self.selected).filter(|_| self.selected > 0).cloned();
-        self.found = if self.shows_recent() { self.recent.list().to_vec() } else { rank(&self.apps, &self.files, &self.field.text) };
+        self.found = if self.shows_recent() { self.recent.list().to_vec() } else { rank(&self.apps, &self.files, &self.field.text, &self.habits, now_unix_ms()) };
         self.selected = was.and_then(|w| self.found.iter().position(|f| *f == w)).unwrap_or(0);
         // Draw brings the selected one into view.
         self.seen = usize::MAX;
@@ -256,6 +261,7 @@ impl SearchPanel {
         self.failed = !opened;
         if opened {
             self.recent.add(&f);
+            self.habits.add(&f.target, &self.field.text, now_unix_ms());
             // The keyboard goes to what opens, not back to the window before.
             self.field.let_go();
             ctx.tx.send(AppEvent::CloseIsland);
@@ -296,7 +302,9 @@ impl SearchPanel {
         }
         let name_st = TextStyle { size: 13.0, weight: if here { 600 } else { 400 }, color: theme.text, ..TextStyle::default() };
         let name_w = if f.detail.is_empty() { right - x } else { (right - x - DETAIL_W).max(120.0).max((p.text_width(f.shown_name(), &name_st) + 2.0).min(right - x - 60.0)) };
-        p.text(f.shown_name(), RectF { x, y: r.y, w: name_w, h: r.h }, &name_st);
+        let web = matches!(f.target, Target::Web(_) | Target::Answer(_));
+        let marked = if web || self.shows_recent() { Vec::new() } else { marks(f.shown_name(), &self.field.text) };
+        p.text_marked(f.shown_name(), RectF { x, y: r.y, w: name_w, h: r.h }, &name_st, &marked);
         let dx = x + name_w + 10.0;
         let detail = if here && self.failed { tr("Couldn't be opened") } else { f.shown_detail() };
         if !detail.is_empty() && right > dx {
@@ -370,10 +378,13 @@ impl Panel for SearchPanel {
         let shell = self.shell.get_or_insert_with(|| Shell::start(ctx.tx.clone()));
         // Apps may have been installed since; the old list serves meanwhile.
         shell.apps();
-        self.index.get_or_insert_with(|| Files::start(ctx.tx.clone()));
-        if !self.recent.is_loaded() {
-            self.recent = Recent::load(data_dir().join("search.json"));
-        }
+        self.index.get_or_insert_with(|| {
+            let tx = ctx.tx.clone();
+            Files::start(move |n| tx.send(AppEvent::Search(n)))
+        });
+        // Start and the dock add to them too.
+        self.recent = Recent::load(data_dir().join("search.json"));
+        self.habits = Habits::load(data_dir().join("search-habits.json"));
         self.refresh();
     }
 
@@ -445,6 +456,7 @@ impl Panel for SearchPanel {
             }
             SearchAction::ForgetAll => {
                 self.recent.clear();
+                self.habits.clear();
                 self.refresh();
             }
         }

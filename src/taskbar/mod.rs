@@ -40,6 +40,7 @@ pub mod tray;
 mod traybar;
 mod tuck;
 pub mod startmenu;
+pub mod startsearch;
 pub mod watchdog;
 pub mod winwatch;
 pub mod workarea;
@@ -400,8 +401,6 @@ struct Host {
     battery: Option<(u8, bool)>,
     /// Windows' quick settings had focus as the battery was pressed.
     quick_was_open: bool,
-    /// Whether Windows' Search was open when its button was pressed.
-    search_was_open: bool,
     /// Start was open when the button went down (that press closed it).
     start_was_open: bool,
     /// The network as its button last showed it.
@@ -806,7 +805,6 @@ impl Host {
             lang: shown_lang(cfg.taskbar.language),
             battery: crate::controls::system::battery(),
             quick_was_open: false,
-            search_was_open: false,
             start_was_open: false,
             net: net::link(),
             speed: None,
@@ -1755,7 +1753,6 @@ WM_APP_NUMBER => self.on_number(wp.0, lp.0 != 0),
             WM_LBUTTONDOWN => {
                 let (x, y) = point(lp);
                 self.quick_was_open = matches!(self.bars[i].hit(x, y), Some(BarHit::Battery | BarHit::Quick | BarHit::Sound)) && quick::is_open();
-                self.search_was_open = self.bars[i].hit(x, y) == Some(BarHit::Search) && winwatch::search_is_open();
                 self.on_press(i, x, y);
             }
             WM_MOUSEMOVE => {
@@ -1793,7 +1790,7 @@ WM_APP_NUMBER => self.on_number(wp.0, lp.0 != 0),
                     Some(BarHit::More) => self.more_menu(i),
                     Some(BarHit::Lang) => self.lang_menu(i),
                     Some(BarHit::Net) => self.toggle_speed(i),
-                    Some(BarHit::Search) if self.search_was_open => winwatch::close_search(),
+                    Some(BarHit::Search) => self.toggle_search(i),
                     Some(h) => click(h, &self.tx, self.cfg.battery, self.quick_was_open),
                     None => {}
                 }
@@ -1860,10 +1857,10 @@ WM_APP_NUMBER => self.on_number(wp.0, lp.0 != 0),
 }
 
 /// Whether pressing a mouse button on the dock closes an open Start. Its own
-/// button does so when a left click ends, so a click there doesn't close it
+/// button and the one for searching do so when a left click ends, so a click there doesn't close it
 /// and open it again.
 fn press_closes_start(start_open: bool, left: bool, hit: Option<BarHit>) -> bool {
-    start_open && !(left && hit == Some(BarHit::Start))
+    start_open && !(left && matches!(hit, Some(BarHit::Start | BarHit::Search)))
 }
 
 /// Asks Windows for `WM_MOUSELEAVE` (and `WM_MOUSEHOVER` with `TME_HOVER`)
@@ -1917,7 +1914,6 @@ fn click(h: BarHit, tx: &EventSender, battery: BatteryOpens, quick_was_open: boo
     let win = VK_LWIN.0;
     match h {
         BarHit::Start => send_keys(&[win]),
-        BarHit::Search => winwatch::open_search(),
         BarHit::Clock => tx.send(AppEvent::OpenCalendar),
         BarHit::Desktop => send_keys(&[win, u16::from(b'D')]),
         BarHit::Mic => crate::controls::system::open(tray::MIC_SETTINGS),
@@ -1925,7 +1921,7 @@ fn click(h: BarHit, tx: &EventSender, battery: BatteryOpens, quick_was_open: boo
             BatteryOpens::Island => tx.send(AppEvent::OpenControls),
             BatteryOpens::Windows => quick::toggle(quick_was_open),
         },
-        BarHit::Task(_) | BarHit::More | BarHit::Tray(_) | BarHit::Chevron | BarHit::Lang | BarHit::Net => {}
+        BarHit::Task(_) | BarHit::Search | BarHit::More | BarHit::Tray(_) | BarHit::Chevron | BarHit::Lang | BarHit::Net => {}
     }
 }
 
@@ -1979,11 +1975,13 @@ mod tests {
     #[test]
     fn a_press_anywhere_on_the_dock_closes_start_but_its_own_button_does_so_itself() {
         // The empty dock, an app, the clock: closed at once.
-        for hit in [None, Some(BarHit::Task(0)), Some(BarHit::Net), Some(BarHit::Search)] {
+        for hit in [None, Some(BarHit::Task(0)), Some(BarHit::Net)] {
             assert!(press_closes_start(true, true, hit), "{hit:?}");
             assert!(!press_closes_start(false, true, hit), "nothing open");
         }
-        assert!(!press_closes_start(true, true, Some(BarHit::Start)), "or the release would open it again");
+        for own in [BarHit::Start, BarHit::Search] {
+            assert!(!press_closes_start(true, true, Some(own)), "or the release would open it again");
+        }
         // A right click there opens Windows' quick links instead.
         assert!(press_closes_start(true, false, Some(BarHit::Start)));
     }

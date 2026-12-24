@@ -10,7 +10,7 @@ use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_LWIN};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -244,7 +244,7 @@ fn uncover(h: isize) {
 
 /// Restores it if minimised or left off-screen. The dock just took the user's
 /// click, so Windows lets us set the foreground.
-fn bring_forward(h: isize) {
+pub fn bring_forward(h: isize) {
     let hwnd = HWND(h as *mut _);
     unsafe {
         let iconic = IsIconic(hwnd).as_bool();
@@ -314,25 +314,6 @@ pub fn shell_panel_in_front() -> Option<ShellPanel> {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
     panel_of_exe(&exe_path(pid)?)
-}
-
-/// Opens Windows' Search straight away, as Windows' own button does. Placed
-/// for Windows' hidden taskbar it would cover the dock; the dock moves it
-/// clear when it comes to the front (`lift_search`).
-pub fn open_search() {
-    crate::controls::system::send_keys(&[VK_LWIN.0, u16::from(b'S')]);
-}
-
-pub fn search_is_open() -> bool {
-    shell_panel_in_front() == Some(ShellPanel::Search)
-}
-
-/// Closes Search, if the press on its button hasn't already (#132). Escape
-/// goes to it alone: nothing else is in front.
-pub fn close_search() {
-    if search_is_open() {
-        crate::controls::system::send_keys(&[VK_ESCAPE.0]);
-    }
 }
 
 /// Moves Search, when it is in front, to `spot` (its new top-left, physical

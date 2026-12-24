@@ -43,14 +43,10 @@ pub const PAD: f32 = 6.0;
 pub const ROW_H: f32 = 36.0;
 pub const CLOSE_W: f32 = 32.0;
 pub const LIST_W: f32 = 280.0;
-/// How long a closed flyout takes to fade before it is dropped (ms) at normal
-/// speed; a little longer than the 180 ms exit animation itself.
-pub const FADE_MS: u32 = 240;
-
 /// Destruction delay (ms) for a fading flyout at `pace`, keeping a small
-/// compositor-commit margin past the 180 ms exit animation across all speeds.
+/// compositor-commit margin past the longest exit, Start's, at every speed.
 pub fn fade_ms(pace: f32) -> u32 {
-    let anim_ms = (180.0 * pace.max(0.0)).round() as u32;
+    let anim_ms = crate::render::island::start_exit_ms(pace) as u32;
     anim_ms.saturating_add(60)
 }
 /// A glass menu (DIP): its width and row heights.
@@ -603,7 +599,7 @@ pub fn fade_out(&self) {
         diag_fg_summary()
     ));
     let anim = if self.kind == FlyoutKind::Start {
-        let slide = if self.origin.y == 0.0 { -22.0 } else { 22.0 } * self.scale;
+        let slide = if self.origin.y == 0.0 { -40.0 } else { 40.0 } * self.scale;
         self.visual.pop_start(self.origin, slide, false)
     } else {
         self.visual.pop(self.origin, false)

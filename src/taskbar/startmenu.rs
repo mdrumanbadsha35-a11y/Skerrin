@@ -1,5 +1,5 @@
 //! Custom glass Start flyout state, app discovery, 4x4 grid layout,
-//! live search filtering, keyboard navigation, draggable scrollbar,
+//! searching (see `startsearch`), keyboard navigation, draggable scrollbar,
 //! smooth VSync animations, Settings shortcut, and power actions.
 
 use std::collections::{HashMap, HashSet};
@@ -19,6 +19,7 @@ use crate::i18n::{tr, trf};
 use crate::ui::glide::{Frames, Glide};
 use crate::ui::painter::{Align, Painter, TextStyle};
 
+use super::startsearch::{self, Finder};
 use super::{icons, pins};
 
 pub const WIDTH: f32 = 480.0;
@@ -50,6 +51,7 @@ pub const WM_START_TICK: u32 = 0x804D; // WM_APP + 77
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Idle caret-only redraw interval (~18 Hz, within the 15-20 Hz target).
+const QUERY_MOST: usize = 120;
 const CARET_IDLE_INTERVAL: Duration = Duration::from_millis(55);
 
 /// How many icons are put on the graphics card, or asked for ahead, per frame.
@@ -171,6 +173,8 @@ pub enum StartHit {
     Scrollbar,
     Settings,
     Power(PowerAction),
+    /// Something in what was found.
+    Find(startsearch::Hit),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -186,7 +190,7 @@ impl StartHit {
             StartHit::App(_) => Some(HoverZone::Grid),
             StartHit::ToggleTab | StartHit::ClearSearch => Some(HoverZone::Header),
             StartHit::Settings | StartHit::Power(_) => Some(HoverZone::Footer),
-            StartHit::Search | StartHit::Scrollbar => None,
+            StartHit::Search | StartHit::Scrollbar | StartHit::Find(_) => None,
         }
     }
 }
@@ -209,6 +213,7 @@ pub struct StartLayout {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct LayoutKey {
     searching: bool,
+    finding: bool,
     visible_count: usize,
     scroll_pos_bits: u32,
     pinned_empty: bool,
@@ -218,6 +223,12 @@ struct LayoutKey {
 pub struct StartState {
     pub tab: StartTab,
     pub query: String,
+    /// Finds more than apps; None in tests of the grid alone.
+    pub finder: Option<Finder>,
+    /// Opened by the dock's search button: no grid, not even before typing.
+    pub search_first: bool,
+    /// Where the filters were drawn.
+    chips: Vec<(startsearch::Filter, RectF)>,
     pub pinned: Vec<StartApp>,
     pub all: Vec<StartApp>,
     filtered: Vec<StartApp>,
@@ -279,7 +290,8 @@ pub struct StartState {
 }
 
 impl StartState {
-    pub fn new(pins_cfg: &[String]) -> Self {
+    /// `search_first`: for searching, by the dock's search button.
+    pub fn new(pins_cfg: &[String], search_first: bool) -> Self {
         let pinned = load_pinned(pins_cfg);
         start_scan();
         let (found, apps_version) = found_apps();
@@ -289,6 +301,9 @@ impl StartState {
         let mut state = Self {
             tab,
             query: String::new(),
+            finder: Some(Finder::new()),
+            search_first,
+            chips: Vec::new(),
             pinned,
             all,
             filtered: Vec::new(),
@@ -422,7 +437,10 @@ impl StartState {
     /// Whether app `key` has a tile in view.
     pub fn shows(&mut self, key: &str) -> bool {
         let (layout, apps) = self.layout_and_apps();
-        layout.tiles.iter().any(|&(i, _)| apps.get(i).is_some_and(|a| a.key == key))
+        if layout.tiles.iter().any(|&(i, _)| apps.get(i).is_some_and(|a| a.key == key)) {
+            return true;
+        }
+        self.finding().is_some_and(|(f, view)| f.icons(view).iter().any(|(_, k, _)| k == key))
     }
 
     fn tick_at(&mut self, now: Instant) -> bool {
@@ -431,6 +449,12 @@ impl StartState {
         self.last_dt = dt;
 
         let mut changed = std::mem::take(&mut self.dirty);
+        if let Some(f) = &mut self.finder {
+            changed |= f.poll();
+        }
+        if let Some((f, view)) = self.finding() {
+            changed |= f.step(dt, view);
+        }
 
         let k_smooth = exp_lerp(16.0, dt);
         let k_fast = exp_lerp(22.0, dt);
@@ -607,6 +631,10 @@ impl StartState {
 
     pub fn set_hover(&mut self, hit: Option<StartHit>) {
         let next = hit.filter(|h| !matches!(h, StartHit::Search));
+        let found = next.and_then(|h| if let StartHit::Find(f) = h { Some(f) } else { None });
+        if self.finder.as_mut().is_some_and(|f| f.set_hover(found)) {
+            self.dirty = true;
+        }
         if next != self.hover_hit {
             self.hover_hit = next;
             self.dirty = true;
@@ -619,6 +647,9 @@ impl StartState {
             self.hover_hit = None;
             self.pressed = None;
             self.dirty = true;
+        }
+        if let Some(f) = &mut self.finder {
+            self.dirty |= f.set_hover(None);
         }
     }
 
@@ -656,14 +687,39 @@ impl StartState {
         !self.query.trim().is_empty()
     }
 
+    /// What was found shows in the place of the grid.
+    pub fn is_finding(&self) -> bool {
+        self.finder.is_some() && (self.search_first || self.is_searching())
+    }
+
+    /// The finder, while it is what shows, and the room it has.
+    pub fn finding(&mut self) -> Option<(&mut Finder, RectF)> {
+        if !self.is_finding() {
+            return None;
+        }
+        let grid = self.layout().grid;
+        self.finder.as_mut().map(|f| (f, grid))
+    }
+
+    fn look(&mut self) {
+        if let Some(f) = &mut self.finder {
+            f.look(&self.query);
+        }
+        self.scroll.jump(0.0);
+        self.selected = 0;
+        self.show_selection = false;
+        self.sel_rect = None;
+        self.tile_boosts.clear();
+        self.hover_hit = None;
+        self.caret_reset_at = Instant::now();
+        self.confirm_power = None;
+        self.dirty = true;
+    }
+
     pub fn heading(&self) -> &'static str {
-        if self.is_searching() {
-            tr("Search results")
-        } else {
-            match self.tab {
-                StartTab::Pinned => tr("Pinned"),
-                StartTab::All => tr("All apps"),
-            }
+        match self.tab {
+            StartTab::Pinned => tr("Pinned"),
+            StartTab::All => tr("All apps"),
         }
     }
 
@@ -675,23 +731,6 @@ impl StartState {
     }
 
     fn rebuild_filtered(&mut self) {
-        let q = self.query.trim().to_ascii_lowercase();
-        if !q.is_empty() {
-            let mut starts = Vec::new();
-            let mut contains = Vec::new();
-            for app in &self.all {
-                let lower = app.name.to_ascii_lowercase();
-                if lower.starts_with(&q) {
-                    starts.push(app.clone());
-                } else if lower.contains(&q) {
-                    contains.push(app.clone());
-                }
-            }
-            starts.extend(contains);
-            self.filtered = starts;
-            self.invalidate_layout();
-            return;
-        }
         self.filtered = match self.tab {
             StartTab::Pinned if !self.pinned.is_empty() => self.pinned.clone(),
             _ => self.all.iter().filter(|a| !a.tool).cloned().collect(),
@@ -717,6 +756,10 @@ impl StartState {
     }
 
     pub fn scroll_by_delta(&mut self, wheel_delta: i16) -> bool {
+        if let Some((f, view)) = self.finding() {
+            f.wheel(i32::from(wheel_delta), view);
+            return true;
+        }
         let max = self.max_scroll_dip();
         let next = wheel_target(self.scroll.pos(), self.scroll.target(), wheel_delta).clamp(0.0, max);
         if (next - self.scroll.target()).abs() < 0.01 {
@@ -728,6 +771,13 @@ impl StartState {
     }
 
     pub fn move_selection(&mut self, delta: isize) -> bool {
+        if let Some((f, view)) = self.finding() {
+            // A list: up and down go one line, not a row of the grid.
+            let by = delta.signum();
+            let moved = delta.unsigned_abs() == COLS && f.move_selection(by, view);
+            self.dirty |= moved;
+            return moved;
+        }
         let count = self.visible_count();
         if count == 0 {
             return false;
@@ -756,20 +806,37 @@ impl StartState {
     }
 
     pub fn push_char(&mut self, ch: char) -> bool {
-        if ch.is_control() || self.query.len() >= 48 {
+        if ch.is_control() || self.query.chars().count() >= QUERY_MOST {
             return false;
         }
         self.query.push(ch);
-        self.rebuild_filtered();
-        self.scroll.jump(0.0);
-        self.selected = 0;
-        self.show_selection = true;
-        self.sel_rect = None;
-        self.tile_boosts.clear();
         self.search_focused = true;
-        self.caret_reset_at = Instant::now();
-        self.confirm_power = None;
-        self.dirty = true;
+        self.look();
+        true
+    }
+
+    /// Text from the clipboard, as far as it fits on the line.
+    pub fn paste(&mut self, text: &str) -> bool {
+        let room = QUERY_MOST.saturating_sub(self.query.chars().count());
+        let line = text.lines().next().unwrap_or_default();
+        let more: String = line.chars().filter(|c| !c.is_control()).take(room).collect();
+        if more.is_empty() {
+            return false;
+        }
+        self.query.push_str(&more);
+        self.search_focused = true;
+        self.look();
+        true
+    }
+
+    /// Takes the last word off what is typed.
+    pub fn delete_word(&mut self) -> bool {
+        if self.query.is_empty() {
+            return false;
+        }
+        let kept = self.query.trim_end().trim_end_matches(|c: char| !c.is_whitespace()).len();
+        self.query.truncate(kept);
+        self.look();
         true
     }
 
@@ -778,13 +845,7 @@ impl StartState {
         self.search_focused = true;
         self.caret_reset_at = Instant::now();
         if self.query.pop().is_some() {
-            self.rebuild_filtered();
-            self.scroll.jump(0.0);
-            self.selected = 0;
-            self.show_selection = !self.query.is_empty();
-            self.sel_rect = None;
-            self.tile_boosts.clear();
-            self.dirty = true;
+            self.look();
             true
         } else {
             false
@@ -797,12 +858,7 @@ impl StartState {
         self.caret_reset_at = Instant::now();
         if !self.query.is_empty() {
             self.query.clear();
-            self.rebuild_filtered();
-            self.scroll.jump(0.0);
-            self.selected = 0;
-            self.show_selection = false;
-            self.sel_rect = None;
-            self.tile_boosts.clear();
+            self.look();
             self.grid_anim_at = Some(Instant::now());
             self.grid_anim_done = false;
             self.dirty = true;
@@ -853,6 +909,7 @@ impl StartState {
     fn layout_key(&self) -> LayoutKey {
         LayoutKey {
             searching: self.is_searching(),
+            finding: self.is_finding(),
             visible_count: self.visible_count(),
             scroll_pos_bits: self.scroll.pos().to_bits(),
             pinned_empty: self.pinned.is_empty(),
@@ -913,8 +970,9 @@ impl StartState {
 
         let cell_w = (grid.w / COLS as f32).floor();
         let cell_h = ROW_H;
-        let total = self.visible_count();
-        let max_scroll = self.max_scroll();
+        let finding = self.is_finding();
+        let total = if finding { 0 } else { self.visible_count() };
+        let max_scroll = if finding { 0 } else { self.max_scroll() };
         let scroll_px = self.scroll.pos().clamp(0.0, self.max_scroll_dip());
         let first_row = (scroll_px / cell_h).floor() as usize;
         let start_idx = first_row * COLS;
@@ -972,10 +1030,15 @@ impl StartState {
     pub fn hit(&mut self, x: f32, y: f32) -> Option<(StartHit, RectF)> {
         let _ = self.layout();
         let l = self.cached_layout();
+        if self.is_finding()
+            && let Some(h) = self.finder.as_ref().and_then(|f| f.hit(x, y, &self.chips, l.grid))
+        {
+            return Some((StartHit::Find(h), l.grid));
+        }
         if let Some(r) = l.clear && in_rect(r, x, y) {
             return Some((StartHit::ClearSearch, r));
         }
-        if !self.is_searching() && !self.pinned.is_empty() && in_rect(l.toggle, x, y) {
+        if !self.is_searching() && !self.is_finding() && !self.pinned.is_empty() && in_rect(l.toggle, x, y) {
             return Some((StartHit::ToggleTab, l.toggle));
         }
         if let Some(track) = l.scroll_track && in_rect(track, x, y) {
@@ -1010,7 +1073,7 @@ fn rect_for_hit(l: &StartLayout, hit: StartHit) -> Option<RectF> {
         StartHit::App(idx) => l.tiles.iter().find(|(i, _)| *i == idx).map(|(_, r)| *r),
         StartHit::Settings => Some(l.settings),
         StartHit::Power(action) => l.power.iter().find(|(a, _)| *a == action).map(|(_, r)| *r),
-        StartHit::Search | StartHit::Scrollbar => None,
+        StartHit::Search | StartHit::Scrollbar | StartHit::Find(_) => None,
     }
 }
 
@@ -1242,7 +1305,7 @@ fn is_tool_id(id: &str) -> bool {
 }
 
 /// Whether an app id is only the place of something to read.
-fn is_document(id: &str) -> bool {
+pub fn is_document(id: &str) -> bool {
     let ext = Path::new(id).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     id.contains('\\') && ["txt", "rtf", "htm", "html", "chm", "hlp", "pdf", "url", "md"].contains(&ext.as_str())
 }
@@ -1349,7 +1412,8 @@ fn fallback_name(entry: &str) -> String {
         .to_string()
 }
 
-pub fn paint(p: &mut Painter, state: &mut StartState, tile_icons: &[Option<ID2D1Bitmap1>], theme: &Theme) {
+/// `found_icons`: the icons of what was found, by its place in the list.
+pub fn paint(p: &mut Painter, state: &mut StartState, tile_icons: &[Option<ID2D1Bitmap1>], found_icons: &HashMap<usize, ID2D1Bitmap1>, theme: &Theme) {
     let t = theme.text;
     let muted = Rgba(t.0, t.1, t.2, 0x96);
     let faint = Rgba(t.0, t.1, t.2, 0x1A);
@@ -1404,7 +1468,7 @@ pub fn paint(p: &mut Painter, state: &mut StartState, tile_icons: &[Option<ID2D1
     p.push_clip(query_rect);
     if state.query.is_empty() {
         let ph_st = TextStyle { size: 13.0, color: muted, align: Align::Left, ..TextStyle::default() };
-        p.text(tr("Search apps"), RectF { x: query_rect.x + 4.0, w: (query_rect.w - 4.0).max(0.0), ..query_rect }, &ph_st);
+        p.text(tr("Search apps, settings and files"), RectF { x: query_rect.x + 4.0, w: (query_rect.w - 4.0).max(0.0), ..query_rect }, &ph_st);
     } else {
         p.text(&state.query, query_rect, &query_st);
     }
@@ -1439,16 +1503,30 @@ pub fn paint(p: &mut Painter, state: &mut StartState, tile_icons: &[Option<ID2D1
         p.icon('\u{E711}', cr, 10.5, with_alpha(t, 0.70 * state.clear_anim));
     }
 
+    // --- What was found, or the apps ---
+    let finding = state.is_finding();
+    if finding && let Some(f) = &state.finder {
+        let room = RectF { w: l.header.w, ..l.header };
+        // Before anything is typed there is nothing to filter: more room.
+        let chips = f.paint(p, room, l.grid, theme, &|i| found_icons.get(&i).cloned());
+        state.chips = chips;
+    }
+    let l = state.cached_layout();
+
     // --- Section Heading + Pinned/All Toggle Pill ---
     let head_st = TextStyle { size: 12.0, weight: 600, color: Rgba(t.0, t.1, t.2, 0xC8), align: Align::Left, ..TextStyle::default() };
     let head_r = RectF { x: l.header.x + 4.0, w: l.header.w - 94.0, ..l.header };
-    p.text(state.heading(), head_r, &head_st);
-    if state.visible_count() > 0 {
+    if !finding {
+        p.text(state.heading(), head_r, &head_st);
+    } else if !state.is_searching() {
+        p.text(tr("Search"), head_r, &head_st);
+    }
+    if state.visible_count() > 0 && !finding {
         let x = p.text_width(state.heading(), &head_st) + 8.0;
         let count_st = TextStyle { size: 11.5, color: with_alpha(t, 0.45), align: Align::Left, ..TextStyle::default() };
         p.text(&state.visible_count().to_string(), RectF { x: head_r.x + x, w: (head_r.w - x).max(0.0), ..head_r }, &count_st);
     }
-    if !state.is_searching() && !state.pinned.is_empty() {
+    if !finding && !state.pinned.is_empty() {
         let tog_pressed = state.pressed == Some(StartHit::ToggleTab);
         let tog_a = if tog_pressed { 0.16 } else { 0.08 };
         p.round_rect(l.toggle, 8.0, with_alpha(t, tog_a));
@@ -1475,7 +1553,9 @@ pub fn paint(p: &mut Painter, state: &mut StartState, tile_icons: &[Option<ID2D1
     }
 
     let apps = state.filtered_apps();
-    if l.tiles.is_empty() {
+    if finding {
+        // Drawn above.
+    } else if l.tiles.is_empty() {
         let empty_st = TextStyle { size: 12.5, color: muted, align: Align::Center, ..TextStyle::default() };
         p.text(tr("No matching apps"), l.grid, &empty_st);
     } else {
@@ -1537,7 +1617,7 @@ pub fn paint(p: &mut Painter, state: &mut StartState, tile_icons: &[Option<ID2D1
     }
 
     // While the scrollbar is dragged, the letter the list has come to.
-    let letter_a = if state.dragging_scroll && state.tab == StartTab::All && !state.is_searching() { state.scroll_hover } else { 0.0 };
+    let letter_a = if state.dragging_scroll && state.tab == StartTab::All && !finding { state.scroll_hover } else { 0.0 };
     if letter_a > 0.02
         && let Some(thumb) = l.scroll_thumb
         && let Some(letter) = l.tiles.first().and_then(|(i, _)| apps.get(*i)).and_then(|a| first_letter(&a.name))
@@ -1579,6 +1659,8 @@ pub fn paint(p: &mut Painter, state: &mut StartState, tile_icons: &[Option<ID2D1
         Some((trf("Click again: {}", &[&act.label()]), Rgba(0xFF, 0xAA, 0xAA, 0xFF)))
     } else if let Some(StartHit::Power(act)) = state.hover_hit {
         Some((act.label().to_string(), muted))
+    } else if let Some(h) = state.finder.as_ref().filter(|_| finding).and_then(Finder::hint) {
+        Some((h.to_string(), muted))
     } else {
         None
     };
@@ -1630,6 +1712,9 @@ mod tests {
         let mut s = StartState {
             tab: StartTab::All,
             query: String::new(),
+            finder: None,
+            search_first: false,
+            chips: Vec::new(),
             pinned: Vec::new(),
             all,
             filtered: Vec::new(),
@@ -1687,7 +1772,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_are_found_by_typing_but_stay_out_of_the_list() {
+    fn tools_stay_out_of_the_list() {
         for id in [r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\charmap.exe", r"{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}\odbcad32.exe", "MicrosoftWindows.Client.CBS_x!WindowsBackup"] {
             assert!(is_tool_id(id), "{id}");
         }
@@ -1706,9 +1791,6 @@ mod tests {
         s.all[1].tool = true;
         s.rebuild_filtered();
         assert_eq!(s.visible_count(), 2);
-        s.query = "app 01".into();
-        s.rebuild_filtered();
-        assert_eq!(s.visible_count(), 1);
     }
 
     #[test]
@@ -1951,7 +2033,7 @@ mod tests {
 
         for speed in [BarSpeed::Quick, BarSpeed::Normal, BarSpeed::Calm] {
             let pace = speed.pace();
-            let anim_ms = (180.0 * pace).ceil() as u32;
+            let anim_ms = crate::render::island::start_exit_ms(pace) as u32;
             let timer_ms = flyout::fade_ms(pace);
             assert!(
                 timer_ms > anim_ms,
@@ -1962,9 +2044,9 @@ mod tests {
                 "{speed:?}: fade timer ({timer_ms} ms) should not unnecessarily linger past exit ({anim_ms} ms)"
             );
         }
-        assert_eq!(flyout::fade_ms(BarSpeed::Quick.pace()), 168);
-        assert_eq!(flyout::fade_ms(BarSpeed::Normal.pace()), flyout::FADE_MS);
-        assert_eq!(flyout::fade_ms(BarSpeed::Calm.pace()), 330);
+        assert!(flyout::fade_ms(BarSpeed::Quick.pace()) > 200, "at the quick speed too, it is seen to go");
+        assert!(flyout::fade_ms(BarSpeed::Calm.pace()) > flyout::fade_ms(BarSpeed::Quick.pace()));
+        assert!(flyout::fade_ms(0.0) < 100, "without animations, at once");
     }
 
     #[test]
@@ -2017,12 +2099,14 @@ mod tests {
     }
 
     #[test]
-    fn a_search_finds_an_app_that_was_found_after_typing() {
+    fn what_is_typed_can_be_pasted_and_taken_off_by_the_word() {
         let mut s = state_at(3, Instant::now());
-        "zeb".chars().for_each(|c| assert!(s.push_char(c)));
-        assert_eq!(s.visible_count(), 0);
-        s.set_found(&[StartApp { name: "Zebra".into(), target: "z".into(), key: "z".into(), tool: false }]);
-        assert_eq!(s.app_at(s.selected).unwrap().name, "Zebra");
+        "a brown bear".chars().for_each(|c| assert!(s.push_char(c)));
+        assert!(s.delete_word() && s.query == "a brown " && s.delete_word() && s.query == "a ");
+        assert!(s.paste("fox\r\nand more") && s.query == "a fox");
+        assert!(!s.paste("\r\n") && s.paste(&"x".repeat(500)));
+        assert_eq!(s.query.chars().count(), QUERY_MOST);
+        assert!(s.clear_query() && !s.delete_word());
     }
 
     #[test]
@@ -2139,7 +2223,7 @@ mod tests {
                 Some(crate::ui::painter::shot::app_icon(p, 96, glyphs[i % glyphs.len()], c))
             })
             .collect();
-        paint(p, s, &icons, &theme);
+        paint(p, s, &icons, &HashMap::new(), &theme);
     }
 
     #[test]
