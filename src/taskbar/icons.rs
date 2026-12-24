@@ -250,8 +250,74 @@ pub fn icon_pixels(source: &str, px: i32) -> Result<(u32, u32, Vec<u8>)> {
     let own = std::env::current_exe().map(|p| p.to_string_lossy().eq_ignore_ascii_case(source)).unwrap_or(false);
     let side = px.max(1) as u32;
     let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
-    let (w, h, buf) = if own { own_icon(&wic, px)? } else { shell_pixels(&wic, source, px, SIIGBF_ICONONLY)? };
-    resized(&wic, (w, h, buf), side)
+    let mut got = if own { own_icon(&wic, px)? } else { shell_pixels(&wic, source, px, SIIGBF_ICONONLY)? };
+    if !own && has_plate(&got) {
+        got = bare_logo(source, px).unwrap_or(got);
+    }
+    resized(&wic, got, side)
+}
+
+/// Whether the picture is a square of one colour with something on it: older
+/// builds of Windows 11 put many packaged apps' logos on one.
+fn has_plate((w, h, px): &(u32, u32, Vec<u8>)) -> bool {
+    let (w, h) = (*w as usize, *h as usize);
+    let at = |x: usize, y: usize| &px[(y * w + x) * 4..][..4];
+    let seen = || (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|(x, y)| at(*x, *y)[3] > 8);
+    let Some((l, t, r, b)) = seen().fold(None, |a: Option<(usize, usize, usize, usize)>, (x, y)| {
+        Some(a.map_or((x, y, x, y), |(l, t, r, b)| (l.min(x), t.min(y), r.max(x), b.max(y))))
+    }) else {
+        return false;
+    };
+    let same = |p: &[u8]| p[3] > 250 && p.iter().zip(at(l, t)).all(|(a, b)| a.abs_diff(*b) <= 6);
+    r > l && b > t && (l..=r).all(|x| same(at(x, t)) && same(at(x, b))) && (t..=b).all(|y| same(at(l, y)) && same(at(r, y)))
+}
+
+/// The logo without a square that a packaged app has for taskbars, when it
+/// comes with one that can be seen on any colour.
+fn bare_logo(source: &str, px: i32) -> Option<(u32, u32, Vec<u8>)> {
+    let (family, app) = source.strip_prefix(r"shell:AppsFolder\")?.split_once('!')?;
+    let dir = super::jumplist::package_install_dir(family)?;
+    let logo = logo_in(&std::fs::read_to_string(dir.join("AppxManifest.xml")).ok()?, app)?;
+    let logo = dir.join(logo);
+    let (stem, ending) = (logo.file_stem()?.to_str()?, logo.extension()?.to_str()?);
+    let names = std::fs::read_dir(logo.parent()?).ok()?.flatten();
+    let sizes = names.filter_map(|e| Some((bare_size(e.file_name().to_str()?, stem, ending)?, e.path()))).collect();
+    let picture = crate::render::image::decode_pixels(&std::fs::read(nearest(sizes, px as u32)?).ok()?, px as u32).ok()?;
+    stands_alone(&picture.2).then_some(picture)
+}
+
+/// The small logo the application `app` names in its package's manifest.
+fn logo_in(manifest: &str, app: &str) -> Option<String> {
+    use crate::notifications::toast::{attr, document};
+    let apps = document(manifest)?.SelectNodes(&HSTRING::from("//*[local-name()='Application']")).ok()?;
+    let own = apps.into_iter().find(|n| attr(n, "Id") == app)?;
+    let looks = own.SelectSingleNode(&HSTRING::from(".//*[local-name()='VisualElements']")).ok()?;
+    Some(attr(&looks, "Square44x44Logo")).filter(|l| !l.is_empty())
+}
+
+/// The size of the file `name` if it is the logo `stem`.`ending` without a
+/// square: "Logo.targetsize-32_altform-unplated.png".
+fn bare_size(name: &str, stem: &str, ending: &str) -> Option<u32> {
+    let name = name.to_ascii_lowercase();
+    let kind = name.strip_prefix(&format!("{}.", stem.to_ascii_lowercase()))?.strip_suffix(&format!(".{}", ending.to_ascii_lowercase()))?;
+    let (a, b) = kind.split_once('_')?;
+    let size = match (a, b) {
+        (size, "altform-unplated") | ("altform-unplated", size) => size,
+        _ => return None,
+    };
+    size.strip_prefix("targetsize-")?.parse().ok()
+}
+
+/// The smallest that is large enough, else the largest.
+fn nearest<T>(mut sizes: Vec<(u32, T)>, px: u32) -> Option<T> {
+    sizes.sort_by_key(|(s, _)| (*s < px, if *s < px { u32::MAX - *s } else { *s }));
+    sizes.into_iter().next().map(|(_, t)| t)
+}
+
+/// Not all white nor all black: such a logo needs its square to be seen.
+fn stands_alone(px: &[u8]) -> bool {
+    let of = |far: fn(u8, u8) -> bool| px.chunks_exact(4).any(|p| p[3] > 128 && p[..3].iter().any(|c| far(*c, p[3])));
+    of(|c, a| a.saturating_sub(c) > 40) && of(|c, _| c > 40)
 }
 
 /// Pixels made `side` square, smoothly (as they are when they already are).
@@ -415,6 +481,53 @@ mod tests {
             [on_white(p[0]), on_white(p[1]), on_white(p[2]), 255]
         }));
         std::fs::write(path, f).unwrap();
+    }
+
+    #[test]
+    fn a_square_behind_a_logo_is_noticed() {
+        let draw = |colour: &dyn Fn(u32, u32) -> [u8; 4]| (16, 16, (0..256).flat_map(|i| colour(i % 16, i / 16)).collect::<Vec<u8>>());
+        let inside = |x: u32, y: u32| (5..11).contains(&x) && (5..11).contains(&y);
+        assert!(has_plate(&draw(&|x, y| if inside(x, y) { [255; 4] } else { [200, 80, 10, 255] })));
+        // With room around the square, as some sizes have.
+        assert!(has_plate(&draw(&|x, y| if (2..14).contains(&x) && (2..14).contains(&y) { [200, 80, 10, 255] } else { [0; 4] })));
+        assert!(!has_plate(&draw(&|x, y| if inside(x, y) && x + y != 10 { [255; 4] } else { [0; 4] })), "a logo by itself");
+        assert!(!has_plate(&draw(&|x, _| [x as u8 * 16, 80, 10, 255])), "a picture");
+        assert!(!has_plate(&draw(&|_, _| [0; 4])));
+    }
+
+    #[test]
+    fn the_logo_without_a_square_is_found_by_its_name() {
+        let size = |n| bare_size(n, "Square44x44Logo", "png");
+        assert_eq!(size("Square44x44Logo.targetsize-32_altform-unplated.png"), Some(32));
+        assert_eq!(size("square44x44logo.altform-unplated_targetsize-48.png"), Some(48));
+        for other in ["Square44x44Logo.png", "Square44x44Logo.targetsize-32.png", "Square44x44Logo.scale-200.png", "Square44x44Logo.targetsize-32_altform-lightunplated.png", "Square44x44Logo.targetsize-32_altform-unplated_contrast-black.png"] {
+            assert_eq!(size(other), None, "{other}");
+        }
+        assert_eq!(nearest(vec![(16, 'a'), (48, 'b'), (32, 'c')], 30), Some('c'));
+        assert_eq!(nearest(vec![(16, 'a'), (24, 'b')], 30), Some('b'));
+        let manifest = r"<Package xmlns='x' xmlns:uap='y'><Applications><Application Id='Other'><uap:VisualElements Square44x44Logo='o.png'/></Application><Application Id='App'><uap:VisualElements Square44x44Logo='Assets\Logo.png'/></Application></Applications></Package>";
+        assert_eq!(logo_in(manifest, "App").as_deref(), Some(r"Assets\Logo.png"));
+        assert_eq!(logo_in(manifest, "None"), None);
+    }
+
+    #[test]
+    fn a_white_or_black_logo_keeps_its_square() {
+        assert!(!stands_alone(&[255; 16]) && !stands_alone(&[0, 0, 0, 255, 0, 0, 0, 0]));
+        assert!(stands_alone(&[200, 80, 10, 255]));
+        assert!(stands_alone(&[255, 255, 255, 255, 0, 0, 0, 255]), "white on black");
+    }
+
+    /// How many packaged apps have a square here, and a logo without one.
+    #[test]
+    #[ignore = "reads this PC's app icons: says how many, no names"]
+    fn live_squares_behind_packaged_apps() {
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let wic: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.unwrap();
+        let ids = std::env::var("NP_APPS").unwrap_or_default();
+        let all: Vec<String> = ids.split(';').filter(|i| !i.is_empty()).map(|i| format!(r"shell:AppsFolder\{i}")).collect();
+        let square = all.iter().filter(|s| shell_pixels(&wic, s, 32, SIIGBF_ICONONLY).is_ok_and(|p| has_plate(&p))).count();
+        let bare: Vec<_> = all.iter().filter_map(|s| bare_logo(s, 32)).collect();
+        println!("{} apps, {square} with a square, {} with a logo of its own, {} of those a square", all.len(), bare.len(), bare.iter().filter(|p| has_plate(p)).count());
     }
 
     /// Every pin's and open window's icon at the dock's size and at the
