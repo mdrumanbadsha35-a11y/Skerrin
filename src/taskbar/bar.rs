@@ -620,9 +620,10 @@ const GLYPH_MIC: char = '\u{E720}';
 const GLYPH_MIC_OFF: char = '\u{EC54}';
 const MIC_ICON: f32 = 15.0;
 const GLYPH_WIFI: char = '\u{E701}';
-const GLYPH_WIFI_1: char = '\u{E871}';
-const GLYPH_WIFI_2: char = '\u{E872}';
-const GLYPH_WIFI_3: char = '\u{E873}';
+/// E871 is the one for no signal.
+const GLYPH_WIFI_1: char = '\u{E872}';
+const GLYPH_WIFI_2: char = '\u{E873}';
+const GLYPH_WIFI_3: char = '\u{E874}';
 const GLYPH_WIRED: char = '\u{E839}';
 /// The speaker with no, one, two and three waves.
 const GLYPH_SOUND: [char; 4] = ['\u{E992}', '\u{E993}', '\u{E994}', '\u{E995}'];
@@ -2178,6 +2179,8 @@ mod tests {
         assert_eq!(net_look(Net::Wifi(None), &t).0, GLYPH_WIFI);
         assert_eq!(net_look(Net::Wifi(Some(1)), &t).0, GLYPH_WIFI_1);
         assert_eq!(net_look(Net::Wifi(Some(3)), &t).0, GLYPH_WIFI_3);
+        // The same as in Quick Controls' list (`WIFI_BARS`).
+        assert_eq!([GLYPH_WIFI_1, GLYPH_WIFI_2, GLYPH_WIFI_3], ['\u{E872}', '\u{E873}', '\u{E874}']);
         assert_eq!(net_look(Net::Wired, &t), (GLYPH_WIRED, t.text));
         assert_eq!(net_look(Net::Offline, &t), (GLYPH_WIFI, t.subtext));
     }
