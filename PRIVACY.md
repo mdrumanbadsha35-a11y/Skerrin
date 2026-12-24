@@ -12,7 +12,9 @@ PC.
 | What | What for | Kept |
 |---|---|---|
 | What you copy | the clipboard history | at most 200 items unless you choose another number, until you delete them |
-| Your notifications, if Windows gives it access | to show them in the island. For one you open there, also its buttons and pictures, from the file Windows keeps notifications in | not saved |
+| Your notifications, if Windows gives it access | to show them in the island. For one you open there, also its buttons and pictures, and for a new one whether it is a call, from the file Windows keeps notifications in | not saved |
+| Who calls and their picture, from WhatsApp's window during a call, and where their name stands above the chat when you call from here (never the messages) | to show the call in the island, with buttons to answer or hang up | not saved |
+| How loud WhatsApp plays during a call (a number, never the sound) | to move the bars with the other one's voice | not saved |
 | An answer you write to a notification | handed to the app the notification is from, which sends it as it always does | not saved |
 | Which app is in front and which run behind it | screen time: names of apps and minutes | at most 14 days |
 | Wi-Fi networks nearby, when you open their list | to show and join them. Windows counts this as your location and asks you first | not saved |
@@ -22,6 +24,7 @@ PC.
 | Files you put on the shelf | to drag them out again | only where they are, not the files |
 | Screenshots you take, wallpapers you pick | to show and use them | until you delete them |
 | The last things you opened from Search | to offer them again | the last 10 |
+| What you open most from Search, and what you typed for it | to put it first next time | at most 200 things, always encrypted for your Windows account, until you clear the recent list in the Search tab |
 
 All of it is in the app's own data folder on your PC, and so are your settings,
 with the place you typed for the weather.

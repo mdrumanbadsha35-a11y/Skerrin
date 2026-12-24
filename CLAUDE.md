@@ -79,7 +79,9 @@ on them.
 
 **Popups.** Messages (`SizeClass::Popup`) unfold and fold away at half the open
 island's speed (`MESSAGE_EASE` in `app.rs`), with their words coming down and
-going up; levels such as the volume stay quick.
+going up; levels such as the volume stay quick. The Search tab closes at that
+speed too, and Start's window never takes less than `start_exit_ms`: closed by a
+key, both were gone before the eye saw them go.
 
 **Music** (`music/`). Everything comes from Windows' media controls, so a
 browser's tab is a player like any other; there is nothing special for YouTube.
@@ -178,6 +180,15 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
   button closes it on release.
   Windows' tools and developers' consoles (`StartApp::tool`) are found by typing
   only, manuals and web links not at all.
+- **Searching** (`startsearch.rs`): typing in Start shows what was found in the
+  place of the grid, and the dock's search button opens Start for searching only
+  (`search_first`; the owner wanted this in the place of Windows' Search in
+  December 2026). It is found by `src/search/`, shared with the island's tab:
+  `matching.rs` (accents, first letters, a slip forgiven only when nothing
+  answers as typed), `habits.rs` (what was opened after the same letters comes
+  first), `units.rs`, and the files from Windows' index. Enter sends the words to
+  the web only once nothing here is known to answer. A power switch is found by
+  its name, never by a slip, and asks once more like its button.
 - **Jump Lists** (`jumplist.rs`): read on demand when an app is right-clicked,
   capped in file size (2 MB) and time (120 ms). Recent and Frequent items come
   from `IApplicationDocumentLists` where Windows provides them; tasks, custom
@@ -358,7 +369,7 @@ it.
   switch. New services need a row in the README's "What goes online".
 - **No features that drive other apps' windows.** A tab with mute and end
   buttons for calls was built and taken out again: it broke with every update
-  of the apps. Snap zones and a colour picker were declined too.
+  of the apps. (WhatsApp's ringing window is the exception, see below.) Snap zones and a colour picker were declined too.
 - **The shelf never copies, moves or deletes files itself.** It keeps paths. What
   it is given is never taken as a move; dragged out, the target copies, or
   moves when the user has chosen that.
@@ -374,8 +385,7 @@ it.
   (`support.rs`).
 - Don't take code or layouts from other notch apps; several have licences that
   forbid it.
-- **Also declined:** progress bars on dock icons (#13), an app drawer, our own
-  Start or Search, one switch to hide all Windows banners (#24), and anything
+- **Also declined:** progress bars on dock icons (#13), an app drawer, one switch to hide all Windows banners (#24), and anything
   built on undocumented Windows parts that break with updates.
 - **Notifications in full** (`notifications/detail.rs`): a click fills the island
   with one and all others of its sender, a second click within Windows'
@@ -387,7 +397,59 @@ it.
   the page simply has no buttons. Answers go back the documented way, through
   the app's `INotificationActivationCallback`; an app that names none gets no
   line to answer in. Pictures come from this PC only, never from the web.
+  What moves on the page is worked out while drawing, from when it began
+  (`eased`, `part`); `runs` keeps it being drawn until all has come to rest, and
+  no longer. `picture_a_page_in_motion` draws moments of it.
   Never send an answer to a real person when trying things.
+- **Calls** (`PopupKind::Call`): each new notification is looked at in that same
+  store, and one that says it is a call (`scenario="incomingCall"` or a looping
+  ring) gets a banner of its own with the app's buttons. It goes when Windows
+  takes the notification away. While it
+  shows, the pointer doesn't open the island: the click would land on a tab that has
+  come under it. A message that is pointed at opens in full (`NotifAction::Peek`), but
+  doesn't take the keyboard: what is typed elsewhere would go to somebody. A click
+  within `MEANT_MS` of that was meant for the small message and presses nothing, as the
+  button to call may be under it. Not when the pointer was there before it came: then
+  the message only stays longer (`PopupQueue::hold`).
+- **WhatsApp's calls** (`popups/calls.rs`) ring in a window of its own, without
+  a notification. The one exception to not driving other apps' windows, which
+  the owner asked for in December 2026 knowing that an update of WhatsApp may
+  break it. The window is read and pressed through UI Automation, on a thread,
+  only during a call, by WhatsApp's own names for its parts (the constants at the
+  top; they are the same in every language), and ringing also by its shape should
+  they change (`ring_by_shape`). After an update of WhatsApp that breaks it, look
+  for the new names in `WhatsApp.Design\Voip\*.xbf` in its folder: names only,
+  its code isn't taken apart. A group's call has Open and Ignore, and is joined in
+  the window, which then stays, as does a video call's. Of the window with the chats only the row above one is read (see `dial`).
+  When the shape isn't there, no banner comes and WhatsApp's window rings as
+  before. It is one window for the whole call. While the island shows the call
+  it is kept below every screen (`put_away`), never hidden or minimised, and made see-through, as it puts itself back in
+  the middle several times while it grows (`guard`, from before the press). A button pressed
+  there shows its tooltip, a window of its own that Windows puts on the screen: `tips`. The window
+  also takes the keyboard then, which goes back to the window before; only going
+  to it from another window (`Asked`) means the user wants it. Minimised by the
+  user it turns into a small window (`is_small`) without a button to hang up: on
+  a voice call that is sent away too, and made large again (`enlarge`) before a
+  button is pressed. Whether the microphone is off is read from the large window
+  only: the small one's switch keeps its name. Whenever the island can't show the call, the
+  window must come back (`bring_back`, `let_go`, `leave_ringing_to_its_window`,
+  and at the next start). A video call's window is left where it is.
+  The closed island then shows `App::talk`: the bars follow how loud WhatsApp
+  plays (`listen`), pointing at it opens a card with hang up, microphone and
+  window, and a click beside those opens the island.
+  `live_a_window_is_read_and_its_button_pressed`
+  tries it on a stand-in window; never press in a real call yourself.
+  When a call begins or ends WhatsApp brings up its chats; `keep_scene` puts
+  that window back as it stood, once.
+  Calling somebody from a message (`dial`) opens their chat as a click on the
+  notification does, and presses the call button above it (the owner asked for
+  that in December 2026). WhatsApp's link for calls (`whatsapp://newcall`) was tried
+  first: it asks for a phone number and once more whether to call, and then calls
+  nobody. The button is known by its row (`button_in_row`): the sender's name, then
+  video, voice, search and more, looked at twice and pressed once. In any other row
+  nothing is pressed, and the chat is left open. Only parts that say this name are
+  asked for, and their row; nothing else on that page is read or driven. There is no
+  way in for a voice message.
 - **Windows' banners** are only hidden as they come (`popups/banners.rs`,
   `only_here`), never switched off in Windows, and only while the island shows
   the same ones. A banner's window has no height when it appears, so it is hidden

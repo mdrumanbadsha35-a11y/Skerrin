@@ -103,7 +103,7 @@ clock. Every tab can be switched on or off there.
 | **Music.** Whatever plays on your PC, YouTube in the browser included, with a seek bar, volume, lyrics and captions.<br>![Music](docs/pictures/music.png) | **Search** (Alt+Space). Apps, settings and files. Before you type, the last 10 things you opened.<br>![Search](docs/pictures/search.png) |
 | **Calendar.** The month and your reminders. Write "call mum 6pm" and the island tells you then.<br>![Calendar](docs/pictures/calendar.png) | **Todo.** Tasks to tick off. "Pay rent friday" gets that day, and what is late turns red.<br>![Todo](docs/pictures/todo.png) |
 | **Clipboard.** What you copied, to paste, pin, search or drag out.<br>![Clipboard](docs/pictures/clipboard.png) | **File shelf.** Drop files on the island, go to another folder or app, and drag them out again.<br>![File shelf](docs/pictures/shelf.png) |
-| **Quick Controls.** Volume, brightness, Wi-Fi, Bluetooth, night light and more.<br>![Quick Controls](docs/pictures/controls.png) | **Notifications.** Those of Windows' notification centre. Click one to read all of it and to answer, double-click it to open its app, or swipe it aside.<br>![Notifications](docs/pictures/notifications.png) |
+| **Quick Controls.** Volume, brightness, Wi-Fi, Bluetooth, night light and more.<br>![Quick Controls](docs/pictures/controls.png) | **Notifications.** Those of Windows' notification centre. Point at one that pops up, or click one, to read all of it and to answer; double-click it to open its app, or swipe it aside. A call, WhatsApp's too, shows who it is, with buttons to answer or decline. While you talk, the closed island shows the caller, the time and their voice as moving bars; point at it to hang up or switch the microphone off.<br>![Notifications](docs/pictures/notifications.png) |
 | **Notes.** Write something down. It saves itself.<br>![Notes](docs/pictures/notes.png) | **Widgets.** Weather, a timer, and your drives, which open with a click.<br>![Widgets](docs/pictures/widgets.png) |
 | **Wallpapers.** Calm, Nature, Space and others, cut to your screen. "Daily" brings a new one every day.<br>![Wallpapers](docs/pictures/wallpapers.png) | **Tools.** Screenshots, and files into other formats.<br>![Tools](docs/pictures/tools.png) |
 | **Task Manager.** What your PC is doing, and an ✕ to end an app.<br>![Task Manager](docs/pictures/taskmgr.png) | **Screen time.** How long you used each app, today and in the last 7 days.<br>![Screen time](docs/pictures/screentime.png) |
@@ -264,6 +264,13 @@ the same glass. Type to find an
 app, scroll through all of them, or keep to the ones you pinned. Below are
 Settings and the power buttons.
 
+**Searching.** Just start typing, or click the search button beside Start. The
+best match stands on top, then apps, Windows' settings and your files; Tab
+goes from one kind to the next. Typing mistakes and missing accents don't matter,
+and what you opened before for the same letters comes first. It also works out
+sums ("12*7") and measures ("10 km in miles"). Ctrl+Enter starts an app as
+administrator, or shows a file in its folder.
+
 ## File preview
 
 Select a file in Explorer or on the desktop and press **Space**. The arrow keys
@@ -315,6 +322,7 @@ folder, that is `%LOCALAPPDATA%\Programs\Islet\data`.
 | Screenshots, until you delete them | `screenshots\` |
 | Wallpapers you picked, and a copy of your own one | `wallpapers\` |
 | The last things opened from Search | `search.json` |
+| What you open most, and after typing what, so it comes first | `search-habits.json`, always encrypted |
 | Notes | `notes.json` |
 | Reminders, until a week after their time | `reminders.json` |
 | The links of the calendars you follow, always encrypted (their events are not kept) | `calendars.json` |
