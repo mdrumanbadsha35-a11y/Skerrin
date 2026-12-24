@@ -17,13 +17,13 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_
 use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Notifications::{INotificationActivationCallback, NOTIFICATION_USER_INPUT_DATA};
 use windows::Win32::UI::Shell::PropertiesSystem::{GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName};
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_LWIN;
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::{GUID, HSTRING, PCSTR, PCWSTR, s, w};
 
 use super::toast::{self, By, Button, Toast};
 use crate::events::{AppEvent, EventSender};
 use crate::log;
+use crate::popups::banners;
 use crate::render::image::decode_pixels;
 use crate::taskbar::jumplist::{package_install_dir, resolve_ms_appdata};
 use crate::taskbar::pins::{launch_app, valid_app_id};
@@ -52,8 +52,8 @@ pub enum News {
     /// Who it is from, whether it can be answered, and else what it asks: its
     /// buttons, and what any of them gives the app.
     Looks { id: u32, face: Option<Pixels>, answers: bool, buttons: Vec<Button>, inputs: Vec<(String, String)> },
-    /// Only Windows could pass the button on, and its banner has gone: its
-    /// notification centre was opened, where the button still is.
+    /// Only Windows could pass the button on, and it wasn't to be found: its
+    /// notification centre was opened, to look oneself.
     Elsewhere { id: u32 },
     /// Somebody calls: notification `id` rings.
     Rings { id: u32, found: Box<Found> },
@@ -96,7 +96,7 @@ pub fn listen_for_calls(new: Vec<(u32, String)>, tx: EventSender) {
         for (id, aumid) in new {
             let toast = read(id, &aumid);
             if toast.as_ref().is_some_and(|t| !t.buttons.is_empty()) {
-                crate::popups::banners::came();
+                banners::came();
             }
             match toast {
                 Some(toast) if toast.call => tx.send(AppEvent::Notif(News::Rings { id, found: Box::new(with_pictures(toast, &aumid)) })),
@@ -126,8 +126,7 @@ fn with_pictures(toast: Toast, aumid: &str) -> Found {
 }
 
 /// Presses `button` with these inputs, as on Windows' own banner.
-/// `title`: the notification's.
-pub fn press(id: u32, (aumid, title): (String, String), button: Button, mut inputs: Vec<(String, String)>, tx: EventSender) {
+pub fn press(id: u32, (aumid, _): (String, String), button: Button, mut inputs: Vec<(String, String)>, tx: EventSender) {
     let_come_forward();
     if let Some(c) = &button.choice {
         inputs.iter_mut().filter(|(list, _)| *list == c.list).for_each(|(_, chosen)| chosen.clone_from(&c.id));
@@ -135,14 +134,20 @@ pub fn press(id: u32, (aumid, title): (String, String), button: Button, mut inpu
     crate::net::spawn("notification", move || {
         // The button on the banner, and what is to be picked from its list first.
         let (label, pick) = button.choice.as_ref().map_or((&button.label, None), |c| (&c.confirm, Some(button.label.as_str())));
-        if button.by == By::Banner && !crate::popups::banners::press(&title, label, pick) {
-            // Win+N, where it can still be answered.
-            crate::controls::system::send_keys(&[VK_LWIN.0, u16::from(b'N')]);
+        if button.by == By::Banner && !press_where_shown(id, &aumid, label, pick) {
             return tx.send(AppEvent::Notif(News::Elsewhere { id }));
         }
         let ok = button.by == By::Banner || tell(&aumid, button.by, &button.args, &inputs);
         tx.send(AppEvent::Notif(News::Told { id, ok }));
     });
+}
+
+/// On the banner while there is one, and else in Windows' notification centre.
+fn press_where_shown(id: u32, aumid: &str, label: &str, pick: Option<&str>) -> bool {
+    // All its words: an app may ask several things under the same heading.
+    let words = store().and_then(|f| payload(&f, id, aumid)).map(|xml| toast::words(&xml)).unwrap_or_default();
+    let asked = banners::Asked { words: &words, label, pick };
+    banners::press(&asked) || banners::press_in_centre(&asked)
 }
 
 /// Opens the app at what notification `id` is about, or else just the app.

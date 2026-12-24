@@ -133,6 +133,22 @@ pub fn document(xml: &str) -> Option<XmlDocument> {
     Some(doc)
 }
 
+/// Windows shows no more lines than these.
+const LINES_MOST: usize = 3;
+
+/// The lines Windows shows of it, its heading first.
+pub fn words(xml: &str) -> Vec<String> {
+    let Some(doc) = document(xml) else { return Vec::new() };
+    let lines = |binding: &str| -> Vec<String> {
+        let all = doc.SelectNodes(&HSTRING::from(format!("//visual/binding{binding}/text[not(@placement)]")));
+        let all = all.map(|l| l.into_iter().filter_map(|n| n.InnerText().ok()).map(|t| t.to_string_lossy()).collect::<Vec<_>>()).unwrap_or_default();
+        all.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).take(LINES_MOST).collect()
+    };
+    // Others with it are for older versions of Windows.
+    let new = lines("[@template='ToastGeneric']");
+    if new.is_empty() { lines("[1]") } else { new }
+}
+
 /// The attribute `name` of `n`; empty when it has none.
 pub fn attr(n: &IXmlNode, name: &str) -> String {
     let found = n.Attributes().and_then(|a| a.GetNamedItem(&HSTRING::from(name))).and_then(|a| a.InnerText());
@@ -382,6 +398,15 @@ mod tests {
             assert!(!person(no), "{no}");
         }
         assert!(!from_a_person("open"));
+    }
+
+    #[test]
+    fn its_words_are_the_lines_windows_shows() {
+        assert_eq!(words(CHAT), ["Anna", "Lunch?"]);
+        let more = "<toast><visual><binding template='ToastText02'><text>Old</text></binding><binding template='ToastGeneric'><text> Asks </text><text/><text>May I?</text><text placement='attribution'>by Mail</text></binding></visual></toast>";
+        assert_eq!(words(more), ["Asks", "May I?"]);
+        assert_eq!(words("<toast><visual><binding template='ToastText02'><text>Old</text></binding></visual></toast>"), ["Old"]);
+        assert!(words("nothing").is_empty());
     }
 
     #[test]

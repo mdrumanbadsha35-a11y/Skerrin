@@ -264,6 +264,9 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
   (DBeaver). The zoom takes the largest size with the dock icon's outline,
   else that icon made larger (`icons::zoom_pixels`); `audit_icon_sizes_match`
   checks every pin and window.
+- **Squares behind packaged apps' icons**: older builds of Windows 11 (22H2) hand
+  out the logo on one. Then the app's own file without it is taken
+  (`icons::bare_logo`). Newer builds don't do this, so it can't be seen there.
 
 The island and dock must survive "minimise all" and "show desktop": while that
 happens, the desktop briefly looks like a fullscreen window, so both look again
@@ -434,7 +437,10 @@ it.
   apps, as Realtek's) gets no line to answer in, and its buttons are pressed on Windows'
   own banner (`banners::press`, UI Automation): it has them hidden too, but only for the
   seconds it would show, and takes no press while it slides in (`SETTLES_MS`). Later than
-  that, Windows' notification centre is opened. A choice is picked from the banner's list
+  that they are pressed in Windows' notification centre, opened unseen for a moment
+  (`press_in_centre`; most are folded in there and have no buttons until unfolded): it must be shown again after, or it stays unseen for the user too.
+  Only the one notification with just the same words counts (`button_of`), as a button
+  may allow something; if none or two have them, the centre is left open. A choice is picked from the banner's list
   first (`choose`), and only confirmed once it is seen to be the chosen one.
   `live_an_answer_reaches_an_app_that_only_windows_can_call` tries it. Pictures come from this PC only, never from the web.
   What moves on the page is worked out while drawing, from when it began

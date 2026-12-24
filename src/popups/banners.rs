@@ -8,17 +8,21 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, HWINEVENTHOOK, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, SetWinEventHook, TreeScope_Descendants, UIA_ButtonControlTypeId,
-    UIA_ComboBoxControlTypeId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_ListItemControlTypeId, UIA_SelectionItemPatternId, UnhookWinEvent,
+    CUIAutomation8, ExpandCollapseState_Collapsed, HWINEVENTHOOK, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, SetWinEventHook, TreeScope_Descendants, UIA_ButtonControlTypeId,
+    UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_ListItemControlTypeId, UIA_SelectionItemPatternId, UnhookWinEvent,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_LWIN;
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
-    OBJID_WINDOW, SW_HIDE, ShowWindowAsync, WINEVENT_OUTOFCONTEXT,
+    OBJID_WINDOW, SW_HIDE, SW_SHOWNA, ShowWindowAsync, WINEVENT_OUTOFCONTEXT,
 };
 use windows::core::{PCWSTR, w};
 
@@ -105,7 +109,7 @@ pub fn sweep() {
 
 /// A list takes a moment to fold out and in.
 const LIST_LOOKS: u32 = 20;
-const LIST_LOOK: std::time::Duration = std::time::Duration::from_millis(60);
+const LIST_LOOK: Duration = Duration::from_millis(60);
 /// How long a banner takes to stand still, with room for a slow PC (0.5 s here).
 const SETTLES_MS: u64 = 900;
 /// When the last notification with buttons came (`ticks_ms`).
@@ -116,39 +120,137 @@ pub fn came() {
     CAME.store(ticks_ms(), Ordering::Relaxed);
 }
 
-/// Presses the button `label` on the banner headed `title`: the only way to
-/// some apps, Store apps of the older kind among them. A hidden banner has its
-/// buttons too, but only while it would show, some seconds. False: it isn't
-/// there any more. `pick` is chosen from its list before. Not on the UI thread.
-pub fn press(title: &str, label: &str, pick: Option<&str>) -> bool {
+/// A button to press where Windows shows it: under the notification with just
+/// these `words`, its heading first. `pick` is chosen from its list before.
+pub struct Asked<'a> {
+    pub words: &'a [String],
+    pub label: &'a str,
+    pub pick: Option<&'a str>,
+}
+
+/// Presses it on the banner: the only way to some apps, Store apps of the older
+/// kind among them. A hidden banner has its buttons too, but only while it would
+/// show, some seconds. False: it isn't there any more. Not on the UI thread.
+pub fn press(asked: &Asked) -> bool {
     // Windows takes no press while its banner still slides in.
     let since = ticks_ms().saturating_sub(CAME.load(Ordering::Relaxed));
-    std::thread::sleep(std::time::Duration::from_millis(SETTLES_MS.saturating_sub(since)));
+    std::thread::sleep(Duration::from_millis(SETTLES_MS.saturating_sub(since)));
+    windows_of_host().into_iter().filter(|h| !is_centre(*h)).any(|h| pressed_in(h, asked))
+}
+
+/// The windows of the process with the banners.
+fn windows_of_host() -> Vec<HWND> {
+    let mut all = Vec::new();
     let mut at = None;
     for _ in 0..256 {
-        let Ok(h) = (unsafe { FindWindowExW(None, at, CLASS, None) }) else { return false };
+        let Ok(h) = (unsafe { FindWindowExW(None, at, CLASS, None) }) else { break };
         at = Some(h);
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-        let host = crate::taskmgr::sys::exe_path(pid).is_some_and(|p| p.rsplit('\\').next().is_some_and(|n| n.eq_ignore_ascii_case(HOST)));
-        match host.then(|| press_in(h, title.trim(), label, pick)) {
-            Some(Ok(true)) => return true,
-            Some(Err(e)) => crate::log::debug(&format!("a banner's button: {e}")),
-            _ => {}
+        if crate::taskmgr::sys::exe_path(pid).is_some_and(|p| p.rsplit('\\').next().is_some_and(|n| n.eq_ignore_ascii_case(HOST))) {
+            all.push(h);
         }
     }
-    false
+    all
 }
 
-fn press_in(h: HWND, title: &str, label: &str, pick: Option<&str>) -> windows::core::Result<bool> {
+/// Whether it is as tall as the notification centre; it keeps its size closed.
+fn is_centre(h: HWND) -> bool {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(h, &mut r) }.is_ok() && (r.bottom - r.top) * 96 / unsafe { GetDpiForWindow(h) }.max(96) as i32 > MAX_H
+}
+
+fn is_cloaked(h: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let _ = unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32) };
+    cloaked != 0
+}
+
+/// How long the notification centre has to open and to have the button, and
+/// then to close (0.3 s each here).
+const CENTRE_MS: u64 = 1500;
+const CENTRE_LOOK: Duration = Duration::from_millis(5);
+
+/// Presses it in Windows' notification centre, where a button still is when its
+/// banner has gone. The centre is opened for that, unseen, and closed. False:
+/// it isn't to be found there; the centre is left open then, to look oneself.
+/// Not on the UI thread.
+pub fn press_in_centre(asked: &Asked) -> bool {
+    let toggle = || crate::controls::system::send_keys(&[VK_LWIN.0, u16::from(b'N')]);
+    let open = || windows_of_host().into_iter().find(|h| is_centre(*h) && !is_cloaked(*h));
+    let until = ticks_ms() + CENTRE_MS;
+    let was_open = open().is_some();
+    if !was_open {
+        toggle();
+    }
+    let Some(centre) = wait(until, open) else { return false };
+    if !was_open {
+        unsafe {
+            let _ = ShowWindowAsync(centre, SW_HIDE);
+        }
+    }
+    let done = wait(until, || pressed_in(centre, asked).then_some(())).is_some();
+    if !was_open {
+        // Most apps' buttons close it; it has to be closed before it is let be
+        // seen again, or it would flash up.
+        if done && wait(ticks_ms() + CENTRE_MS / 3, || is_cloaked(centre).then_some(())).is_none() {
+            toggle();
+            wait(ticks_ms() + CENTRE_MS, || is_cloaked(centre).then_some(()));
+        }
+        // Always: hidden, it would stay so when the user opens it.
+        unsafe {
+            let _ = ShowWindowAsync(centre, SW_SHOWNA);
+        }
+    }
+    done
+}
+
+fn wait<T>(until: u64, look: impl Fn() -> Option<T>) -> Option<T> {
+    loop {
+        match look() {
+            None if ticks_ms() < until => std::thread::sleep(CENTRE_LOOK),
+            found => return found,
+        }
+    }
+}
+
+fn pressed_in(h: HWND, asked: &Asked) -> bool {
+    press_in(h, asked).unwrap_or_else(|e| {
+        crate::log::debug(&format!("a notification's button: {e}"));
+        false
+    })
+}
+
+fn press_in(h: HWND, asked: &Asked) -> windows::core::Result<bool> {
     unsafe {
         let ui: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         let all = ui.ElementFromHandle(h)?.FindAll(TreeScope_Descendants, &ui.ControlViewCondition()?)?;
         let parts: Vec<IUIAutomationElement> = (0..all.Length()?).filter_map(|i| all.GetElement(i).ok()).collect();
         let kind = |e: &IUIAutomationElement, t| e.CurrentControlType().is_ok_and(|k| k == t);
-        let named = |e: &IUIAutomationElement| (e.CurrentControlType().is_ok_and(|t| t == UIA_ButtonControlTypeId), e.CurrentName().map(|n| String::from_utf16_lossy(&n)).unwrap_or_default());
-        let Some(i) = button_under(&parts.iter().map(named).collect::<Vec<_>>(), title, label) else { return Ok(false) };
-        if let Some(pick) = pick {
+        let buttons = ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_ButtonControlTypeId.0))?;
+        let has_button = |e: &IUIAutomationElement| e.FindFirst(TreeScope_Descendants, &buttons).is_ok();
+        let named = |e: &IUIAutomationElement| {
+            let what = match e.CurrentControlType() {
+                Ok(t) if t == UIA_ButtonControlTypeId => Part::Button,
+                // Those of a list to choose from have no buttons in them.
+                Ok(t) if t == UIA_ListItemControlTypeId && has_button(e) => Part::Item,
+                _ => Part::Other,
+            };
+            (what, e.CurrentName().map(|n| String::from_utf16_lossy(&n)).unwrap_or_default())
+        };
+        let i = match button_of(&parts.iter().map(named).collect::<Vec<_>>(), asked.words, asked.label) {
+            Some(Place::Button(i)) => i,
+            // It has its buttons a moment after it is unfolded.
+            Some(Place::FoldedIn(i)) => {
+                let fold: IUIAutomationExpandCollapsePattern = parts[i].GetCurrentPatternAs(UIA_ExpandCollapsePatternId)?;
+                if fold.CurrentExpandCollapseState()? == ExpandCollapseState_Collapsed {
+                    fold.Expand()?;
+                }
+                return Ok(false);
+            }
+            None => return Ok(false),
+        };
+        if let Some(pick) = asked.pick {
             // Confirmed only with the right one chosen: the last list before the button.
             let Some(list) = parts[..i].iter().rev().find(|e| kind(e, UIA_ComboBoxControlTypeId)) else { return Ok(false) };
             if !choose(&ui, list, pick)? {
@@ -190,14 +292,43 @@ fn choose(ui: &IUIAutomation, list: &IUIAutomationElement, pick: &str) -> window
     Ok(false)
 }
 
-/// The place of button `label` after the heading `title`, among parts that are
-/// (whether a button, name). There may be another banner in the same window.
-fn button_under(parts: &[(bool, String)], title: &str, label: &str) -> Option<usize> {
-    if title.is_empty() || label.is_empty() {
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Part {
+    Button,
+    /// Where a notification begins in the notification centre.
+    Item,
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Place {
+    Button(usize),
+    /// The notification is there, but shows no such button: most are folded in.
+    FoldedIn(usize),
+}
+
+/// Where button `label` is of the one notification with all these `words`,
+/// among a window's parts. With two of them, or one that says something else,
+/// none: the button may allow something.
+fn button_of(parts: &[(Part, String)], words: &[String], label: &str) -> Option<Place> {
+    if words.is_empty() || label.is_empty() {
         return None;
     }
-    let head = parts.iter().position(|(button, name)| !button && name.trim() == title)?;
-    (head + 1..parts.len()).find(|i| parts[*i].0 && parts[*i].1.trim() == label)
+    let same = |a: &str, b: &str| a.split_whitespace().eq(b.split_whitespace());
+    let is_head = |i: usize| parts[i].0 == Part::Other && same(&parts[i].1, &words[0]);
+    let mut all = (0..parts.len()).filter(|i| is_head(*i)).filter_map(|head| {
+        let end = (head + 1..parts.len()).find(|i| parts[*i].0 == Part::Item || is_head(*i)).unwrap_or(parts.len());
+        let own = &parts[head..end];
+        let says = |w: &String| own.iter().any(|(p, name)| *p == Part::Other && same(name, w));
+        words.iter().all(says).then_some((head, end))
+    });
+    let (head, end) = all.next()?;
+    if all.next().is_some() {
+        return None;
+    }
+    let button = (head..end).find(|i| parts[*i].0 == Part::Button && same(&parts[*i].1, label));
+    let folded = || (0..head).rev().find(|i| parts[*i].0 == Part::Item);
+    button.map(Place::Button).or_else(|| folded().map(Place::FoldedIn))
 }
 
 /// Whether the window belongs to the process with the banners, which is
@@ -269,31 +400,66 @@ fn of_class(hwnd: HWND) -> bool {
 mod tests {
     use super::*;
 
+    fn parts(all: &[&str]) -> Vec<(Part, String)> {
+        let one = |s: &&str| match s.split_at(1) {
+            ("[", rest) => (Part::Button, rest.to_string()),
+            ("-", rest) => (Part::Item, rest.to_string()),
+            _ => (Part::Other, s.to_string()),
+        };
+        all.iter().map(one).collect()
+    }
+
+    fn words(all: &[&str]) -> Vec<String> {
+        all.iter().map(|w| w.to_string()).collect()
+    }
+
     #[test]
     fn only_the_button_under_that_heading_is_pressed() {
-        let parts: Vec<(bool, String)> = [(false, "Mail"), (true, "Yes"), (false, "Sound"), (false, "Plugged in?"), (true, "No"), (true, "Yes")].map(|(b, n)| (b, n.to_string())).into();
-        assert_eq!(button_under(&parts, "Sound", "Yes"), Some(5));
-        assert_eq!(button_under(&parts, "Mail", "Yes"), Some(1));
-        assert_eq!(button_under(&parts, "Sound", "Maybe"), None);
-        assert_eq!(button_under(&parts, "Gone", "Yes"), None);
-        assert_eq!(button_under(&parts, "", "Yes"), None);
+        let p = parts(&["Mail", "[Yes", "Sound", "Plugged in?", "[No", "[Yes"]);
+        assert_eq!(button_of(&p, &words(&["Sound", "Plugged in?"]), "Yes"), Some(Place::Button(5)));
+        assert_eq!(button_of(&p, &words(&["Sound"]), "Maybe"), None);
+        assert_eq!(button_of(&p, &words(&["Gone"]), "Yes"), None);
+        assert_eq!(button_of(&p, &[], "Yes"), None);
+    }
+
+    #[test]
+    fn a_button_never_allows_what_another_message_asked() {
+        // The same heading each time, as one app's questions have.
+        let p = parts(&["-", "Waiting", "Delete it?", "[Allow", "-", "Waiting", "Read it?", "[Allow", "-", "Other", "Hello", "[Allow"]);
+        assert_eq!(button_of(&p, &words(&["Waiting", "Read  it?"]), "Allow"), Some(Place::Button(7)));
+        assert_eq!(button_of(&p, &words(&["Waiting", "Send it?"]), "Allow"), None, "not there any more");
+        assert_eq!(button_of(&p, &words(&["Waiting", "Hello"]), "Allow"), None, "words of two of them");
+        let bare = parts(&["-", "Waiting", "Read it?", "-", "Other", "[Allow"]);
+        assert_eq!(button_of(&bare, &words(&["Waiting", "Read it?"]), "Allow"), Some(Place::FoldedIn(0)), "not the next one's button");
+        let twice = parts(&["-", "Waiting", "Read it?", "[Allow", "-", "Waiting", "Read it?", "[Allow"]);
+        assert_eq!(button_of(&twice, &words(&["Waiting", "Read it?"]), "Allow"), None, "which of the two isn't known");
     }
 
     /// Asks a question of its own, silently, and answers it as the island would.
     #[test]
     #[ignore = "shows a notification for a moment"]
     fn live_an_answer_reaches_an_app_that_only_windows_can_call() {
-        live_ask("<action content='Yes' arguments='said=yes'/><action content='No' arguments='said=no'/>", "No", None, "said=no ");
+        live_ask("<action content='Yes' arguments='said=yes'/><action content='No' arguments='said=no'/>", "No", None, "said=no ", false);
+    }
+
+    #[test]
+    #[ignore = "opens the notification centre unseen, once the test's banner has gone"]
+    fn live_a_late_answer_reaches_it_through_the_notification_centre() {
+        live_ask("<action content='Yes' arguments='said=yes'/><action content='No' arguments='said=no'/>", "No", None, "said=no ", true);
+        live_ask("<input id='dev' type='selection' defaultInput='a'><selection id='a' content='Line In'/><selection id='b' content='Mic In'/></input><action content='OK' arguments='done'/>", "OK", Some("Mic In"), "done b", true);
+        // As it was: closed, and to be seen when the user opens it.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(windows_of_host().into_iter().filter(|h| is_centre(*h)).all(is_cloaked));
     }
 
     #[test]
     #[ignore = "shows a notification for a moment"]
     fn live_a_choice_from_a_list_reaches_it_too() {
         let all: String = ["Headphone", "Headset", "Line Out", "Speaker Out", "Mic In"].iter().enumerate().map(|(i, d)| format!("<selection id='d{i}' content='{d}'/>")).collect();
-        live_ask(&format!("<input id='dev' type='selection' defaultInput='d0'>{all}</input><action content='OK' arguments='done'/>"), "OK", Some("Speaker Out"), "done d3");
+        live_ask(&format!("<input id='dev' type='selection' defaultInput='d0'>{all}</input><action content='OK' arguments='done'/>"), "OK", Some("Speaker Out"), "done d3", false);
     }
 
-    fn live_ask(actions: &str, label: &str, pick: Option<&str>, want: &str) {
+    fn live_ask(actions: &str, label: &str, pick: Option<&str>, want: &str, late: bool) {
         use windows::Data::Xml::Dom::XmlDocument;
         use windows::Foundation::TypedEventHandler;
         use windows::UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager};
@@ -318,8 +484,17 @@ mod tests {
         by.Show(&toast).unwrap();
         let from = std::time::Instant::now();
         came();
+        let words = words(&["Skerrin asks", "Only a test"]);
+        let asked = Asked { words: &words, label, pick };
+        if late {
+            std::thread::sleep(Duration::from_secs(8));
+            assert!(!press(&asked), "its banner has gone");
+            let since = std::time::Instant::now();
+            assert!(press_in_centre(&asked));
+            println!("in the notification centre: {} ms", since.elapsed().as_millis());
+        }
         // NP_BY_HAND: the button on the island is clicked instead.
-        while std::env::var_os("NP_BY_HAND").is_none() && !press("Skerrin asks", label, pick) && from.elapsed().as_secs() < 5 {
+        while !late && std::env::var_os("NP_BY_HAND").is_none() && !press(&asked) && from.elapsed().as_secs() < 5 {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         println!("pressed after {} ms", from.elapsed().as_millis());
