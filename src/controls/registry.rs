@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn both_ways_write_the_same() {
-        let key = w!(r"Software\Islet test $a.b");
+        let key = w!(r"Software\Skerrin test $a.b");
         let read = |name| {
             let (mut buf, mut len, mut kind) = ([0u8; 64], 64u32, REG_VALUE_TYPE(0));
             unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_ANY, Some(&mut kind), Some(buf.as_mut_ptr().cast()), Some(&mut len)) }.ok().unwrap();

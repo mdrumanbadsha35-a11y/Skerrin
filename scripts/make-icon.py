@@ -1,5 +1,5 @@
 # Draws the app icon: a small glowing island floating over a curve of water.
-# Writes res/islet.ico (every size Windows asks for, each drawn on its own so
+# Writes res/skerrin.ico (every size Windows asks for, each drawn on its own so
 # small ones stay crisp) and the packages' logos. Plain Python, no packages.
 #
 #   python scripts/make-icon.py
@@ -111,7 +111,7 @@ def main():
         with open(sys.argv[1], "wb") as f:
             f.write(logo(int(sys.argv[2])))
         return
-    save(ico([(s, logo(s)) for s in ICO_SIZES]), "res", "islet.ico")
+    save(ico([(s, logo(s)) for s in ICO_SIZES]), "res", "skerrin.ico")
     save(logo(150), "package", "content", "Assets", "logo.png")
     save(logo(256), "package", "content", "Assets", "logo44.png")
     # The Microsoft Store package's logos, each at the sizes Windows asks for.

@@ -957,7 +957,7 @@ impl App {
                 self.apply_autostart();
                 self.look_at_wallpaper(false);
                 match update::finish() {
-                    Some(Finished::New) => self.note(GLYPH_UPDATE, tr("Updated"), &trf("This is Islet {}", &[&env!("CARGO_PKG_VERSION")])),
+                    Some(Finished::New) => self.note(GLYPH_UPDATE, tr("Updated"), &trf("This is Skerrin {}", &[&env!("CARGO_PKG_VERSION")])),
                     Some(Finished::Not) => self.push_popup(PopupKind::Error(tr("The update couldn't be put in place. Nothing has changed.").into())),
                     None => {}
                 }
@@ -4419,7 +4419,7 @@ fn choose_monitor_from(cfg: &Config, list: &[MonitorInfo]) -> Option<MonitorInfo
 fn open_settings_file() {
     let path = config::config_path();
     if !path.exists() {
-        let _ = std::fs::write(&path, "# Islet settings. Empty = all defaults. See README for every option.\n");
+        let _ = std::fs::write(&path, "# Skerrin settings. Empty = all defaults. See README for every option.\n");
     }
     unsafe {
         ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_os_str()), None, None, SW_SHOWNORMAL);

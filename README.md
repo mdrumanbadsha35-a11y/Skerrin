@@ -1,18 +1,18 @@
 <div align="center">
 
-<img src="package/content/Assets/logo.png" width="96" alt="Islet's logo">
+<img src="package/content/Assets/logo.png" width="96" alt="Skerrin's logo">
 
-# Islet
+# Skerrin
 
 **Your music, reminders, files and settings in one small island at the top of the screen,
 and a glass dock below. For Windows 11.**
 
-[![Latest release](https://img.shields.io/github/v/release/mdrumanbadsha35-a11y/Islet)](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/mdrumanbadsha35-a11y/Skerrin)](https://github.com/mdrumanbadsha35-a11y/Skerrin/releases/latest)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 ![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)
 ![Written in Rust](https://img.shields.io/badge/written_in-Rust-B7410E)
 
-### [⬇ Download Islet-Setup.exe](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest/download/Islet-Setup.exe)
+### [⬇ Download Skerrin-Setup.exe](https://github.com/mdrumanbadsha35-a11y/Skerrin/releases/latest/download/Skerrin-Setup.exe)
 
 About 3 MB · free and open source · no account
 
@@ -20,7 +20,7 @@ About 3 MB · free and open source · no account
 
 </div>
 
-Most of the time Islet is a small pill with the time on it. Point at it and it
+Most of the time Skerrin is a small pill with the time on it. Point at it and it
 unfolds into whatever you need right now: the song that is playing, a search
 box, the thing you copied an hour ago, a reminder. Move away and it folds up
 again. If you like, it also swaps the taskbar for a dock made of the same glass.
@@ -37,7 +37,10 @@ again. If you like, it also swaps the taskbar for a dock made of the same glass.
 
 ![The closed island](docs/pictures/closed.png)
 
-> Islet grew out of [PixelPerch](https://github.com/Rover1218/PixelPerch) by
+> Skerrin was called Islet until version 1.4.3. If you have that, it updates itself
+> to Skerrin and keeps your settings.
+>
+> Skerrin grew out of [PixelPerch](https://github.com/Rover1218/PixelPerch) by
 > Rover1218 and its contributors. It is a project of its own now, and thankful
 > for that start.
 
@@ -54,7 +57,7 @@ again. If you like, it also swaps the taskbar for a dock made of the same glass.
 You need Windows 11.
 
 1. Download
-   [Islet-Setup.exe](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest/download/Islet-Setup.exe)
+   [Skerrin-Setup.exe](https://github.com/mdrumanbadsha35-a11y/Skerrin/releases/latest/download/Skerrin-Setup.exe)
    and open it.
 2. Windows may say "Windows protected your PC", because the file isn't signed
    with a paid certificate. Click **More info**, then **Run anyway**.
@@ -63,7 +66,7 @@ You need Windows 11.
    island. With **No** everything else still works, and you can allow it later
    in the Notifications tab.
 
-Islet starts right away, and again each time you sign in (Settings has a
+Skerrin starts right away, and again each time you sign in (Settings has a
 switch for that).
 
 <img src="docs/pictures/setup.png" width="520" alt="The setup window">
@@ -72,7 +75,7 @@ switch for that).
 <summary><b>What is that one permission for?</b></summary>
 
 Windows lets an app read notifications only if it belongs to a *package*, and
-accepts a package only if it trusts the certificate that signed it. Islet
+accepts a package only if it trusts the certificate that signed it. Skerrin
 carries a tiny package with a certificate of its own, and adding that to this
 PC's "Trusted People" needs an administrator's Yes. The key behind the
 certificate signed this one package and was then destroyed, so nothing else can
@@ -84,8 +87,8 @@ be signed with it. Uninstalling takes both away again.
 <summary><b>Without installing (portable)</b></summary>
 
 Download
-[Islet-portable-x64.zip](https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest/download/Islet-portable-x64.zip),
-unzip it anywhere and open `islet.exe` inside. It is the same app: its settings
+[Skerrin-portable-x64.zip](https://github.com/mdrumanbadsha35-a11y/Skerrin/releases/latest/download/Skerrin-portable-x64.zip),
+unzip it anywhere and open `skerrin.exe` inside. It is the same app: its settings
 stay in a `data` folder beside it, and updates replace it where it is.
 
 </details>
@@ -95,7 +98,7 @@ as it does with most small unsigned apps.
 
 ## The island
 
-Point at the pill to open it. For Settings, right-click Islet's icon near the
+Point at the pill to open it. For Settings, right-click Skerrin's icon near the
 clock. Every tab can be switched on or off there.
 
 | | |
@@ -109,7 +112,7 @@ clock. Every tab can be switched on or off there.
 | **Task Manager.** What your PC is doing, and an ✕ to end an app.<br>![Task Manager](docs/pictures/taskmgr.png) | **Screen time.** How long you used each app, today and in the last 7 days.<br>![Screen time](docs/pictures/screentime.png) |
 | **AI.** ChatGPT, Claude, Gemini and others, one click away in your browser.<br>![AI](docs/pictures/ai.png) | |
 
-*Islet draws these pictures itself, with made-up content.*
+*Skerrin draws these pictures itself, with made-up content.*
 
 ### Popups
 
@@ -148,7 +151,7 @@ the glass.
 With nothing playing, the closed island can be a clock, a thin line, an empty
 pill, or nothing at all until you point at it (**Hidden**).
 
-Islet speaks 13 languages: English, Deutsch, Español, Français, हिन्दी, 日本語,
+Skerrin speaks 13 languages: English, Deutsch, Español, Français, हिन्दी, 日本語,
 한국어, Português (Brasil), Русский, Türkçe, Tiếng Việt, 简体中文 and עברית. It
 follows Windows, or pick one in **Settings, General**.
 
@@ -185,9 +188,9 @@ the next start.
 The Calendar tab can also show the events of Google Calendar, Outlook or
 Todoist, each calendar in a colour of its own. In **Settings, Calendar**, pick
 where your calendar is, follow the three steps to copy its secret link, and
-press **Paste link**. Islet checks it at once and says how many events it found.
+press **Paste link**. Skerrin checks it at once and says how many events it found.
 
-There is no sign-in, and Islet only reads the calendar, every half hour. It
+There is no sign-in, and Skerrin only reads the calendar, every half hour. It
 tells you ten minutes before an event; the same page can switch that off.
 
 ### The file shelf
@@ -229,7 +232,7 @@ desktop, Lock and Sleep. What your PC doesn't have is grey and comes last.
 
 The line underneath shows the time and date, and the battery with the time it
 has left. Click either for its page in Windows' Settings. Keep awake lasts until
-you switch it off or Islet ends.
+you switch it off or Skerrin ends.
 
 ## The dock
 
@@ -259,7 +262,7 @@ Windows' quick links (as Win+X). The dock itself offers Task Manager, Settings,
 Pause notch, Restart and Quit, and Windows' own taskbar back. So you can hide
 the tray icon in **Settings, General** while the dock is on.
 
-If Islet ever stops unexpectedly, Windows' taskbar comes back by itself.
+If Skerrin ever stops unexpectedly, Windows' taskbar comes back by itself.
 
 ### The Start menu
 
@@ -290,7 +293,7 @@ open it.
 
 ## Updates
 
-Islet looks for a new version here on GitHub every ten minutes. When there is
+Skerrin looks for a new version here on GitHub every ten minutes. When there is
 one, an **Update** button shows in the island. One click puts it in place, and
 your settings stay. Nothing is installed without that click, and only updates
 signed with this project's own key are accepted.
@@ -300,7 +303,7 @@ General**.
 
 ## Uninstall
 
-**Windows Settings, Apps, Installed apps, Islet, Uninstall.** You can keep your
+**Windows Settings, Apps, Installed apps, Skerrin, Uninstall.** You can keep your
 settings and history, or delete them too.
 
 ## What goes online
@@ -321,8 +324,8 @@ As with any website, these services see your internet address. The whole
 
 ## Your data
 
-Everything is in the `data` folder next to `islet.exe`. Unless you chose another
-folder, that is `%LOCALAPPDATA%\Programs\Islet\data`.
+Everything is in the `data` folder next to `skerrin.exe`. Unless you chose another
+folder, that is `%LOCALAPPDATA%\Programs\Skerrin\data`.
 
 | What | Where |
 |---|---|
@@ -359,7 +362,7 @@ media controls. Browsers, Spotify and most players do.
 Quit or uninstall one of them.
 
 **Something is wrong.**
-[Open an issue](https://github.com/mdrumanbadsha35-a11y/Islet/issues) and say
+[Open an issue](https://github.com/mdrumanbadsha35-a11y/Skerrin/issues) and say
 what you did, what happened, and your Windows version.
 
 ## Build it yourself
@@ -367,13 +370,13 @@ what you did, what happened, and your Windows version.
 You need [Rust](https://rustup.rs) with the Visual Studio C++ build tools.
 
 ```powershell
-git clone https://github.com/mdrumanbadsha35-a11y/Islet
-cd Islet
+git clone https://github.com/mdrumanbadsha35-a11y/Skerrin
+cd Skerrin
 cargo test
 cargo build --release
 ```
 
-`target\release\islet.exe` is the app. Renamed to `Islet-Setup.exe` it is the
+`target\release\skerrin.exe` is the app. Renamed to `Skerrin-Setup.exe` it is the
 setup. How the code is put together and how releases are made is in
 [CLAUDE.md](CLAUDE.md), for people as well as for coding agents.
 
@@ -381,7 +384,7 @@ setup. How the code is put together and how releases are made is in
 
 Help is welcome:
 
-1. Pick an [open issue](https://github.com/mdrumanbadsha35-a11y/Islet/issues), or
+1. Pick an [open issue](https://github.com/mdrumanbadsha35-a11y/Skerrin/issues), or
    open one first if yours isn't there.
 2. Open a pull request that names it (`Fixes #123`).
 3. **Keep it small: one fix or one feature per pull request.** Small ones are
@@ -391,8 +394,8 @@ Help is welcome:
 
 ## Licence
 
-[MIT](LICENSE). Islet is based on
+[MIT](LICENSE). Skerrin is based on
 [PixelPerch](https://github.com/Rover1218/PixelPerch), copyright Rover1218. The
 logos in `res/brands` belong to their owners and are only used to point to their
-services; see [res/brands/LICENSE.txt](res/brands/LICENSE.txt). Islet has
+services; see [res/brands/LICENSE.txt](res/brands/LICENSE.txt). Skerrin has
 nothing to do with Microsoft, Apple or any of the services it links to.

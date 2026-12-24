@@ -1,5 +1,5 @@
 //! Apps' pictures by their AppUserModelID, for notifications (#24): read on
-//! a thread of their own and kept while Islet runs. Until one is ready,
+//! a thread of their own and kept while Skerrin runs. Until one is ready,
 //! or when an app has none, callers draw their usual glyph.
 
 use std::cell::RefCell;

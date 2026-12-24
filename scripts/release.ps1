@@ -28,7 +28,7 @@ function Step([string]$what, [scriptblock]$do) {
     if ($LASTEXITCODE -ne 0) { throw "$what failed" }
 }
 # A test feed must never end up in a release.
-Remove-Item Env:ISLET_FEED -ErrorAction SilentlyContinue
+Remove-Item Env:SKERRIN_FEED -ErrorAction SilentlyContinue
 Push-Location $root
 try {
     if ($Publish) {
@@ -47,26 +47,30 @@ try {
     $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
     $rustup = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
     $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static', "--remap-path-prefix=$cargo=cargo", "--remap-path-prefix=$rustup=rustup",
-        "--remap-path-prefix=$root=islet") -join [char]0x1f
+        "--remap-path-prefix=$root=skerrin") -join [char]0x1f
     try { Step 'Build' { cargo build --release } } finally { Remove-Item Env:CARGO_ENCODED_RUSTFLAGS }
-    $inside = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$root\target\release\islet.exe"))
+    $inside = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$root\target\release\skerrin.exe"))
     if ($inside.IndexOf("\Users\$env:USERNAME\", [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw 'The program names your user folder' }
 
     $dist = Join-Path $root 'dist'
     New-Item -ItemType Directory -Force $dist | Out-Null
-    $setup = Join-Path $dist 'Islet-Setup.exe'
+    $setup = Join-Path $dist 'Skerrin-Setup.exe'
     $offer = Join-Path $dist 'update.json'
-    Copy-Item 'target\release\islet.exe' $setup -Force
+    Copy-Item 'target\release\skerrin.exe' $setup -Force
     & (Join-Path $PSScriptRoot 'sign-update.ps1') -File $setup -Version $Version -Out $offer -Keys $Keys
     # The portable copy (#31): the app in a folder of its own. Its settings
     # stay in a data folder beside it, and updates replace it where it is.
-    $zip = Join-Path $dist 'Islet-portable-x64.zip'
+    $zip = Join-Path $dist 'Skerrin-portable-x64.zip'
     $box = Join-Path $dist 'portable'
     Remove-Item -Recurse -Force $box -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force "$box\Islet" | Out-Null
-    Copy-Item 'target\release\islet.exe' "$box\Islet\islet.exe"
-    Compress-Archive -Path "$box\Islet" -DestinationPath $zip -Force
+    New-Item -ItemType Directory -Force "$box\Skerrin" | Out-Null
+    Copy-Item 'target\release\skerrin.exe' "$box\Skerrin\skerrin.exe"
+    Compress-Archive -Path "$box\Skerrin" -DestinationPath $zip -Force
     Remove-Item -Recurse -Force $box
+    # Skerrin was Islet until 1.4.3: copies from then ask for this name, and
+    # can't get here without it. The same file, so the signature fits both.
+    $former = Join-Path $dist 'Islet-Setup.exe'
+    Copy-Item $setup $former -Force
     Write-Host "Ready: $setup, $zip"
 
     if (-not $Publish) { return }
@@ -75,10 +79,10 @@ try {
     }
     Step 'Tag' { git tag "v$Version" }
     Step 'Push' { git push origin HEAD "v$Version" }
-    # Both files at once: "latest" must never have one without the other.
+    # All files at once: "latest" must never have one without the other.
     $text = Join-Path $dist 'notes.md'
-    [IO.File]::WriteAllText($text, $(if ($Notes) { $Notes } else { "Islet $Version" }))
+    [IO.File]::WriteAllText($text, $(if ($Notes) { $Notes } else { "Skerrin $Version" }))
     # Named, or gh may take the repository this one came from (a second remote).
     $repo = (git remote get-url origin) -replace '\.git$', ''
-    Step 'Release' { & $Gh release create "v$Version" --repo $repo $setup $zip $offer --title "Islet $Version" --notes-file $text --latest }
+    Step 'Release' { & $Gh release create "v$Version" --repo $repo $setup $zip $offer $former --title "Skerrin $Version" --notes-file $text --latest }
 } finally { Pop-Location }

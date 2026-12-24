@@ -272,7 +272,7 @@ fn is_explorer_news(msg: u32, wp: WPARAM) -> bool {
 ///
 /// - If `front` is a tracked, non-minimized task window (and not one of ours),
 ///   it becomes active.
-/// - Otherwise (Islet window, popup, overlay, Start/Search, or unrelated
+/// - Otherwise (Skerrin window, popup, overlay, Start/Search, or unrelated
 ///   foreground window), preserve `current` unless `current` itself is
 ///   genuinely minimized, in which case clear it to `None`.
 fn reconcile_active(
@@ -1992,7 +1992,7 @@ mod tests {
         // 4. Minimized task restored to foreground -> sets Some(restored).
         assert_eq!(reconcile_active(None, false, Some(10), false, true, false), Some(10));
 
-        // 5. Islet-owned window takes foreground while active task is not minimized -> preserves current.
+        // 5. Skerrin-owned window takes foreground while active task is not minimized -> preserves current.
         assert_eq!(reconcile_active(Some(10), false, Some(500), true, false, false), Some(10));
         assert_eq!(reconcile_active(Some(10), false, Some(500), true, true, false), Some(10));
 
@@ -2011,7 +2011,7 @@ mod tests {
         let start = flyout::FlyoutKind::Start;
         // Start open + external window becomes foreground -> close.
         assert!(should_close_start_on_foreground(Some(&start), Some(42), false));
-        // Start open + Islet-owned window becomes foreground -> keep open.
+        // Start open + Skerrin-owned window becomes foreground -> keep open.
         assert!(!should_close_start_on_foreground(Some(&start), Some(42), true));
         // Start open + no foreground window -> keep open.
         assert!(!should_close_start_on_foreground(Some(&start), None, false));

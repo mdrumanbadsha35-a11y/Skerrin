@@ -43,7 +43,7 @@ use crate::render::island::IslandVisual;
 use crate::render::shoulder::Edge;
 use crate::ui::painter::{Align, Painter, TextCache, TextStyle, draw_on};
 
-pub const CLASS: PCWSTR = w!("IsletBar");
+pub const CLASS: PCWSTR = w!("SkerrinBar");
 
 /// The dock's corner radius (DIP).
 const DOCK_RADIUS: f32 = 16.0;
@@ -836,7 +836,7 @@ fn create_window(r: RectI) -> Result<HWND> {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
             CLASS,
-            w!("Islet taskbar"),
+            w!("Skerrin taskbar"),
             WS_POPUP,
             r.left,
             r.top,

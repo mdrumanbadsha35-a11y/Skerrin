@@ -1,10 +1,10 @@
-# Islet translations: Русский (Russian) (ru)
+# Skerrin translations: Русский (Russian) (ru)
 #
 # One entry per line: the English text, exactly as in keys.txt, then ONE TAB, then the translation.
 # Keep every {} : a number or a name goes there. You may move it within the sentence,
 # or write {0}, {1}... to put the values in another order.
 # Lines starting with # are comments. Text with no line here shows in English.
-# Don't translate Islet, Windows, or names of other products.
+# Don't translate Skerrin, Windows, or names of other products.
 +{} background	+{} в фоне
 +{} more	еще +{}
 0 min	0 мин
@@ -329,13 +329,13 @@ On the island, 10 minutes before each one starts	На острове, за 10 м
 On the left, under “Settings for my calendars”, pick a calendar.	Слева в разделе «Настройки моих календарей» выберите календарь.
 One moment	Минутку
 Only icons on the buttons	Только значки на кнопках
-Only read: Islet never changes your calendar.	Только чтение: Islet никогда не изменяет ваш календарь.
+Only read: Skerrin never changes your calendar.	Только чтение: Skerrin никогда не изменяет ваш календарь.
 Only that screen's	Только этого экрана
 Opacity	Непрозрачность
 Open	Открыть
 Open Google Calendar's settings with the button below.	Откройте настройки Google Календаря кнопкой ниже.
 Open Outlook's shared calendar settings with the button below.	Откройте параметры общих календарей Outlook кнопкой ниже.
-Open Islet when you sign in	Открывать Islet при входе в систему
+Open Skerrin when you sign in	Открывать Skerrin при входе в систему
 Open Todoist's integration settings with the button below.	Откройте настройки интеграций Todoist кнопкой ниже.
 Open after hovering	Открывать после наведения
 Open config file	Открыть файл конфигурации
@@ -358,16 +358,16 @@ Photos	Фотографии
 Pick an area or a window, from any app	Выберите область или окно в любом приложении
 Pin to taskbar	Закрепить на панели задач
 Pinned items are always kept	Закрепленные элементы сохраняются всегда
-Islet Settings	Параметры Islet
-Islet Setup	Установка Islet
-Islet is removed	Islet удален
-Islet is running	Islet запущен
-Islet is still in use: {}	Islet все еще используется: {}
-Islet is still running and couldn't be closed: {}	Islet все еще работает, и его не удалось закрыть: {}
-Islet isn't in that folder any more	Islet больше нет в этой папке
-Islet needs Windows 11.	Для Islet нужна Windows 11.
-Islet's controls on the island, or Windows' quick settings	Элементы управления Islet на острове или быстрые параметры Windows
-Islet's own dock	Собственный док Islet
+Skerrin Settings	Параметры Skerrin
+Skerrin Setup	Установка Skerrin
+Skerrin is removed	Skerrin удален
+Skerrin is running	Skerrin запущен
+Skerrin is still in use: {}	Skerrin все еще используется: {}
+Skerrin is still running and couldn't be closed: {}	Skerrin все еще работает, и его не удалось закрыть: {}
+Skerrin isn't in that folder any more	Skerrin больше нет в этой папке
+Skerrin needs Windows 11.	Для Skerrin нужна Windows 11.
+Skerrin's controls on the island, or Windows' quick settings	Элементы управления Skerrin на острове или быстрые параметры Windows
+Skerrin's own dock	Собственный док Skerrin
 Popup time	Время показа окон
 Popups	Всплывающие окна
 Power and battery	Питание и батарея
@@ -388,8 +388,8 @@ Recovery	Восстановление
 Reminder	Напоминание
 Remote Desktop	Удаленный рабочий стол
 Remove	Удалить
-Remove Islet	Удалить Islet
-Remove Islet from this PC?	Удалить Islet с этого компьютера?
+Remove Skerrin	Удалить Skerrin
+Remove Skerrin from this PC?	Удалить Skerrin с этого компьютера?
 Removing. Windows may ask for your permission…	Удаление. Windows может запросить разрешение…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	Наведите указатель на остров вверху экрана, чтобы открыть его. Он запускается вместе с Windows; это и все остальное настраивается в его параметрах.
 Restart	Перезапустить
@@ -499,7 +499,7 @@ This file can't be made into that format	Этот файл нельзя прео
 This file can't be read: {}	Не удается прочитать этот файл: {}
 This file couldn't be converted	Не удалось преобразовать этот файл
 This file isn't whole ({} names)	Файл поврежден (имен: {})
-This is Islet {}	Это Islet {}
+This is Skerrin {}	Это Skerrin {}
 This is the newest	Это последняя версия
 This needs Microsoft Office or LibreOffice	Для этого нужен Microsoft Office или LibreOffice
 Thunderstorm	Гроза
@@ -537,7 +537,7 @@ Update ready	Обновление готово
 Updated	Обновлено
 Updates	Обновления
 Updates come from the Microsoft Store	Обновления приходят из Microsoft Store
-Use Islet's taskbar	Использовать панель задач Islet
+Use Skerrin's taskbar	Использовать панель задач Skerrin
 VPN	VPN
 Version {}	Версия {}
 Violet	Фиалка
@@ -553,7 +553,7 @@ What the closed island shows	Что показывает закрытый ост
 What you copy, kept for later	Скопированное, сохраненное на потом
 Whatever you start shows up here	Здесь появится все, что вы запустите
 When nothing is playing	Когда ничего не играет
-Where Islet goes	Куда установить Islet
+Where Skerrin goes	Куда установить Skerrin
 Where things are kept, and the version	Где хранятся данные, и версия
 Which monitor shows the island	На каком мониторе показывать остров
 Which tabs the open island has, and their keys	Какие вкладки есть у открытого острова и их клавиши
@@ -566,7 +566,7 @@ Windows Security	Безопасность Windows
 Windows Update	Центр обновления Windows
 Windows accent colour	Акцентный цвет Windows
 Windows asks for your permission once	Windows запросит разрешение один раз
-Windows asks once; Islet then restarts	Windows спросит один раз, затем Islet перезапустится
+Windows asks once; Skerrin then restarts	Windows спросит один раз, затем Skerrin перезапустится
 Windows behind don't show through; music colours still do	Окна позади не просвечивают, а цвета музыки — да
 Windows can't read that picture	Windows не удается прочитать это изображение
 Windows couldn't join {}	Windows не удалось подключиться к {}

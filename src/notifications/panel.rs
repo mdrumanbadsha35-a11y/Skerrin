@@ -788,7 +788,7 @@ impl Panel for NotifPanel {
         }
         match self.access {
             Access::NoIdentity => {
-                self.draw_message(p, RectF { h: area.h - 40.0, ..area }, tr("Notifications need your permission"), tr("Windows asks once; Islet then restarts"));
+                self.draw_message(p, RectF { h: area.h - 40.0, ..area }, tr("Notifications need your permission"), tr("Windows asks once; Skerrin then restarts"));
                 draw_button(p, area, tr("Set up"), NotifAction::SetUp, hits);
                 return;
             }

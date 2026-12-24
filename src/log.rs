@@ -4,5 +4,5 @@ use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows::core::HSTRING;
 
 pub fn debug(msg: &str) {
-    unsafe { OutputDebugStringW(&HSTRING::from(format!("[islet] {msg}\n"))) }
+    unsafe { OutputDebugStringW(&HSTRING::from(format!("[skerrin] {msg}\n"))) }
 }

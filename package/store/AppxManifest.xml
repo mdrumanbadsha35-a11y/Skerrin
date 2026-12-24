@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Microsoft Store's package. Its identity is made up until Partner Center
-     gives Islet its own (Name, Publisher and PublisherDisplayName); scripts\store.ps1 puts the version in. -->
+     gives Skerrin its own (Name, Publisher and PublisherDisplayName); scripts\store.ps1 puts the version in. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
@@ -8,9 +8,9 @@
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap uap3 desktop rescap">
-  <Identity Name="Islet" Publisher="CN=Islet Dev" Version="0.0.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="Skerrin" Publisher="CN=Skerrin Dev" Version="0.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Islet</DisplayName>
+    <DisplayName>Skerrin</DisplayName>
     <PublisherDisplayName>mdrumanbadsha35-a11y</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -21,13 +21,13 @@
     <Resource Language="en-us" />
   </Resources>
   <Applications>
-    <Application Id="Islet" Executable="islet.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Islet" Description="An island at the top of the screen and a glass dock"
+    <Application Id="Skerrin" Executable="skerrin.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Skerrin" Description="An island at the top of the screen and a glass dock"
                           BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
                           Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
-        <desktop:Extension Category="windows.startupTask" Executable="islet.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop:StartupTask TaskId="Islet" Enabled="true" DisplayName="Islet" />
+        <desktop:Extension Category="windows.startupTask" Executable="skerrin.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="Skerrin" Enabled="true" DisplayName="Skerrin" />
         </desktop:Extension>
       </Extensions>
     </Application>

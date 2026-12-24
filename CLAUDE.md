@@ -1,4 +1,4 @@
-# Islet: notes for coding agents and contributors
+# Skerrin: notes for coding agents and contributors
 
 A Dynamic-Island-style notch and a taskbar replacement ("the dock") for
 Windows 11. One Rust program of about 3 MB, no framework, no web view. The
@@ -6,9 +6,19 @@ Windows 11. One Rust program of about 3 MB, no framework, no web view. The
 and what to watch out for. Keep it true: when you change something described
 here, change it here too.
 
-## Islet and PixelPerch
+## Skerrin, Islet and PixelPerch
 
-Islet was PixelPerch until 2026-12-22: the same code (MIT, copyright Rover1218;
+Skerrin was called Islet from 2026-12-22 to 2026-12-24 (1.4.0 to 1.4.3): there are
+dozens of other projects of that name, several of them islands for Windows. An
+update from Islet, or a setup run beside it, takes its place with settings and
+history (`setup/former.rs`). For that, for as long as copies of Islet may be out there:
+
+- every release also has the setup as `Islet-Setup.exe`, which their updater asks for;
+- the text that is signed begins with "Islet update", and the key stays the same;
+- the repository must not be renamed back, nor another be made under the old
+  name: GitHub sends their updater from the old address to the new one.
+
+Before that it was PixelPerch, until 2026-12-22: the same code (MIT, copyright Rover1218;
 keep `LICENSE`, the credit in the README and the "Support PixelPerch" link, which
 goes to that author) with a name, logo, package, repository and update key of its
 own. Issue numbers and dates before then are PixelPerch's. The program knows
@@ -95,7 +105,7 @@ pointing at it doesn't open it, as the click is meant for a button. The island's
 island; while a message shows, `overlay::set_part` leaves only its own part, or all
 that lies below it couldn't be clicked.
 While Windows' Do Not Disturb is on, messages are listed and counted but don't pop
-up (`windows_settings::quiet`); calls and Islet's own reminders do.
+up (`windows_settings::quiet`); calls and Skerrin's own reminders do.
 The battery's popup (`popups/battery.rs`) is said on plugging in and once each at 20
 and 10 per cent. It is on at first: sleep and wake don't change it by themselves.
 
@@ -299,13 +309,13 @@ app's own, for messages and timers, and hidden from then on. Use the right one.
 card, pictures no longer cross from one chip to the other.
 
 **Package identity** (`setup/identity.rs`). Reading notifications needs one. A
-small signed package (`package\islet.msix`) with an "external location"
+small signed package (`package\skerrin.msix`) with an "external location"
 gives it to the exe in its folder.
 
 - Windows ends every process of a package when the package is removed. So the
   setup must not belong to it: as built, the manifest names a package that
-  doesn't exist (`Islet.SetupApp`), and installing writes the same bytes
-  with `Islet.Personal`. Both names have the same length on purpose.
+  doesn't exist (`Skerrin.SetupApp`), and installing writes the same bytes
+  with `Skerrin.Personal`. Both names have the same length on purpose.
 - The certificate's key was destroyed after signing (`make-package.ps1`), so
   trusting it can't be abused. A new package therefore means a new certificate
   and one more administrator question for everybody. Avoid changing
@@ -321,7 +331,7 @@ is installed only on a click.
 
 - `signed_text` in `update/offer.rs` and the text in `scripts\sign-update.ps1`
   must stay the same.
-- To try updates without GitHub, build with `ISLET_FEED` set to an address
+- To try updates without GitHub, build with `SKERRIN_FEED` set to an address
   such as `http://127.0.0.1:8765/` and serve the two files there. `release.ps1`
   clears that variable.
 
@@ -338,17 +348,18 @@ is installed only on a click.
    both files. Without `-Publish` it only fills `dist\`.
 4. If it stops after the tag was pushed, create the release by hand with the
    files in `dist\`:
-   `gh release create vX.Y.Z dist\Islet-Setup.exe dist\update.json --latest`.
-5. A release must always have both files, under exactly these names.
+   `gh release create vX.Y.Z dist\Skerrin-Setup.exe dist\update.json --latest`.
+5. A release must always have these files, under exactly these names, and
+   `Islet-Setup.exe` too: see the top of this file.
 
 ## The Microsoft Store's copy
 
-Islet isn't in the Store yet: it needs an entry of its own in Partner Center,
+Skerrin isn't in the Store yet: it needs an entry of its own in Partner Center,
 whose identity goes into `package\store\AppxManifest.xml`. After that a new
 version is a GitHub release and one upload there, which only the owner can do.
 
 `cargo --features store`, built and packed by `scripts\store.ps1` into
-`dist\Islet-Store-<version>.msix`. It is unsigned: the Store signs it. What
+`dist\Skerrin-Store-<version>.msix`. It is unsigned: the Store signs it. What
 to fill in there is in `package\store\listing.md`; its pictures come from
 `python scripts\pictures.py store`. `src/store.rs` is the only new module;
 everywhere else, look for `STORE`. What is different, and why:
@@ -567,7 +578,7 @@ When trying things in the running app on somebody's PC:
   driver's threads; Intel's driver then loops for ever, and not even Task Manager
   can end it.
 - A running exe can be renamed but not deleted. Updating relies on that;
-  `islet.old` is removed at the next start.
+  `skerrin.old` is removed at the next start.
 - The text painter centres vertically in its rectangle. Give text only the
   height of the lines it needs.
 - Text on a composition surface must sit at whole pixels, or it shakes from one
@@ -609,7 +620,7 @@ Since then, work follows GitHub issues: each fix is its own commit naming the
 issue, the issue is closed with "coming in the next update", and releases
 gather several days of fixes.
 
-Islet's first release: 1.4.0 (2026-12-22), from PixelPerch 1.3.0. New in that one, and where it is:
+The first release after PixelPerch 1.3.0: 1.4.0 (2026-12-22), as Islet. New in that one, and where it is:
 
 - **Opacity** (`[island] opacity`, 20 to 100): `Theme::with_opacity`. One the
   user chose skips the minimum `render::glass_tint` keeps when there is no blur.
@@ -627,7 +638,7 @@ Islet's first release: 1.4.0 (2026-12-22), from PixelPerch 1.3.0. New in that on
 Updates come about once a week. Open issues and pull requests are looked at
 every 7 days. A pull request does one thing and names its issue (`Fixes #123`).
 
-The wiki is a git repository of its own (`Islet.wiki.git`, branch
+The wiki is a git repository of its own (`Skerrin.wiki.git`, branch
 `master`); when the README or a decision changes, so does it.
 
 ## Not proven yet

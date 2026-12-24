@@ -1,10 +1,10 @@
-# Islet translations: עברית (Hebrew) (he)
+# Skerrin translations: עברית (Hebrew) (he)
 #
 # One entry per line: the English text, exactly as in keys.txt, then ONE TAB, then the translation.
 # Keep every {} : a number or a name goes there. You may move it within the sentence,
 # or write {0}, {1}... to put the values in another order.
 # Lines starting with # are comments. Text with no line here shows in English.
-# Don't translate Islet, Windows, or names of other products.
+# Don't translate Skerrin, Windows, or names of other products.
 # Terms follow Windows 11 in Hebrew. The island is "האי", the dock is "תחנת העגינה".
 +{} background	+{} ברקע
 +{} more	+{} נוספים
@@ -373,13 +373,13 @@ On the island, 10 minutes before each one starts	באי, 10 דקות לפני ת
 On the left, under “Settings for my calendars”, pick a calendar.	בצד שמאל, תחת "Settings for my calendars", בחר לוח שנה.
 One moment	רגע אחד
 Only icons on the buttons	סמלים בלבד על הלחצנים
-Only read: Islet never changes your calendar.	קריאה בלבד: Islet לעולם לא משנה את לוח השנה שלך.
+Only read: Skerrin never changes your calendar.	קריאה בלבד: Skerrin לעולם לא משנה את לוח השנה שלך.
 Only that screen's	רק של אותו מסך
 Opacity	אטימות
 Open	פתח
 Open Google Calendar's settings with the button below.	פתח את ההגדרות של Google Calendar באמצעות הלחצן שלמטה.
 Open Outlook's shared calendar settings with the button below.	פתח את הגדרות לוחות השנה המשותפים של Outlook באמצעות הלחצן שלמטה.
-Open Islet when you sign in	פתח את Islet בעת הכניסה
+Open Skerrin when you sign in	פתח את Skerrin בעת הכניסה
 Open Todoist's integration settings with the button below.	פתח את הגדרות השילוב של Todoist באמצעות הלחצן שלמטה.
 Open after hovering	פתיחה אחרי ריחוף
 Open config file	פתח את קובץ התצורה
@@ -405,16 +405,16 @@ Pick an area or a window, from any app	בחר אזור או חלון, מכל י�
 Pin to taskbar	הצמד לשורת המשימות
 Pinned	מוצמד
 Pinned items are always kept	פריטים מוצמדים נשמרים תמיד
-Islet Settings	הגדרות Islet
-Islet Setup	התקנת Islet
-Islet is removed	Islet הוסר
-Islet is running	Islet פועל
-Islet is still in use: {}	Islet עדיין בשימוש: {}
-Islet is still running and couldn't be closed: {}	Islet עדיין פועל ולא ניתן היה לסגור אותו: {}
-Islet isn't in that folder any more	Islet כבר לא נמצא בתיקייה זו
-Islet needs Windows 11.	Islet דורש Windows 11.
-Islet's controls on the island, or Windows' quick settings	הפקדים של Islet באי, או ההגדרות המהירות של Windows
-Islet's own dock	תחנת העגינה של Islet
+Skerrin Settings	הגדרות Skerrin
+Skerrin Setup	התקנת Skerrin
+Skerrin is removed	Skerrin הוסר
+Skerrin is running	Skerrin פועל
+Skerrin is still in use: {}	Skerrin עדיין בשימוש: {}
+Skerrin is still running and couldn't be closed: {}	Skerrin עדיין פועל ולא ניתן היה לסגור אותו: {}
+Skerrin isn't in that folder any more	Skerrin כבר לא נמצא בתיקייה זו
+Skerrin needs Windows 11.	Skerrin דורש Windows 11.
+Skerrin's controls on the island, or Windows' quick settings	הפקדים של Skerrin באי, או ההגדרות המהירות של Windows
+Skerrin's own dock	תחנת העגינה של Skerrin
 Player to follow	נגן למעקב
 Pop up when Windows' banners are off	הצג גם כשהבאנרים של Windows כבויים
 Popup time	משך החלון הקופץ
@@ -440,8 +440,8 @@ Recovery	שחזור
 Reminder	תזכורת
 Remote Desktop	שולחן עבודה מרוחק
 Remove	הסר
-Remove Islet	הסר את Islet
-Remove Islet from this PC?	להסיר את Islet ממחשב זה?
+Remove Skerrin	הסר את Skerrin
+Remove Skerrin from this PC?	להסיר את Skerrin ממחשב זה?
 Removing. Windows may ask for your permission…	מסיר. ייתכן ש-Windows יבקש את הרשאתך…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	השאר את המצביע על האי בראש המסך כדי לפתוח אותו. הוא מופעל עם Windows; את זה ואת כל השאר אפשר לשנות בהגדרות שלו.
 Restart	הפעל מחדש
@@ -566,7 +566,7 @@ This file can't be made into that format	לא ניתן להמיר את הקוב�
 This file can't be read: {}	לא ניתן לקרוא את הקובץ: {}
 This file couldn't be converted	לא ניתן היה להמיר את הקובץ
 This file isn't whole ({} names)	הקובץ אינו שלם ({} שמות)
-This is Islet {}	זוהי גרסה {} של Islet
+This is Skerrin {}	זוהי גרסה {} של Skerrin
 This is the newest	זו הגרסה העדכנית ביותר
 This needs Microsoft Office or LibreOffice	לשם כך נדרש Microsoft Office או LibreOffice
 Thunderstorm	סופת רעמים
@@ -607,7 +607,7 @@ Update ready	העדכון מוכן
 Updated	עודכן
 Updates	עדכונים
 Updates come from the Microsoft Store	העדכונים מגיעים מ-Microsoft Store
-Use Islet's taskbar	השתמש בשורת המשימות של Islet
+Use Skerrin's taskbar	השתמש בשורת המשימות של Skerrin
 VPN	VPN
 Version {}	גרסה {}
 Violet	סגול
@@ -629,7 +629,7 @@ Whatever you start shows up here	כל מה שתפעיל יופיע כאן
 When a network connects or disconnects	כשרשת מתחברת או מתנתקת
 When nothing is playing	כששום דבר לא מתנגן
 When several apps have music, the island shows this one	כשכמה יישומים מנגנים מוזיקה, האי מציג את זה
-Where Islet goes	לאן Islet יותקן
+Where Skerrin goes	לאן Skerrin יותקן
 Where things are kept, and the version	איפה הדברים נשמרים, והגרסה
 Which assistants the AI tab shows	אילו עוזרים מוצגים בכרטיסיית הבינה המלאכותית
 Which monitor shows the island	באיזה צג האי מוצג
@@ -645,7 +645,7 @@ Windows Security	אבטחת Windows
 Windows Update	Windows Update
 Windows accent colour	צבע ההדגשה של Windows
 Windows asks for your permission once	Windows מבקש את הרשאתך פעם אחת
-Windows asks once; Islet then restarts	Windows שואל פעם אחת; לאחר מכן Islet מופעל מחדש
+Windows asks once; Skerrin then restarts	Windows שואל פעם אחת; לאחר מכן Skerrin מופעל מחדש
 Windows behind don't show through; music colours still do	חלונות מאחור לא נראים דרכו; צבעי המוזיקה עדיין כן
 Windows blue	כחול של Windows
 Windows can't read that picture	Windows לא יכול לקרוא את התמונה

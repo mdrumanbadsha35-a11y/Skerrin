@@ -8,13 +8,13 @@
 use std::path::Path;
 
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegDeleteValueW,
-    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegDeleteValueW,
+    RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, RegSetValueExW,
 };
 use windows::core::{PCWSTR, w};
 
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const VALUE: PCWSTR = w!("Islet");
+const VALUE: PCWSTR = w!("Skerrin");
 
 /// How the task starts the app: it may be there before the desktop is.
 pub const AT_SIGN_IN: &str = "--at-sign-in";
@@ -77,6 +77,24 @@ pub fn apply(enabled: bool) -> windows::core::Result<()> {
     }
 }
 
+/// What Islet had, as this was called: its entries go. Switched off in Task
+/// Manager it stays off under the new name.
+pub fn leave_former() {
+    let old = w!("Islet");
+    let mut buf = [0u8; 64];
+    let mut len = buf.len() as u32;
+    unsafe {
+        if RegGetValueW(HKEY_CURRENT_USER, APPROVED_KEY, old, RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)).is_ok() && len > 0 {
+            if switched_off(Some(buf[0])) {
+                let _ = RegSetKeyValueW(HKEY_CURRENT_USER, APPROVED_KEY, VALUE, REG_BINARY.0, Some(buf.as_ptr().cast()), len);
+            }
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, APPROVED_KEY, old);
+        }
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, old);
+    }
+    task::remove_former();
+}
+
 /// When the app is removed from this PC.
 pub fn remove() -> windows::core::Result<()> {
     task::remove();
@@ -111,7 +129,11 @@ mod task {
 
     /// Everybody's tasks lie in one folder, so each account has its own name.
     pub(super) fn name(user: &str) -> String {
-        format!("Islet ({})", user.rsplit('\\').next().unwrap_or(user))
+        named("Skerrin", user)
+    }
+
+    fn named(app: &str, user: &str) -> String {
+        format!("{app} ({})", user.rsplit('\\').next().unwrap_or(user))
     }
 
     fn user() -> String {
@@ -129,7 +151,7 @@ mod task {
         format!(
             r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Starts Islet as you sign in. Its switch is in Islet's settings.</Description></RegistrationInfo>
+  <RegistrationInfo><Description>Starts Skerrin as you sign in. Its switch is in Skerrin's settings.</Description></RegistrationInfo>
   <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
   <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
@@ -180,9 +202,17 @@ mod task {
     }
 
     pub fn remove() {
+        delete(&name(&user()));
+    }
+
+    pub fn remove_former() {
+        delete(&named("Islet", &user()));
+    }
+
+    fn delete(name: &str) {
         let Ok(f) = folder() else { return };
         // Not there: nothing to do.
-        let _ = unsafe { f.DeleteTask(&BSTR::from(name(&user())), 0) };
+        let _ = unsafe { f.DeleteTask(&BSTR::from(name), 0) };
     }
 }
 
@@ -192,13 +222,13 @@ mod tests {
 
     #[test]
     fn the_sign_in_task_starts_at_once_on_battery_too_and_is_never_ended() {
-        let exe = Path::new(r"E:\Me & You\islet.exe");
+        let exe = Path::new(r"E:\Me & You\skerrin.exe");
         let xml = task::text(exe, r"PC\me");
         for part in ["<UserId>PC\\me</UserId>", "Me &amp; You", "<ExecutionTimeLimit>PT0S<", "<DisallowStartIfOnBatteries>false<", "LeastPrivilege"] {
             assert!(xml.contains(part), "{part}");
         }
         assert!(task::is_ours(&xml, exe));
-        assert!(!task::is_ours(&xml, Path::new(r"C:\moved\islet.exe")));
+        assert!(!task::is_ours(&xml, Path::new(r"C:\moved\skerrin.exe")));
         assert_ne!(task::name(r"PC\me"), task::name(r"PC\you"));
     }
 
@@ -209,7 +239,7 @@ mod tests {
 
     #[test]
     fn run_command_quotes_the_exe_path() {
-        assert_eq!(run_command(Path::new(r"E:\My Apps\islet.exe")), r#""E:\My Apps\islet.exe""#);
+        assert_eq!(run_command(Path::new(r"E:\My Apps\skerrin.exe")), r#""E:\My Apps\skerrin.exe""#);
     }
 
     #[test]

@@ -37,7 +37,7 @@ use crate::render::island::IslandVisual;
 use crate::ui::painter::{Align, TextCache, TextStyle, draw_on};
 use crate::i18n::tr;
 
-pub const CLASS: PCWSTR = w!("IsletPeek");
+pub const CLASS: PCWSTR = w!("SkerrinPeek");
 
 /// Sizes (DIP): the popup's padding, a card's padding, its title row, its
 /// picture's box, the gap between cards, and the gap from the dock.
@@ -334,7 +334,7 @@ impl Peek {
         let (_, rect, window) = Peek::places(&of);
         let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
         let hwnd = unsafe {
-            CreateWindowExW(ex, CLASS, w!("Islet previews"), WS_POPUP, window.left, window.top, window.width(), window.height(), None, None, Some(GetModuleHandleW(None)?.into()), None)?
+            CreateWindowExW(ex, CLASS, w!("Skerrin previews"), WS_POPUP, window.left, window.top, window.width(), window.height(), None, None, Some(GetModuleHandleW(None)?.into()), None)?
         };
         let built = (|| {
             let on = BOOL(1);

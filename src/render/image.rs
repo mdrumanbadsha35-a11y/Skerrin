@@ -306,7 +306,7 @@ mod tests {
         bmp.extend([1, 0, 32, 0]);
         bmp.extend([0u8; 24]);
         bmp.extend(vec![0xFF; (n * n * 4) as usize]);
-        let file = std::env::temp_dir().join(format!("islet-cut-{}.jpg", std::process::id()));
+        let file = std::env::temp_dir().join(format!("skerrin-cut-{}.jpg", std::process::id()));
         save_cut(&bmp, (16, 9), &file).expect("saved");
         let got = decode_pixels(&std::fs::read(&file).unwrap(), 100).unwrap();
         std::fs::remove_file(&file).unwrap();

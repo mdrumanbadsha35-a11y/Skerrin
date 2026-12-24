@@ -1,10 +1,10 @@
 [package]
-name = "islet"
+name = "skerrin"
 version = "1.4.3"
 authors = ["mdrumanbadsha35-a11y, Rover1218"]
 description = "A light Dynamic-Island-style notch and dock for Windows 11"
 license = "MIT"
-repository = "https://github.com/mdrumanbadsha35-a11y/Islet"
+repository = "https://github.com/mdrumanbadsha35-a11y/Skerrin"
 edition = "2024"
 
 [dependencies]

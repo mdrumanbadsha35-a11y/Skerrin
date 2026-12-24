@@ -1,10 +1,10 @@
-# Islet translations: Tiếng Việt (Vietnamese) (vi)
+# Skerrin translations: Tiếng Việt (Vietnamese) (vi)
 #
 # One entry per line: the English text, exactly as in keys.txt, then ONE TAB, then the translation.
 # Keep every {} : a number or a name goes there. You may move it within the sentence,
 # or write {0}, {1}... to put the values in another order.
 # Lines starting with # are comments. Text with no line here shows in English.
-# Don't translate Islet, Windows, or names of other products.
+# Don't translate Skerrin, Windows, or names of other products.
 +{} background	+{} chạy nền
 +{} more	+{} nữa
 0 min	0 phút
@@ -331,13 +331,13 @@ On the island, 10 minutes before each one starts	Trên island, 10 phút trước
 On the left, under “Settings for my calendars”, pick a calendar.	Ở bên trái, dưới “Cài đặt cho lịch của tôi” (“Settings for my calendars”), hãy chọn một lịch.
 One moment	Chờ một chút
 Only icons on the buttons	Chỉ biểu tượng trên các nút
-Only read: Islet never changes your calendar.	Chỉ đọc: Islet không bao giờ thay đổi lịch của bạn.
+Only read: Skerrin never changes your calendar.	Chỉ đọc: Skerrin không bao giờ thay đổi lịch của bạn.
 Only that screen's	Chỉ của màn hình đó
 Opacity	Độ mờ đục
 Open	Mở
 Open Google Calendar's settings with the button below.	Mở cài đặt Google Calendar bằng nút bên dưới.
 Open Outlook's shared calendar settings with the button below.	Mở cài đặt lịch chia sẻ của Outlook bằng nút bên dưới.
-Open Islet when you sign in	Mở Islet khi bạn đăng nhập
+Open Skerrin when you sign in	Mở Skerrin khi bạn đăng nhập
 Open Todoist's integration settings with the button below.	Mở cài đặt tích hợp của Todoist bằng nút bên dưới.
 Open after hovering	Mở sau khi di chuột
 Open config file	Mở tệp cấu hình
@@ -361,16 +361,16 @@ Photos	Ảnh
 Pick an area or a window, from any app	Chọn một vùng hoặc cửa sổ, từ bất kỳ ứng dụng nào
 Pin to taskbar	Ghim vào thanh tác vụ
 Pinned items are always kept	Các mục đã ghim luôn được giữ lại
-Islet Settings	Cài đặt Islet
-Islet Setup	Trình cài đặt Islet
-Islet is removed	Islet đã được gỡ
-Islet is running	Islet đang chạy
-Islet is still in use: {}	Islet vẫn đang được sử dụng: {}
-Islet is still running and couldn't be closed: {}	Islet vẫn đang chạy và không thể đóng: {}
-Islet isn't in that folder any more	Islet không còn ở trong thư mục đó nữa
-Islet needs Windows 11.	Islet cần Windows 11.
-Islet's controls on the island, or Windows' quick settings	Các điều khiển của Islet trên island, hoặc cài đặt nhanh của Windows
-Islet's own dock	Dock riêng của Islet
+Skerrin Settings	Cài đặt Skerrin
+Skerrin Setup	Trình cài đặt Skerrin
+Skerrin is removed	Skerrin đã được gỡ
+Skerrin is running	Skerrin đang chạy
+Skerrin is still in use: {}	Skerrin vẫn đang được sử dụng: {}
+Skerrin is still running and couldn't be closed: {}	Skerrin vẫn đang chạy và không thể đóng: {}
+Skerrin isn't in that folder any more	Skerrin không còn ở trong thư mục đó nữa
+Skerrin needs Windows 11.	Skerrin cần Windows 11.
+Skerrin's controls on the island, or Windows' quick settings	Các điều khiển của Skerrin trên island, hoặc cài đặt nhanh của Windows
+Skerrin's own dock	Dock riêng của Skerrin
 Popup time	Thời gian hiện popup
 Popups	Popup
 Power and battery	Nguồn & pin
@@ -391,8 +391,8 @@ Recovery	Khôi phục
 Reminder	Lời nhắc
 Remote Desktop	Máy tính từ xa
 Remove	Gỡ
-Remove Islet	Gỡ Islet
-Remove Islet from this PC?	Gỡ Islet khỏi máy này?
+Remove Skerrin	Gỡ Skerrin
+Remove Skerrin from this PC?	Gỡ Skerrin khỏi máy này?
 Removing. Windows may ask for your permission…	Đang gỡ. Windows có thể xin phép bạn…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	Đặt con trỏ lên island ở đầu màn hình để mở nó. Nó chạy cùng Windows; điều đó và mọi thứ khác đều nằm trong Cài đặt của nó.
 Restart	Khởi động lại
@@ -506,7 +506,7 @@ This file can't be made into that format	Không thể chuyển tệp này sang �
 This file can't be read: {}	Không đọc được tệp này: {}
 This file couldn't be converted	Không thể chuyển đổi tệp này
 This file isn't whole ({} names)	Tệp này không đầy đủ ({} tên)
-This is Islet {}	Đây là Islet {}
+This is Skerrin {}	Đây là Skerrin {}
 This is the newest	Bạn đang dùng phiên bản mới nhất
 This needs Microsoft Office or LibreOffice	Cần có Microsoft Office hoặc LibreOffice
 Thunderstorm	Dông
@@ -544,7 +544,7 @@ Update ready	Bản cập nhật đã sẵn sàng
 Updated	Đã cập nhật
 Updates	Cập nhật
 Updates come from the Microsoft Store	Bản cập nhật đến từ Microsoft Store
-Use Islet's taskbar	Dùng thanh tác vụ của Islet
+Use Skerrin's taskbar	Dùng thanh tác vụ của Skerrin
 VPN	VPN
 Version {}	Phiên bản {}
 Violet	Tím
@@ -561,7 +561,7 @@ What the closed island shows	Những gì island hiển thị khi đóng
 What you copy, kept for later	Những gì bạn sao chép, được lưu để dùng sau
 Whatever you start shows up here	Bất cứ thứ gì bạn khởi chạy sẽ hiện ở đây
 When nothing is playing	Khi không phát gì
-Where Islet goes	Nơi Islet xuất hiện
+Where Skerrin goes	Nơi Skerrin xuất hiện
 Where things are kept, and the version	Nơi lưu dữ liệu và phiên bản
 Which monitor shows the island	Màn hình nào hiển thị island
 Which tabs the open island has, and their keys	Các tab của island khi mở và phím tắt của chúng
@@ -574,7 +574,7 @@ Windows Security	Bảo mật Windows
 Windows Update	Windows Update
 Windows accent colour	Màu nhấn của Windows
 Windows asks for your permission once	Windows chỉ xin phép bạn một lần
-Windows asks once; Islet then restarts	Windows hỏi một lần; sau đó Islet khởi động lại
+Windows asks once; Skerrin then restarts	Windows hỏi một lần; sau đó Skerrin khởi động lại
 Windows behind don't show through; music colours still do	Ẩn các cửa sổ phía sau nhưng vẫn giữ màu theo nhạc
 Windows can't read that picture	Windows không đọc được ảnh đó
 Windows couldn't join {}	Windows không thể kết nối với {}

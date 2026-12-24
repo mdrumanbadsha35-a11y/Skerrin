@@ -591,7 +591,7 @@ mod tests {
             let first = &got[0].id;
             fetched(&net, first, THUMB, true).unwrap_or_else(|e| panic!("{name} card: {e}"));
             let full = fetched(&net, first, size, false).unwrap_or_else(|e| panic!("{name}: {e}"));
-            let file = std::env::temp_dir().join("islet-section.jpg");
+            let file = std::env::temp_dir().join("skerrin-section.jpg");
             save_cut(&full, size, &file).unwrap();
             let cut = std::fs::read(&file).unwrap();
             std::fs::remove_file(&file).unwrap();

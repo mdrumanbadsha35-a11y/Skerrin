@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Sparse package: gives islet.exe a package identity (needed to read
+<!-- Sparse package: gives skerrin.exe a package identity (needed to read
      Windows notifications) while the exe keeps running from its own folder. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -8,10 +8,10 @@
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap uap3 uap10 rescap">
-  <Identity Name="Islet.Personal" Publisher="CN=Islet Dev" Version="1.0.2.0" ProcessorArchitecture="x64" />
+  <Identity Name="Skerrin.Personal" Publisher="CN=Skerrin Dev" Version="1.0.2.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Islet</DisplayName>
-    <PublisherDisplayName>Islet Dev</PublisherDisplayName>
+    <DisplayName>Skerrin</DisplayName>
+    <PublisherDisplayName>Skerrin Dev</PublisherDisplayName>
     <Logo>Assets\logo.png</Logo>
     <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
   </Properties>
@@ -27,9 +27,9 @@
     <uap3:Capability Name="userNotificationListener" />
   </Capabilities>
   <Applications>
-    <Application Id="Islet" Executable="islet.exe"
+    <Application Id="Skerrin" Executable="skerrin.exe"
                  uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
-      <uap:VisualElements DisplayName="Islet" Description="Islet island"
+      <uap:VisualElements DisplayName="Skerrin" Description="Skerrin island"
                           BackgroundColor="transparent" Square150x150Logo="Assets\logo.png"
                           Square44x44Logo="Assets\logo44.png" AppListEntry="none" />
     </Application>

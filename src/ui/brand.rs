@@ -48,8 +48,8 @@ impl Brands {
     }
 }
 
-/// Islet's own logo, as in scripts\make-icon.py.
-const OWN: &str = include_str!("../../res/islet.svg");
+/// Skerrin's own logo, as in scripts\make-icon.py.
+const OWN: &str = include_str!("../../res/skerrin.svg");
 
 /// Draws our own logo in `r`. Only for windows that are rarely open, so it
 /// isn't kept.

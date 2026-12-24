@@ -1,6 +1,6 @@
 //! The watchdog: a tiny second copy of the exe (`--watchdog <pid> [--created <filetime>]`)
 //! that waits for the main process to end and, if Windows' taskbar is still
-//! hidden (the marker file exists) and no live Islet instance holds the
+//! hidden (the marker file exists) and no live Skerrin instance holds the
 //! single-instance mutex, restores it. It holds no windows.
 
 use windows::Win32::Foundation::{
@@ -219,7 +219,7 @@ fn probe_mutex_by_name(name: PCWSTR) -> MutexProbe {
     }
 }
 
-/// Watchdog mode: wait for `target` to end, verify no live Islet instance
+/// Watchdog mode: wait for `target` to end, verify no live Skerrin instance
 /// holds the single-instance mutex, then restore Windows' taskbar if it was left hidden.
 pub fn run(target: WatchdogArgs) {
     let outcome = watch_parent(target);
@@ -235,12 +235,12 @@ pub fn run(target: WatchdogArgs) {
     let marker = explorer::read_marker();
     let shutting_down = unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0;
     if let Some(m) = marker.filter(|_| should_restore_after_watch(outcome, mutex, true, shutting_down)) {
-        log::debug("watchdog: Islet stopped with Windows' taskbar hidden; restoring it");
+        log::debug("watchdog: Skerrin stopped with Windows' taskbar hidden; restoring it");
         explorer::restore(&m, &[]);
     }
 }
 
-/// Whether to give Windows' taskbar back once Islet has stopped. Not
+/// Whether to give Windows' taskbar back once Skerrin has stopped. Not
 /// while Windows shuts down or signs out: the next start takes over a taskbar
 /// still hidden, instead of showing it and hiding it again (a blink, #21).
 fn should_restore(hidden: bool, shutting_down: bool) -> bool {
@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn read_only_mutex_probe_detects_live_mutex_without_creating_it() {
-        let name = HSTRING::from(format!("Local\\Islet.WatchdogProbeTest.{}", std::process::id()));
+        let name = HSTRING::from(format!("Local\\Skerrin.WatchdogProbeTest.{}", std::process::id()));
         // Absent mutex returns NotFound and must not be created by probing.
         assert_eq!(probe_mutex_by_name(PCWSTR(name.as_ptr())), MutexProbe::NotFound);
         assert_eq!(probe_mutex_by_name(PCWSTR(name.as_ptr())), MutexProbe::NotFound);

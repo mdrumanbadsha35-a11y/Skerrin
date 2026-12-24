@@ -16,7 +16,7 @@ use crate::log;
 pub const STORE: bool = cfg!(feature = "store");
 
 /// As in package/store/AppxManifest.xml.
-const TASK: &str = "Islet";
+const TASK: &str = "Skerrin";
 
 /// Where this copy keeps its files: a folder Windows made for it, and takes
 /// away with it. None: beside the exe, as usual.

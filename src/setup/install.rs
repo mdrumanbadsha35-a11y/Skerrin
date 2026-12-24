@@ -15,18 +15,19 @@ use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_Programs, IShell
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, PostMessageW};
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, w};
 
+use super::former;
 use super::identity::{self, Outcome};
 use crate::events::WM_APP_QUIT;
 use crate::log;
 use crate::window::overlay::CLASS_NAME;
 
-pub const EXE: &str = "islet.exe";
-const NEW: &str = "islet.new";
+pub const EXE: &str = "skerrin.exe";
+const NEW: &str = "skerrin.new";
 /// What an update took the place of.
-const OLD: &str = "islet.old";
-const NAME: &str = "Islet";
+const OLD: &str = "skerrin.old";
+pub const NAME: &str = "Skerrin";
 /// How Windows' list of apps knows it.
-const APPS_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Islet");
+const APPS_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Skerrin");
 /// The app has this long to end by itself.
 const ENDING: Duration = Duration::from_secs(10);
 
@@ -49,8 +50,9 @@ fn installed() -> Option<PathBuf> {
 }
 
 pub fn default_dir() -> PathBuf {
-    let usual = || known(&FOLDERID_LocalAppData).unwrap_or_else(|| PathBuf::from(r"C:\")).join(r"Programs\Islet");
-    installed().filter(|d| d.is_absolute()).unwrap_or_else(usual)
+    let usual = || known(&FOLDERID_LocalAppData).unwrap_or_else(|| PathBuf::from(r"C:\")).join(r"Programs\Skerrin");
+    let there = installed().filter(|d| d.is_absolute());
+    there.or_else(|| former::installed().map(|d| former::home_for(&d))).unwrap_or_else(usual)
 }
 
 /// A folder of its own in the one picked.
@@ -61,18 +63,22 @@ pub fn folder_in(picked: &Path) -> PathBuf {
 
 /// Ends the running app, wherever it was started from.
 fn quit_running() -> Result<(), String> {
-    let Ok(app) = (unsafe { FindWindowW(CLASS_NAME, None) }) else { return Ok(()) };
-    end(app).map_err(|e| trf("Islet is still running and couldn't be closed: {}", &[&e]))
+    for class in [CLASS_NAME, former::CLASS_NAME] {
+        if let Ok(app) = unsafe { FindWindowW(class, None) } {
+            end(app, class).map_err(|e| trf("Skerrin is still running and couldn't be closed: {}", &[&e]))?;
+        }
+    }
+    Ok(())
 }
 
-fn end(app: HWND) -> windows::core::Result<()> {
+fn end(app: HWND, class: PCWSTR) -> windows::core::Result<()> {
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(app, Some(&mut pid));
         let process = match OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) {
             Ok(p) => p,
             // It has ended meanwhile.
-            Err(_) if FindWindowW(CLASS_NAME, None).is_err() => return Ok(()),
+            Err(_) if FindWindowW(class, None).is_err() => return Ok(()),
             Err(e) => return Err(e),
         };
         let _ = PostMessageW(Some(app), WM_APP_QUIT, WPARAM(0), LPARAM(0));
@@ -115,7 +121,7 @@ fn swap(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn patiently(act: impl Fn() -> io::Result<()>) -> io::Result<()> {
+pub fn patiently(act: impl Fn() -> io::Result<()>) -> io::Result<()> {
     let since = Instant::now();
     loop {
         match act() {
@@ -147,6 +153,7 @@ fn this_as(app: bool) -> Result<Vec<u8>, String> {
 }
 
 pub fn install(dir: &Path, notifications: bool) -> Result<Option<Outcome>, String> {
+    let islet = former::installed();
     let program = this_as(true)?;
     let unfit = |e: io::Error| trf("It couldn't be put in that folder: {}", &[&e]);
     stage(&program, dir).map_err(unfit)?;
@@ -155,8 +162,18 @@ pub fn install(dir: &Path, notifications: bool) -> Result<Option<Outcome>, Strin
         // The one that was closed goes on.
         if let Some(d) = installed().filter(|d| d.join(EXE).is_file()) {
             let _ = start(&d);
+        } else if let Some(d) = &islet {
+            let _ = start_exe(&d.join(former::EXE), d);
         }
         return Err(unfit(e));
+    }
+    if let Some(old) = &islet {
+        if let Err(e) = former::bring_data(old, dir) {
+            log::debug(&format!("setup: Islet's settings stay there: {e}"));
+        }
+        former::clear(old);
+        former::sign_off();
+        identity::unregister_former();
     }
     if let Err(e) = list(dir, program.len()) {
         log::debug(&format!("setup: not in the list of apps: {e}"));
@@ -172,6 +189,9 @@ pub fn install(dir: &Path, notifications: bool) -> Result<Option<Outcome>, Strin
 /// Takes the place of the app in `dir` and starts it. If that can't be done,
 /// the old one starts again.
 pub fn update(dir: &Path) -> Result<(), String> {
+    if former::is_at(dir) {
+        return follow_islet(dir);
+    }
     if !dir.join(EXE).is_file() {
         return Err(tr("there is no app to update").into());
     }
@@ -190,15 +210,54 @@ pub fn update(dir: &Path) -> Result<(), String> {
     done
 }
 
+/// Islet's updater has started this in `dir`: Skerrin takes its place.
+fn follow_islet(dir: &Path) -> Result<(), String> {
+    let listed = former::installed().is_some_and(|d| d == dir);
+    let taken = this_as(true).and_then(|program| {
+        stage(&program, dir).map_err(|e| e.to_string())?;
+        quit_running()?;
+        let home = former::move_home(dir);
+        swap(&home).map(|_| (home, program.len())).map_err(|e| e.to_string())
+    });
+    let (home, size) = match taken {
+        Ok(t) => t,
+        Err(e) => {
+            // Islet goes on, wherever its folder is by now.
+            let there = [dir.to_path_buf(), former::home_for(dir)].into_iter().find(|d| d.join(former::EXE).is_file());
+            if let Some(d) = there {
+                start_exe(&d.join(former::EXE), &d)?;
+            }
+            return Err(e);
+        }
+    };
+    former::clear(&home);
+    // A copy that was only unpacked is in none of Windows' lists.
+    if listed {
+        former::sign_off();
+        let said = list(&home, size).and_then(|_| shortcut(&home));
+        let _ = said.inspect_err(|e| log::debug(&format!("setup: {e}")));
+    } else {
+        crate::autostart::leave_former();
+    }
+    // Who had notifications is asked once more: the permission has the old name.
+    if identity::unregister_former() {
+        identity::register(&home, true);
+    }
+    start(&home)
+}
+
 /// Starts the app, as the user and not as an administrator.
 fn start(dir: &Path) -> Result<(), String> {
-    let exe = dir.join(EXE);
+    start_exe(&dir.join(EXE), dir)
+}
+
+fn start_exe(exe: &Path, dir: &Path) -> Result<(), String> {
     let mut run = if unsafe { IsUserAnAdmin() }.as_bool() {
         let mut shell = Command::new("explorer.exe");
-        shell.arg(&exe);
+        shell.arg(exe);
         shell
     } else {
-        Command::new(&exe)
+        Command::new(exe)
     };
     run.current_dir(dir).spawn().map(|_| ()).map_err(|e| trf("It couldn't be started: {}", &[&e]))
 }
@@ -228,7 +287,7 @@ fn list(dir: &Path, size: usize) -> windows::core::Result<()> {
 }
 
 fn shortcut_file() -> Option<PathBuf> {
-    known(&FOLDERID_Programs).map(|d| d.join("Islet.lnk"))
+    known(&FOLDERID_Programs).map(|d| d.join("Skerrin.lnk"))
 }
 
 /// In the Start menu. The app has no window to show, so it opens Settings.
@@ -249,7 +308,7 @@ fn shortcut(dir: &Path) -> windows::core::Result<()> {
 pub fn leave_and_uninstall() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("no folder")?;
-    let copy = std::env::temp_dir().join("Islet-Uninstall.exe");
+    let copy = std::env::temp_dir().join("Skerrin-Uninstall.exe");
     std::fs::write(&copy, this_as(false)?).map_err(|e| e.to_string())?;
     start_setup(&copy, super::UNINSTALL_FROM, dir)
 }
@@ -263,13 +322,13 @@ pub fn start_setup(exe: &Path, what: &str, dir: &Path) -> Result<(), String> {
 /// Takes everything back; settings and history only if `data`.
 pub fn uninstall(dir: &Path, data: bool) -> Result<(), String> {
     if !dir.join(EXE).is_file() {
-        return Err(tr("Islet isn't in that folder any more").into());
+        return Err(tr("Skerrin isn't in that folder any more").into());
     }
     quit_running()?;
     // All or nothing: its watchdog, or a scanner, can still hold it.
     if let Err(e) = patiently(|| free(&dir.join(EXE))) {
         let _ = start(dir);
-        return Err(trf("Islet is still in use: {}", &[&e]));
+        return Err(trf("Skerrin is still in use: {}", &[&e]));
     }
     identity::unregister();
     if let Err(e) = crate::autostart::remove() {
@@ -315,9 +374,9 @@ mod tests {
 
     #[test]
     fn it_gets_a_folder_of_its_own() {
-        assert_eq!(folder_in(Path::new(r"D:\Apps")), Path::new(r"D:\Apps\Islet"));
-        assert_eq!(folder_in(Path::new(r"D:\")), Path::new(r"D:\Islet"));
-        assert_eq!(folder_in(Path::new(r"D:\Apps\islet")), Path::new(r"D:\Apps\islet"));
+        assert_eq!(folder_in(Path::new(r"D:\Apps")), Path::new(r"D:\Apps\Skerrin"));
+        assert_eq!(folder_in(Path::new(r"D:\")), Path::new(r"D:\Skerrin"));
+        assert_eq!(folder_in(Path::new(r"D:\Apps\skerrin")), Path::new(r"D:\Apps\skerrin"));
         let d = folder("own");
         std::fs::write(d.join(EXE), "x").unwrap();
         assert_eq!(folder_in(&d), d);
@@ -332,13 +391,13 @@ mod tests {
     fn a_folder_it_cant_be_in_shows_before_anything_is_closed() {
         let d = folder("unfit");
         std::fs::write(d.join("file"), "x").unwrap();
-        assert!(stage(b"one", &d.join("file").join("Islet")).is_err());
+        assert!(stage(b"one", &d.join("file").join("Skerrin")).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn a_new_version_takes_the_place_and_settings_stay() {
-        let d = folder("put").join("Islet");
+        let d = folder("put").join("Skerrin");
         put(b"one", &d).unwrap();
         std::fs::create_dir_all(d.join("data")).unwrap();
         std::fs::write(d.join("data").join("config.toml"), "theme").unwrap();

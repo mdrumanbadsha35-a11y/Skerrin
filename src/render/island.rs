@@ -1468,7 +1468,7 @@ mod tests {
             let at = RectI { left: 40, top: 200, right: 40 + W, bottom: 200 + H };
             let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
             let hwnd =
-                unsafe { CreateWindowExW(ex, w!("Static"), w!("Islet test"), WS_POPUP, at.left, at.top, W, H, None, None, None, None).unwrap() };
+                unsafe { CreateWindowExW(ex, w!("Static"), w!("Skerrin test"), WS_POPUP, at.left, at.top, W, H, None, None, None, None).unwrap() };
             let mut v = IslandVisual::new(&dev, hwnd).unwrap();
             v.resize_content(&dev, W as f32, H as f32).unwrap();
             unsafe {
@@ -1496,7 +1496,7 @@ mod tests {
     fn pane(dev: &RenderDevice, x: i32, layered: bool) -> (HWND, IslandVisual) {
         let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | if layered { WS_EX_LAYERED } else { Default::default() };
         unsafe {
-            let hwnd = CreateWindowExW(ex, w!("Static"), w!("Islet test"), WS_POPUP, x, 205, 40, 40, None, None, None, None).unwrap();
+            let hwnd = CreateWindowExW(ex, w!("Static"), w!("Skerrin test"), WS_POPUP, x, 205, 40, 40, None, None, None, None).unwrap();
             if layered {
                 SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA).unwrap();
             }
@@ -1550,7 +1550,7 @@ mod tests {
             wait(10);
         }
         // Something white beneath them all.
-        let back = unsafe { CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("Static"), w!("Islet test"), WS_POPUP, 90, 195, 1560, 60, None, None, None, None).unwrap() };
+        let back = unsafe { CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("Static"), w!("Skerrin test"), WS_POPUP, 90, 195, 1560, 60, None, None, None, None).unwrap() };
         let mut white = IslandVisual::new(&dev, back).unwrap();
         white.set_theme(&solid(Rgba(255, 255, 255, 255))).unwrap();
         white.set_shape(Vector2 { x: 1560.0, y: 60.0 }, Vector2 { x: 0.0, y: 0.0 }, 0.0, None, 0.0, false).unwrap();
@@ -1860,7 +1860,7 @@ mod tests {
     #[ignore = "moves the pointer onto the running app's island"]
     fn live_the_running_island_opens_where_it_is() {
         use windows::Win32::Foundation::{POINT, RECT};
-        let hwnd = unsafe { FindWindowW(crate::window::overlay::CLASS_NAME, None) }.expect("Islet is running");
+        let hwnd = unsafe { FindWindowW(crate::window::overlay::CLASS_NAME, None) }.expect("Skerrin is running");
         let mut r = RECT::default();
         unsafe { GetWindowRect(hwnd, &mut r).unwrap() };
         let at = RectI { left: r.left - 40, top: r.top, right: r.right + 40, bottom: r.top + 70 };

@@ -50,7 +50,7 @@ use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, FindWindowW, Get
 use windows::System::DispatcherQueueController;
 use windows::core::{PCWSTR, Result, w};
 
-pub const SINGLE_INSTANCE_MUTEX: PCWSTR = w!("Local\\Islet.Personal.SingleInstance");
+pub const SINGLE_INSTANCE_MUTEX: PCWSTR = w!("Local\\Skerrin.Personal.SingleInstance");
 
 struct SingleInstanceMutex(HANDLE);
 
@@ -143,9 +143,9 @@ pub fn ui_thread() -> Result<DispatcherQueueController> {
 
 fn run() -> Result<()> {
     let started = std::time::Instant::now();
-    // `islet.exe --settings` opens the Settings window.
+    // `skerrin.exe --settings` opens the Settings window.
     let args: Vec<String> = std::env::args().collect();
-    // `islet.exe --watchdog <pid> [--created <filetime>]` restores Windows'
+    // `skerrin.exe --watchdog <pid> [--created <filetime>]` restores Windows'
     // taskbar if that process dies while it is hidden. Not a second instance of the app.
     if let Some(target) = taskbar::watchdog::parse_args(&args) {
         taskbar::watchdog::run(target);
@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn single_instance_mutex_is_held_during_shutdown_and_released_before_spawn() {
-        let name = HSTRING::from(format!("Local\\Islet.RestartOrderTest.{}", std::process::id()));
+        let name = HSTRING::from(format!("Local\\Skerrin.RestartOrderTest.{}", std::process::id()));
         let handle = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.expect("create test mutex");
         let mutex = SingleInstanceMutex(handle);
         let mut saw_held_during_shutdown = false;

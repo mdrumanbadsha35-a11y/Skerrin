@@ -1,11 +1,11 @@
-# Makes the package for the Microsoft Store: dist\Islet-Store-<version>.msix.
+# Makes the package for the Microsoft Store: dist\Skerrin-Store-<version>.msix.
 # The Store signs it, so it isn't signed here and can't be opened as it is.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\store.ps1
 #
-# To try it on this PC (Windows' developer mode must be on; quit Islet first):
+# To try it on this PC (Windows' developer mode must be on; quit Skerrin first):
 #   Add-AppxPackage -Register dist\store\AppxManifest.xml
-#   Get-AppxPackage Islet | Remove-AppxPackage
+#   Get-AppxPackage Skerrin | Remove-AppxPackage
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 # The owner's Rust; elsewhere the usual one is used.
@@ -33,7 +33,7 @@ try {
 
     $layout = Join-Path $root 'dist\store'
     New-Item -ItemType Directory -Force "$layout\Assets" | Out-Null
-    Copy-Item 'target\store\release\islet.exe' $layout -Force
+    Copy-Item 'target\store\release\skerrin.exe' $layout -Force
     Copy-Item 'package\store\Assets\*' "$layout\Assets" -Force
     $version = [regex]::Match([IO.File]::ReadAllText("$root\Cargo.toml"), '(?m)^version = "([^"]*)"').Groups[1].Value
     # The Store keeps the last number for itself: it must be 0.
@@ -51,7 +51,7 @@ try {
     $split = $xml.resources.SelectSingleNode('packaging')
     if ($split) { [void]$xml.resources.RemoveChild($split); $xml.Save($config) }
     Step 'Index' { & "$tools\makepri.exe" new /pr $layout /cf $config /mn "$layout\AppxManifest.xml" /of "$layout\resources.pri" /o | Out-Null }
-    $out = Join-Path $root "dist\Islet-Store-$version.msix"
+    $out = Join-Path $root "dist\Skerrin-Store-$version.msix"
     Step 'Package' { & "$tools\makeappx.exe" pack /d $layout /p $out /o | Out-Null }
     Write-Host "Ready: $out"
 } finally { Pop-Location }

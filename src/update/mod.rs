@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::i18n::tr;
 use crate::config::data_dir;
-use crate::setup::install;
+use crate::setup::{former, install};
 use crate::events::{AppEvent, EventSender};
 use crate::log;
 use crate::net::{self, Net};
@@ -20,16 +20,16 @@ use crate::store::STORE;
 use crate::window::tray::TrayCommand;
 use offer::{Found, Offer};
 
-pub const PAGE: &str = "https://github.com/mdrumanbadsha35-a11y/Islet";
-/// Islet is based on PixelPerch: where people can support its author with a coffee or a monthly amount.
+pub const PAGE: &str = "https://github.com/mdrumanbadsha35-a11y/Skerrin";
+/// Skerrin is based on PixelPerch: where people can support its author with a coffee or a monthly amount.
 pub const SPONSOR: &str = "https://github.com/sponsors/Rover1218";
 /// Where the newest release keeps its files. Set while building to try
 /// updates without GitHub.
-const FEED: &str = match option_env!("ISLET_FEED") {
+const FEED: &str = match option_env!("SKERRIN_FEED") {
     Some(f) => f,
-    None => "https://github.com/mdrumanbadsha35-a11y/Islet/releases/latest/download/",
+    None => "https://github.com/mdrumanbadsha35-a11y/Skerrin/releases/latest/download/",
 };
-const SETUP: &str = "Islet-Setup.exe";
+const SETUP: &str = "Skerrin-Setup.exe";
 const EVERY: Duration = Duration::from_secs(10 * 60);
 /// After signing in, the network takes a moment.
 const FIRST: Duration = Duration::from_secs(20);
@@ -203,10 +203,15 @@ pub fn finish() -> Option<Finished> {
     let dir = folder();
     let from = std::fs::read_to_string(dir.join("from.txt")).ok()?;
     net::spawn("update-tidy", move || {
+        // By Islet's updater it had Islet's name.
+        let _ = std::fs::remove_file(dir.join(former::SETUP));
         // The setup that started us is about to end.
         for _ in 0..20 {
-            let setup = std::env::temp_dir().join(SETUP);
-            if (!setup.exists() || std::fs::remove_file(&setup).is_ok()) && std::fs::remove_dir_all(&dir).is_ok() {
+            let gone = |name| {
+                let setup = std::env::temp_dir().join(name);
+                !setup.exists() || std::fs::remove_file(&setup).is_ok()
+            };
+            if gone(SETUP) && gone(former::SETUP) && std::fs::remove_dir_all(&dir).is_ok() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(500));

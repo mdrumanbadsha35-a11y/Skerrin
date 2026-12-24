@@ -136,7 +136,7 @@ const PROTECTED: [&str; 13] = [
     "memory compression",
     "dwm.exe",
     "fontdrvhost.exe",
-    "islet.exe",
+    "skerrin.exe",
 ];
 
 pub fn is_protected(image: &str) -> bool {
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn protected_is_case_insensitive() {
         assert!(is_protected("CSRSS.EXE"));
-        assert!(is_protected("Islet.exe"));
+        assert!(is_protected("Skerrin.exe"));
         assert!(is_protected("Memory Compression"));
         assert!(!is_protected("chrome.exe"));
     }

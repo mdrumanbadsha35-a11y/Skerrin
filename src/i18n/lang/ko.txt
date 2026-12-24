@@ -1,10 +1,10 @@
-# Islet translations: 한국어 (Korean) (ko)
+# Skerrin translations: 한국어 (Korean) (ko)
 #
 # One entry per line: the English text, exactly as in keys.txt, then ONE TAB, then the translation.
 # Keep every {} : a number or a name goes there. You may move it within the sentence,
 # or write {0}, {1}... to put the values in another order.
 # Lines starting with # are comments. Text with no line here shows in English.
-# Don't translate Islet, Windows, or names of other products.
+# Don't translate Skerrin, Windows, or names of other products.
 +{} background	+{} 백그라운드
 +{} more	+{}개 더
 0 min	0분
@@ -329,13 +329,13 @@ On the island, 10 minutes before each one starts	각 일정 시작 10분 전에 
 On the left, under “Settings for my calendars”, pick a calendar.	왼쪽의 “내 캘린더의 설정”에서 캘린더를 선택하세요.
 One moment	잠시만 기다려 주세요
 Only icons on the buttons	버튼에는 아이콘만
-Only read: Islet never changes your calendar.	읽기 전용: Islet은 캘린더를 변경하지 않습니다.
+Only read: Skerrin never changes your calendar.	읽기 전용: Skerrin은 캘린더를 변경하지 않습니다.
 Only that screen's	해당 화면의 앱만
 Opacity	불투명도
 Open	열기
 Open Google Calendar's settings with the button below.	아래 단추로 Google Calendar 설정을 여세요.
 Open Outlook's shared calendar settings with the button below.	아래 단추로 Outlook의 공유 캘린더 설정을 여세요.
-Open Islet when you sign in	로그인할 때 Islet 열기
+Open Skerrin when you sign in	로그인할 때 Skerrin 열기
 Open Todoist's integration settings with the button below.	아래 단추로 Todoist의 통합 설정을 여세요.
 Open after hovering	마우스를 올린 후 열기
 Open config file	구성 파일 열기
@@ -358,16 +358,16 @@ Photos	사진
 Pick an area or a window, from any app	어느 앱에서나 영역이나 창을 선택
 Pin to taskbar	작업 표시줄에 고정
 Pinned items are always kept	고정된 항목은 항상 보관됩니다
-Islet Settings	Islet 설정
-Islet Setup	Islet 설치
-Islet is removed	Islet이 제거되었습니다
-Islet is running	Islet이 실행 중입니다
-Islet is still in use: {}	Islet이 아직 사용 중입니다: {}
-Islet is still running and couldn't be closed: {}	Islet이 아직 실행 중이며 닫을 수 없습니다: {}
-Islet isn't in that folder any more	Islet이 더 이상 그 폴더에 없습니다
-Islet needs Windows 11.	Islet을 사용하려면 Windows 11이 필요합니다.
-Islet's controls on the island, or Windows' quick settings	아일랜드의 Islet 컨트롤 또는 Windows 빠른 설정
-Islet's own dock	Islet 전용 독
+Skerrin Settings	Skerrin 설정
+Skerrin Setup	Skerrin 설치
+Skerrin is removed	Skerrin이 제거되었습니다
+Skerrin is running	Skerrin이 실행 중입니다
+Skerrin is still in use: {}	Skerrin이 아직 사용 중입니다: {}
+Skerrin is still running and couldn't be closed: {}	Skerrin이 아직 실행 중이며 닫을 수 없습니다: {}
+Skerrin isn't in that folder any more	Skerrin이 더 이상 그 폴더에 없습니다
+Skerrin needs Windows 11.	Skerrin을 사용하려면 Windows 11이 필요합니다.
+Skerrin's controls on the island, or Windows' quick settings	아일랜드의 Skerrin 컨트롤 또는 Windows 빠른 설정
+Skerrin's own dock	Skerrin 전용 독
 Popup time	팝업 표시 시간
 Popups	팝업
 Power and battery	전원 및 배터리
@@ -388,8 +388,8 @@ Recovery	복구
 Reminder	미리 알림
 Remote Desktop	원격 데스크톱
 Remove	제거
-Remove Islet	Islet 제거
-Remove Islet from this PC?	이 PC에서 Islet을 제거할까요?
+Remove Skerrin	Skerrin 제거
+Remove Skerrin from this PC?	이 PC에서 Skerrin을 제거할까요?
 Removing. Windows may ask for your permission…	제거 중입니다. Windows에서 권한을 요청할 수 있습니다…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	화면 위쪽의 아일랜드에 포인터를 올리면 열립니다. Windows와 함께 시작되며, 이 옵션을 비롯한 모든 항목은 설정에 있습니다.
 Restart	다시 시작
@@ -499,7 +499,7 @@ This file can't be made into that format	이 파일은 해당 형식으로 변�
 This file can't be read: {}	이 파일을 읽을 수 없습니다: {}
 This file couldn't be converted	이 파일을 변환할 수 없습니다
 This file isn't whole ({} names)	이 파일이 완전하지 않습니다(이름 {}개)
-This is Islet {}	Islet {}입니다
+This is Skerrin {}	Skerrin {}입니다
 This is the newest	최신 버전입니다
 This needs Microsoft Office or LibreOffice	Microsoft Office 또는 LibreOffice가 필요합니다
 Thunderstorm	뇌우
@@ -537,7 +537,7 @@ Update ready	업데이트 준비됨
 Updated	업데이트됨
 Updates	업데이트
 Updates come from the Microsoft Store	업데이트는 Microsoft Store에서 제공됩니다
-Use Islet's taskbar	Islet 작업 표시줄 사용
+Use Skerrin's taskbar	Skerrin 작업 표시줄 사용
 VPN	VPN
 Version {}	버전 {}
 Violet	바이올렛
@@ -553,7 +553,7 @@ What the closed island shows	닫힌 아일랜드에 표시할 내용
 What you copy, kept for later	복사한 항목을 나중을 위해 보관
 Whatever you start shows up here	재생하는 음악이 여기에 표시됩니다
 When nothing is playing	재생 중이 아닐 때
-Where Islet goes	Islet 설치 위치
+Where Skerrin goes	Skerrin 설치 위치
 Where things are kept, and the version	저장 위치 및 버전
 Which monitor shows the island	아일랜드를 표시할 모니터
 Which tabs the open island has, and their keys	열린 아일랜드의 탭과 단축키
@@ -566,7 +566,7 @@ Windows Security	Windows 보안
 Windows Update	Windows 업데이트
 Windows accent colour	Windows 강조 색
 Windows asks for your permission once	Windows에서 권한을 한 번 요청합니다
-Windows asks once; Islet then restarts	Windows에서 한 번 물은 후 Islet이 다시 시작됩니다
+Windows asks once; Skerrin then restarts	Windows에서 한 번 물은 후 Skerrin이 다시 시작됩니다
 Windows behind don't show through; music colours still do	뒤의 창은 비치지 않지만 음악 색상은 계속 표시됩니다
 Windows can't read that picture	Windows에서 이 사진을 읽을 수 없습니다
 Windows couldn't join {}	Windows에서 {}에 연결할 수 없습니다

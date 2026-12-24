@@ -1,17 +1,17 @@
 name: Feature idea
-description: Something new for Islet, or a change to what is there.
+description: Something new for Skerrin, or a change to what is there.
 labels: [enhancement]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the idea! Islet tries to stay small and fast, so not every idea can go in, but every one is read.
-        For a looser chat about an idea, [Discussions](https://github.com/mdrumanbadsha35-a11y/Islet/discussions/categories/ideas) is a good place too.
+        Thanks for the idea! Skerrin tries to stay small and fast, so not every idea can go in, but every one is read.
+        For a looser chat about an idea, [Discussions](https://github.com/mdrumanbadsha35-a11y/Skerrin/discussions/categories/ideas) is a good place too.
   - type: textarea
     id: idea
     attributes:
       label: What would you like?
-      description: What should Islet do, and where (the island, the dock, Settings...)?
+      description: What should Skerrin do, and where (the island, the dock, Settings...)?
     validations:
       required: true
   - type: textarea

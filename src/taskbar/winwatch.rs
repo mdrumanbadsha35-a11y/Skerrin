@@ -420,7 +420,7 @@ mod tests {
     fn live_a_parked_window_comes_back() {
         use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
         unsafe {
-            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Islet test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE, 100, 100, 400, 300, None, None, None, None).unwrap();
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Skerrin test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE, 100, 100, 400, 300, None, None, None, None).unwrap();
             let _ = ShowWindow(h, SW_MAXIMIZE);
             let _ = SetWindowPos(h, None, PARKED_AT, PARKED_AT, 160, 28, SWP_NOZORDER | SWP_NOACTIVATE);
             assert!(is_parked(h) && IsZoomed(h).as_bool(), "set up as reported");
@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_process_that_cannot_be_opened_has_no_app_id() {
-        // Islet itself has a package identity on the owner's PC (for
+        // Skerrin itself has a package identity on the owner's PC (for
         // notifications), so only processes that can't be opened are
         // certain to have none.
         assert_eq!(process_aumid(0), None);

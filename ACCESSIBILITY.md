@@ -1,6 +1,6 @@
 # Accessibility
 
-Islet should be usable by as many people as possible. This page says
+Skerrin should be usable by as many people as possible. This page says
 honestly what works today, what doesn't yet, and how to tell us about a
 problem.
 
@@ -8,7 +8,7 @@ problem.
 
 - **Display scaling.** The island, the dock and Settings follow Windows'
   scaling, so they grow with your text and display size.
-- **Languages.** Islet speaks English, Chinese (Simplified), French,
+- **Languages.** Skerrin speaks English, Chinese (Simplified), French,
   German, Hindi, Japanese, Korean, Portuguese (Brazil), Russian, Spanish,
   Turkish and Vietnamese.
 - **Colours.** There are light and dark themes, and several colour sets to
@@ -20,20 +20,20 @@ problem.
 
 ## Known limitations
 
-- **Screen readers.** Islet draws its own controls, and screen readers
+- **Screen readers.** Skerrin draws its own controls, and screen readers
   such as Narrator and NVDA can't read them yet.
 - **Keyboard.** Most of the island, the dock and Settings still need a mouse
   or touch.
-- **Contrast.** Windows' contrast themes don't change Islet's colours
+- **Contrast.** Windows' contrast themes don't change Skerrin's colours
   yet.
 
 While these are open, Windows' own taskbar can be turned back on at any time:
-turn off **Use Islet's taskbar** in Settings → Taskbar.
+turn off **Use Skerrin's taskbar** in Settings → Taskbar.
 
 ## Report a problem
 
-If something in Islet is hard or impossible for you to use,
-[open an issue](https://github.com/mdrumanbadsha35-a11y/Islet/issues/new/choose) and
+If something in Skerrin is hard or impossible for you to use,
+[open an issue](https://github.com/mdrumanbadsha35-a11y/Skerrin/issues/new/choose) and
 put **Accessibility** in its title. Say what you were trying to do, what got in
 the way, and what you use (for example a screen reader, magnifier, keyboard
 only, or high contrast). These reports are taken seriously.

@@ -161,7 +161,7 @@ pub fn set_awake(on: bool) -> Result<(), String> {
         return Ok(());
     }
     // Shown by `powercfg /requests`.
-    let mut why: Vec<u16> = "Keep awake is on in Islet\0".encode_utf16().collect();
+    let mut why: Vec<u16> = "Keep awake is on in Skerrin\0".encode_utf16().collect();
     let context = REASON_CONTEXT {
         Version: POWER_REQUEST_CONTEXT_VERSION,
         Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,

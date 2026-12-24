@@ -1,10 +1,10 @@
-# Islet translations: हिन्दी (Hindi) (hi)
+# Skerrin translations: हिन्दी (Hindi) (hi)
 #
 # One entry per line: the English text, exactly as in keys.txt, then ONE TAB, then the translation.
 # Keep every {} : a number or a name goes there. You may move it within the sentence,
 # or write {0}, {1}... to put the values in another order.
 # Lines starting with # are comments. Text with no line here shows in English.
-# Don't translate Islet, Windows, or names of other products.
+# Don't translate Skerrin, Windows, or names of other products.
 +{} background	+{} बैकग्राउंड
 +{} more	+{} और
 0 min	0 मिनट
@@ -329,13 +329,13 @@ On the island, 10 minutes before each one starts	आइलैंड पर, ह�
 On the left, under “Settings for my calendars”, pick a calendar.	बाईं ओर, “Settings for my calendars” के नीचे एक कैलेंडर चुनें।
 One moment	एक क्षण
 Only icons on the buttons	बटनों पर केवल आइकन
-Only read: Islet never changes your calendar.	केवल पढ़ता है: Islet आपका कैलेंडर कभी नहीं बदलता।
+Only read: Skerrin never changes your calendar.	केवल पढ़ता है: Skerrin आपका कैलेंडर कभी नहीं बदलता।
 Only that screen's	केवल उस स्क्रीन के
 Opacity	अपारदर्शिता
 Open	खोलें
 Open Google Calendar's settings with the button below.	नीचे दिए बटन से Google Calendar की सेटिंग्स खोलें।
 Open Outlook's shared calendar settings with the button below.	नीचे दिए बटन से Outlook की साझा कैलेंडर सेटिंग्स खोलें।
-Open Islet when you sign in	साइन इन करने पर Islet खोलें
+Open Skerrin when you sign in	साइन इन करने पर Skerrin खोलें
 Open Todoist's integration settings with the button below.	नीचे दिए बटन से Todoist की इंटीग्रेशन सेटिंग्स खोलें।
 Open after hovering	होवर करने के बाद खोलें
 Open config file	कॉन्फ़िग फ़ाइल खोलें
@@ -358,16 +358,16 @@ Photos	फ़ोटो
 Pick an area or a window, from any app	किसी भी ऐप से क्षेत्र या विंडो चुनें
 Pin to taskbar	टास्कबार पर पिन करें
 Pinned items are always kept	पिन किए गए आइटम हमेशा रखे जाते हैं
-Islet Settings	Islet सेटिंग्स
-Islet Setup	Islet सेटअप
-Islet is removed	Islet हटा दिया गया
-Islet is running	Islet चल रहा है
-Islet is still in use: {}	Islet अभी भी उपयोग में है: {}
-Islet is still running and couldn't be closed: {}	Islet अभी भी चल रहा है और बंद नहीं हो सका: {}
-Islet isn't in that folder any more	Islet अब उस फ़ोल्डर में नहीं है
-Islet needs Windows 11.	Islet के लिए Windows 11 चाहिए।
-Islet's controls on the island, or Windows' quick settings	आइलैंड पर Islet के नियंत्रण या Windows की त्वरित सेटिंग्स
-Islet's own dock	Islet का अपना डॉक
+Skerrin Settings	Skerrin सेटिंग्स
+Skerrin Setup	Skerrin सेटअप
+Skerrin is removed	Skerrin हटा दिया गया
+Skerrin is running	Skerrin चल रहा है
+Skerrin is still in use: {}	Skerrin अभी भी उपयोग में है: {}
+Skerrin is still running and couldn't be closed: {}	Skerrin अभी भी चल रहा है और बंद नहीं हो सका: {}
+Skerrin isn't in that folder any more	Skerrin अब उस फ़ोल्डर में नहीं है
+Skerrin needs Windows 11.	Skerrin के लिए Windows 11 चाहिए।
+Skerrin's controls on the island, or Windows' quick settings	आइलैंड पर Skerrin के नियंत्रण या Windows की त्वरित सेटिंग्स
+Skerrin's own dock	Skerrin का अपना डॉक
 Popup time	पॉपअप समय
 Popups	पॉपअप
 Power and battery	पावर और बैटरी
@@ -388,8 +388,8 @@ Recovery	पुनर्प्राप्ति
 Reminder	रिमाइंडर
 Remote Desktop	रिमोट डेस्कटॉप
 Remove	हटाएँ
-Remove Islet	Islet हटाएँ
-Remove Islet from this PC?	इस PC से Islet हटाएँ?
+Remove Skerrin	Skerrin हटाएँ
+Remove Skerrin from this PC?	इस PC से Skerrin हटाएँ?
 Removing. Windows may ask for your permission…	हटाया जा रहा है। Windows आपकी अनुमति माँग सकता है…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	इसे खोलने के लिए स्क्रीन के ऊपर आइलैंड पर पॉइंटर रखें। यह Windows के साथ शुरू होता है; यह और बाकी सब इसकी सेटिंग्स में है।
 Restart	पुनः प्रारंभ करें
@@ -499,7 +499,7 @@ This file can't be made into that format	यह फ़ाइल उस फ़ॉ
 This file can't be read: {}	यह फ़ाइल पढ़ी नहीं जा सकती: {}
 This file couldn't be converted	यह फ़ाइल कन्वर्ट नहीं हो सकी
 This file isn't whole ({} names)	यह फ़ाइल पूरी नहीं है ({} नाम)
-This is Islet {}	यह Islet {} है
+This is Skerrin {}	यह Skerrin {} है
 This is the newest	यह नवीनतम है
 This needs Microsoft Office or LibreOffice	इसके लिए Microsoft Office या LibreOffice चाहिए
 Thunderstorm	आँधी-तूफ़ान
@@ -537,7 +537,7 @@ Update ready	अपडेट तैयार है
 Updated	अपडेट हो गया
 Updates	अपडेट
 Updates come from the Microsoft Store	अपडेट Microsoft Store से आते हैं
-Use Islet's taskbar	Islet का टास्कबार उपयोग करें
+Use Skerrin's taskbar	Skerrin का टास्कबार उपयोग करें
 VPN	VPN
 Version {}	संस्करण {}
 Violet	बैंगनी
@@ -553,7 +553,7 @@ What the closed island shows	बंद आइलैंड क्या दिख
 What you copy, kept for later	आप जो कॉपी करते हैं, वह बाद के लिए रखा जाता है
 Whatever you start shows up here	आप जो भी चलाएँगे, वह यहाँ दिखेगा
 When nothing is playing	जब कुछ नहीं चल रहा हो
-Where Islet goes	Islet कहाँ इंस्टॉल हो
+Where Skerrin goes	Skerrin कहाँ इंस्टॉल हो
 Where things are kept, and the version	चीज़ें कहाँ रखी हैं, और संस्करण
 Which monitor shows the island	आइलैंड किस मॉनिटर पर दिखे
 Which tabs the open island has, and their keys	खुले आइलैंड में कौन-से टैब हों, और उनकी कुंजियाँ
@@ -566,7 +566,7 @@ Windows Security	Windows सुरक्षा
 Windows Update	Windows अपडेट
 Windows accent colour	Windows का एक्सेंट रंग
 Windows asks for your permission once	Windows एक बार आपकी अनुमति माँगता है
-Windows asks once; Islet then restarts	Windows एक बार पूछता है; फिर Islet पुनः प्रारंभ होता है
+Windows asks once; Skerrin then restarts	Windows एक बार पूछता है; फिर Skerrin पुनः प्रारंभ होता है
 Windows behind don't show through; music colours still do	पीछे की विंडो नहीं झलकतीं; संगीत के रंग फिर भी दिखते हैं
 Windows can't read that picture	Windows वह चित्र नहीं पढ़ सकता
 Windows couldn't join {}	Windows {} से कनेक्ट नहीं हो सका

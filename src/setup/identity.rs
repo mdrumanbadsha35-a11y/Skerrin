@@ -1,6 +1,6 @@
 //! Windows shows an app's notifications only to apps with a *package
-//! identity*. A tiny signed package (package\islet.msix, in this exe)
-//! gives islet.exe one while it stays in its own folder. Windows takes
+//! identity*. A tiny signed package (package\skerrin.msix, in this exe)
+//! gives skerrin.exe one while it stays in its own folder. Windows takes
 //! the package once its certificate is trusted on this PC: the one thing
 //! that asks for an administrator.
 //!
@@ -27,17 +27,19 @@ use windows::core::{Error, HRESULT, HSTRING, PCWSTR, Result, w};
 
 use crate::log;
 
-const PACKAGE: &[u8] = include_bytes!("../../package/islet.msix");
-const CERTIFICATE: &[u8] = include_bytes!("../../package/islet.cer");
+const PACKAGE: &[u8] = include_bytes!("../../package/skerrin.msix");
+const CERTIFICATE: &[u8] = include_bytes!("../../package/skerrin.cer");
 /// As in package\content\AppxManifest.xml.
-const NAME: &str = "Islet.Personal";
-const PUBLISHER: &str = "CN=Islet Dev";
+const NAME: &str = "Skerrin.Personal";
+const PUBLISHER: &str = "CN=Skerrin Dev";
 const VERSION: (u16, u16, u16, u16) = (1, 0, 2, 0);
 /// Part of the certificate's subject.
-const SUBJECT: PCWSTR = w!("Islet Dev");
+const SUBJECT: PCWSTR = w!("Skerrin Dev");
+/// Those of Islet, as this was called.
+const FORMER: (&str, &str, PCWSTR) = ("Islet.Personal", "CN=Islet Dev", w!("Islet Dev"));
 
 /// In front of the name in the manifest, and the two ends it can have.
-const NAMED: &[u8] = b"packageName=\"Islet.";
+const NAMED: &[u8] = b"packageName=\"Skerrin.";
 const APP: &[u8; 8] = b"Personal";
 const SETUP: &[u8; 8] = b"SetupApp";
 
@@ -86,12 +88,17 @@ impl Store {
         }
     }
 
-    /// Takes every certificate of Islet's out (earlier ones too).
+    /// Takes every certificate of Skerrin's out (earlier ones too, and Islet's).
     fn clear(&self) -> Result<()> {
+        self.clear_of(FORMER.2)?;
+        self.clear_of(SUBJECT)
+    }
+
+    fn clear_of(&self, subject: PCWSTR) -> Result<()> {
         unsafe {
             let mut last: Option<*const CERT_CONTEXT> = None;
             loop {
-                let found = CertFindCertificateInStore(self.0, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, Some(SUBJECT.as_ptr().cast()), last);
+                let found = CertFindCertificateInStore(self.0, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0, CERT_FIND_SUBJECT_STR_W, Some(subject.as_ptr().cast()), last);
                 if found.is_null() {
                     return Ok(());
                 }
@@ -146,7 +153,11 @@ fn as_admin(arg: &str) -> Outcome {
 }
 
 fn registered() -> Vec<Package> {
-    let all = PackageManager::new().and_then(|m| m.FindPackagesByUserSecurityIdNamePublisher(&HSTRING::new(), &NAME.into(), &PUBLISHER.into()));
+    packages(NAME, PUBLISHER)
+}
+
+fn packages(name: &str, publisher: &str) -> Vec<Package> {
+    let all = PackageManager::new().and_then(|m| m.FindPackagesByUserSecurityIdNamePublisher(&HSTRING::new(), &name.into(), &publisher.into()));
     all.map(|v| v.into_iter().collect()).unwrap_or_default()
 }
 
@@ -166,7 +177,7 @@ fn add(dir: &Path) -> Result<()> {
     for p in registered() {
         PackageManager::new()?.RemovePackageAsync(&p.Id()?.FullName()?)?.join()?;
     }
-    let file = std::env::temp_dir().join(format!("Islet-{}.msix", std::process::id()));
+    let file = std::env::temp_dir().join(format!("Skerrin-{}.msix", std::process::id()));
     std::fs::write(&file, PACKAGE).map_err(|e| Error::new(HRESULT(-1), e.to_string()))?;
     let uri = |p: &Path| Uri::CreateUri(&HSTRING::from(crate::tools::libre::address(p)));
     let done = (|| {
@@ -208,16 +219,29 @@ pub fn refresh(dir: &Path) {
     }
 }
 
+/// Takes Islet's package away; whether there was one. Its certificate goes when
+/// the new one comes.
+pub fn unregister_former() -> bool {
+    let all = packages(FORMER.0, FORMER.1);
+    let was = !all.is_empty();
+    remove(all);
+    was
+}
+
 /// Takes it all back. The certificate stays if the administrator says No.
 pub fn unregister() {
-    for p in registered() {
+    remove(registered());
+    if trusted() {
+        as_admin(super::UNTRUST);
+    }
+}
+
+fn remove(packages: Vec<Package>) {
+    for p in packages {
         let gone = p.Id().and_then(|i| i.FullName()).and_then(|n| PackageManager::new()?.RemovePackageAsync(&n)?.join());
         if let Err(e) = gone {
             log::debug(&format!("identity: {e}"));
         }
-    }
-    if trusted() {
-        as_admin(super::UNTRUST);
     }
 }
 
@@ -249,7 +273,7 @@ mod tests {
 
     #[test]
     fn folders_are_the_same_whatever_their_case() {
-        assert!(same_folder(r"C:\A\Islet\", r"c:\a\islet"));
-        assert!(!same_folder(r"C:\A\Islet", r"C:\A"));
+        assert!(same_folder(r"C:\A\Skerrin\", r"c:\a\skerrin"));
+        assert!(!same_folder(r"C:\A\Skerrin", r"C:\A"));
     }
 }

@@ -1,10 +1,10 @@
-# Islet translations: Español (Spanish) (es)
+# Skerrin translations: Español (Spanish) (es)
 #
 # One entry per line: the English text, exactly as in keys.txt, then ONE TAB, then the translation.
 # Keep every {} : a number or a name goes there. You may move it within the sentence,
 # or write {0}, {1}... to put the values in another order.
 # Lines starting with # are comments. Text with no line here shows in English.
-# Don't translate Islet, Windows, or names of other products.
+# Don't translate Skerrin, Windows, or names of other products.
 +{} background	+{} en segundo plano
 +{} more	+{} más
 0 min	0 min
@@ -329,13 +329,13 @@ On the island, 10 minutes before each one starts	En la isla, 10 minutos antes de
 On the left, under “Settings for my calendars”, pick a calendar.	A la izquierda, en “Configuración de mis calendarios”, elige un calendario.
 One moment	Un momento
 Only icons on the buttons	Solo iconos en los botones
-Only read: Islet never changes your calendar.	Solo lectura: Islet nunca cambia tu calendario.
+Only read: Skerrin never changes your calendar.	Solo lectura: Skerrin nunca cambia tu calendario.
 Only that screen's	Solo las de esa pantalla
 Opacity	Opacidad
 Open	Abrir
 Open Google Calendar's settings with the button below.	Abre la configuración de Google Calendar con el botón de abajo.
 Open Outlook's shared calendar settings with the button below.	Abre la configuración de calendarios compartidos de Outlook con el botón de abajo.
-Open Islet when you sign in	Abrir Islet al iniciar sesión
+Open Skerrin when you sign in	Abrir Skerrin al iniciar sesión
 Open Todoist's integration settings with the button below.	Abre la configuración de integraciones de Todoist con el botón de abajo.
 Open after hovering	Abrir al pasar el puntero
 Open config file	Abrir archivo de configuración
@@ -358,16 +358,16 @@ Photos	Fotos
 Pick an area or a window, from any app	Elige un área o una ventana, desde cualquier aplicación
 Pin to taskbar	Anclar a la barra de tareas
 Pinned items are always kept	Los elementos anclados siempre se guardan
-Islet Settings	Configuración de Islet
-Islet Setup	Instalación de Islet
-Islet is removed	Islet se ha quitado
-Islet is running	Islet se está ejecutando
-Islet is still in use: {}	Islet aún está en uso: {}
-Islet is still running and couldn't be closed: {}	Islet sigue en ejecución y no se pudo cerrar: {}
-Islet isn't in that folder any more	Islet ya no está en esa carpeta
-Islet needs Windows 11.	Islet requiere Windows 11.
-Islet's controls on the island, or Windows' quick settings	Los controles de Islet en la isla o la configuración rápida de Windows
-Islet's own dock	El propio dock de Islet
+Skerrin Settings	Configuración de Skerrin
+Skerrin Setup	Instalación de Skerrin
+Skerrin is removed	Skerrin se ha quitado
+Skerrin is running	Skerrin se está ejecutando
+Skerrin is still in use: {}	Skerrin aún está en uso: {}
+Skerrin is still running and couldn't be closed: {}	Skerrin sigue en ejecución y no se pudo cerrar: {}
+Skerrin isn't in that folder any more	Skerrin ya no está en esa carpeta
+Skerrin needs Windows 11.	Skerrin requiere Windows 11.
+Skerrin's controls on the island, or Windows' quick settings	Los controles de Skerrin en la isla o la configuración rápida de Windows
+Skerrin's own dock	El propio dock de Skerrin
 Popup time	Duración de los avisos
 Popups	Avisos emergentes
 Power and battery	Energía y batería
@@ -388,8 +388,8 @@ Recovery	Recuperación
 Reminder	Recordatorio
 Remote Desktop	Escritorio remoto
 Remove	Quitar
-Remove Islet	Quitar Islet
-Remove Islet from this PC?	¿Quitar Islet de este PC?
+Remove Skerrin	Quitar Skerrin
+Remove Skerrin from this PC?	¿Quitar Skerrin de este PC?
 Removing. Windows may ask for your permission…	Quitando. Windows puede pedirte permiso…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	Deja el puntero sobre la isla en la parte superior de la pantalla para abrirla. Se inicia con Windows; eso y todo lo demás está en su Configuración.
 Restart	Reiniciar
@@ -499,7 +499,7 @@ This file can't be made into that format	Este archivo no se puede convertir a es
 This file can't be read: {}	No se puede leer este archivo: {}
 This file couldn't be converted	No se pudo convertir este archivo
 This file isn't whole ({} names)	Este archivo está incompleto ({} nombres)
-This is Islet {}	Esto es Islet {}
+This is Skerrin {}	Esto es Skerrin {}
 This is the newest	Es la versión más reciente
 This needs Microsoft Office or LibreOffice	Esto requiere Microsoft Office o LibreOffice
 Thunderstorm	Tormenta
@@ -537,7 +537,7 @@ Update ready	Actualización lista
 Updated	Actualizado
 Updates	Actualizaciones
 Updates come from the Microsoft Store	Las actualizaciones llegan desde Microsoft Store
-Use Islet's taskbar	Usar la barra de tareas de Islet
+Use Skerrin's taskbar	Usar la barra de tareas de Skerrin
 VPN	VPN
 Version {}	Versión {}
 Violet	Violeta
@@ -553,7 +553,7 @@ What the closed island shows	Lo que muestra la isla cerrada
 What you copy, kept for later	Lo que copias, guardado para después
 Whatever you start shows up here	Lo que pongas aparece aquí
 When nothing is playing	Cuando no suena nada
-Where Islet goes	Dónde se instala Islet
+Where Skerrin goes	Dónde se instala Skerrin
 Where things are kept, and the version	Dónde se guardan las cosas y la versión
 Which monitor shows the island	Qué monitor muestra la isla
 Which tabs the open island has, and their keys	Qué pestañas tiene la isla abierta y sus teclas
@@ -566,7 +566,7 @@ Windows Security	Seguridad de Windows
 Windows Update	Windows Update
 Windows accent colour	Color de énfasis de Windows
 Windows asks for your permission once	Windows te pide permiso una vez
-Windows asks once; Islet then restarts	Windows pregunta una vez; luego Islet se reinicia
+Windows asks once; Skerrin then restarts	Windows pregunta una vez; luego Skerrin se reinicia
 Windows behind don't show through; music colours still do	Las ventanas de detrás no se transparentan; los colores de la música sí
 Windows can't read that picture	Windows no puede leer esa imagen
 Windows couldn't join {}	Windows no pudo conectarse a {}

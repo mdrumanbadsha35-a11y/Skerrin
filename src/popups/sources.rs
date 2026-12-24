@@ -6,7 +6,7 @@
 //! - Caps lock: `VK_CAPITAL` key-up reported by the existing low-level keyboard
 //!   hook (`taskbar::numkeys`) as `WM_APP_CAPS_LOCK` (avoiding keyboard Raw
 //!   Input `RIDEV_INPUTSINK`, which causes Windows to skip same-process
-//!   `WH_KEYBOARD_LL` hooks while an Islet window is foreground).
+//!   `WH_KEYBOARD_LL` hooks while a Skerrin window is foreground).
 //! - Brightness: `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS` power notifications.
 //! - Bluetooth: `DeviceWatcher`s on connected Classic and LE devices.
 

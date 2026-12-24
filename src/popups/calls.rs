@@ -1840,7 +1840,7 @@ mod tests {
         let wait = || rx.recv_timeout(Duration::from_secs(5));
         island_shows(true);
         look_at(h, tx.clone());
-        assert!(matches!(wait(), Ok(AppEvent::TalkBegan(t)) if t.who == "Islet test"));
+        assert!(matches!(wait(), Ok(AppEvent::TalkBegan(t)) if t.who == "Skerrin test"));
         assert!(happens(|| is_below(h)), "the island shows it");
         hang_up(id_of(h), tx);
         assert!(happens(|| !is_up(h)));

@@ -300,7 +300,7 @@ mod tests {
         use windows::core::{HSTRING, IInspectable, Interface};
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
         let xml = XmlDocument::new().unwrap();
-        xml.LoadXml(&HSTRING::from(format!("<toast><visual><binding template='ToastGeneric'><text>Islet asks</text><text>Only a test</text></binding></visual><actions>{actions}</actions><audio silent='true'/></toast>"))).unwrap();
+        xml.LoadXml(&HSTRING::from(format!("<toast><visual><binding template='ToastGeneric'><text>Skerrin asks</text><text>Only a test</text></binding></visual><actions>{actions}</actions><audio silent='true'/></toast>"))).unwrap();
         let toast = ToastNotification::CreateToastNotification(&xml).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         toast
@@ -319,7 +319,7 @@ mod tests {
         let from = std::time::Instant::now();
         came();
         // NP_BY_HAND: the button on the island is clicked instead.
-        while std::env::var_os("NP_BY_HAND").is_none() && !press("Islet asks", label, pick) && from.elapsed().as_secs() < 5 {
+        while std::env::var_os("NP_BY_HAND").is_none() && !press("Skerrin asks", label, pick) && from.elapsed().as_secs() < 5 {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         println!("pressed after {} ms", from.elapsed().as_millis());

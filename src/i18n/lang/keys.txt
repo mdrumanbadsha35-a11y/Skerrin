@@ -234,16 +234,6 @@ Into Word it needs Office or LibreOffice
 Into another format
 Island
 Island in the music's colour
-Islet Settings
-Islet Setup
-Islet is removed
-Islet is running
-Islet is still in use: {}
-Islet is still running and couldn't be closed: {}
-Islet isn't in that folder any more
-Islet needs Windows 11.
-Islet's controls on the island, or Windows' quick settings
-Islet's own dock
 It couldn't be put in that folder: {}
 It couldn't be saved
 It couldn't be started: {}
@@ -405,13 +395,13 @@ On the island, 10 minutes before each one starts
 On the left, under “Settings for my calendars”, pick a calendar.
 One moment
 Only icons on the buttons
-Only read: Islet never changes your calendar.
+Only read: Skerrin never changes your calendar.
 Only that screen's
 Opacity
 Open
 Open Google Calendar's settings with the button below.
-Open Islet when you sign in
 Open Outlook's shared calendar settings with the button below.
+Open Skerrin when you sign in
 Open Todoist's integration settings with the button below.
 Open Windows Settings
 Open after hovering
@@ -467,8 +457,8 @@ Recovery
 Reminder
 Remote Desktop
 Remove
-Remove Islet
-Remove Islet from this PC?
+Remove Skerrin
+Remove Skerrin from this PC?
 Remove from list
 Removing. Windows may ask for your permission…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.
@@ -522,6 +512,16 @@ Side
 Sign out
 Sign-in options
 Size
+Skerrin Settings
+Skerrin Setup
+Skerrin is removed
+Skerrin is running
+Skerrin is still in use: {}
+Skerrin is still running and couldn't be closed: {}
+Skerrin isn't in that folder any more
+Skerrin needs Windows 11.
+Skerrin's controls on the island, or Windows' quick settings
+Skerrin's own dock
 Sleep
 Snow
 Solid when closed
@@ -604,7 +604,7 @@ This file can't be made into that format
 This file can't be read: {}
 This file couldn't be converted
 This file isn't whole ({} names)
-This is Islet {}
+This is Skerrin {}
 This is the newest
 This needs Microsoft Office or LibreOffice
 Thunderstorm
@@ -646,7 +646,7 @@ Update ready
 Updated
 Updates
 Updates come from the Microsoft Store
-Use Islet's taskbar
+Use Skerrin's taskbar
 Use both as one desktop
 VPN
 Version {}
@@ -672,7 +672,7 @@ When a network connects or disconnects
 When it starts to charge, and when it runs low
 When nothing is playing
 When several apps have music, the island shows this one
-Where Islet goes
+Where Skerrin goes
 Where things are kept, and the version
 Which assistants the AI tab shows
 Which monitor shows the island
@@ -688,7 +688,7 @@ Windows Security
 Windows Update
 Windows accent colour
 Windows asks for your permission once
-Windows asks once; Islet then restarts
+Windows asks once; Skerrin then restarts
 Windows behind don't show through; music colours still do
 Windows blue
 Windows can't read that picture

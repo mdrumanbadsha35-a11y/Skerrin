@@ -405,7 +405,7 @@ mod tests {
 
     #[test]
     fn read_marker_file_handles_missing_valid_and_unreadable_paths() {
-        let dir = std::env::temp_dir().join(format!("islet-marker-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("skerrin-marker-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 

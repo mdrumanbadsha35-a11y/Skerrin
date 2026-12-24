@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow
 use windows::core::{HSTRING, Result};
 
 /// Our own marker, so copying an item back isn't recorded again.
-pub const INTERNAL_FORMAT: &str = "IsletInternal";
+pub const INTERNAL_FORMAT: &str = "SkerrinInternal";
 /// Formats password managers and private apps use to opt out of history.
 pub const PRIVATE_FORMATS: [&str; 2] = ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"];
 const OPEN_TRIES: u32 = 3;

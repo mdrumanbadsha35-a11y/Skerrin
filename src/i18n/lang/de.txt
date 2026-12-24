@@ -1,10 +1,10 @@
-# Islet translations: Deutsch (German) (de)
+# Skerrin translations: Deutsch (German) (de)
 #
 # One entry per line: the English text, exactly as in keys.txt, then ONE TAB, then the translation.
 # Keep every {} : a number or a name goes there. You may move it within the sentence,
 # or write {0}, {1}... to put the values in another order.
 # Lines starting with # are comments. Text with no line here shows in English.
-# Don't translate Islet, Windows, or names of other products.
+# Don't translate Skerrin, Windows, or names of other products.
 +{} background	+{} im Hintergrund
 +{} more	+{} weitere
 0 min	0 Min.
@@ -329,13 +329,13 @@ On the island, 10 minutes before each one starts	In der Insel, 10 Minuten vor Be
 On the left, under “Settings for my calendars”, pick a calendar.	Wählen Sie links unter „Einstellungen für meine Kalender“ einen Kalender aus.
 One moment	Einen Moment
 Only icons on the buttons	Nur Symbole auf den Schaltflächen
-Only read: Islet never changes your calendar.	Nur lesend: Islet ändert Ihren Kalender nie.
+Only read: Skerrin never changes your calendar.	Nur lesend: Skerrin ändert Ihren Kalender nie.
 Only that screen's	Nur die dieses Bildschirms
 Opacity	Deckkraft
 Open	Öffnen
 Open Google Calendar's settings with the button below.	Öffnen Sie mit der Schaltfläche unten die Einstellungen von Google Kalender.
 Open Outlook's shared calendar settings with the button below.	Öffnen Sie mit der Schaltfläche unten die Einstellungen für freigegebene Kalender in Outlook.
-Open Islet when you sign in	Islet bei der Anmeldung öffnen
+Open Skerrin when you sign in	Skerrin bei der Anmeldung öffnen
 Open Todoist's integration settings with the button below.	Öffnen Sie mit der Schaltfläche unten die Integrationseinstellungen von Todoist.
 Open after hovering	Öffnungsverzögerung
 Open config file	Konfigurationsdatei öffnen
@@ -358,16 +358,16 @@ Photos	Fotos
 Pick an area or a window, from any app	Bereich oder Fenster wählen, aus jeder App
 Pin to taskbar	An Taskleiste anheften
 Pinned items are always kept	Angeheftete Elemente bleiben immer erhalten
-Islet Settings	Islet-Einstellungen
-Islet Setup	Islet-Setup
-Islet is removed	Islet wurde entfernt
-Islet is running	Islet wird ausgeführt
-Islet is still in use: {}	Islet wird noch verwendet: {}
-Islet is still running and couldn't be closed: {}	Islet läuft noch und konnte nicht geschlossen werden: {}
-Islet isn't in that folder any more	Islet ist nicht mehr in diesem Ordner
-Islet needs Windows 11.	Islet erfordert Windows 11.
-Islet's controls on the island, or Windows' quick settings	Islet-Steuerelemente in der Insel oder die Schnelleinstellungen von Windows
-Islet's own dock	Das eigene Dock von Islet
+Skerrin Settings	Skerrin-Einstellungen
+Skerrin Setup	Skerrin-Setup
+Skerrin is removed	Skerrin wurde entfernt
+Skerrin is running	Skerrin wird ausgeführt
+Skerrin is still in use: {}	Skerrin wird noch verwendet: {}
+Skerrin is still running and couldn't be closed: {}	Skerrin läuft noch und konnte nicht geschlossen werden: {}
+Skerrin isn't in that folder any more	Skerrin ist nicht mehr in diesem Ordner
+Skerrin needs Windows 11.	Skerrin erfordert Windows 11.
+Skerrin's controls on the island, or Windows' quick settings	Skerrin-Steuerelemente in der Insel oder die Schnelleinstellungen von Windows
+Skerrin's own dock	Das eigene Dock von Skerrin
 Popup time	Popup-Dauer
 Popups	Popups
 Power and battery	Netzbetrieb und Akku
@@ -388,10 +388,10 @@ Recovery	Wiederherstellung
 Reminder	Erinnerung
 Remote Desktop	Remotedesktop
 Remove	Entfernen
-Remove Islet	Islet entfernen
-Remove Islet from this PC?	Islet von diesem PC entfernen?
+Remove Skerrin	Skerrin entfernen
+Remove Skerrin from this PC?	Skerrin von diesem PC entfernen?
 Removing. Windows may ask for your permission…	Wird entfernt. Windows fragt evtl. nach Ihrer Erlaubnis…
-Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	Halten Sie den Zeiger auf die Insel oben am Bildschirm, um sie zu öffnen. Islet startet mit Windows; das und alles andere finden Sie in den Einstellungen.
+Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.	Halten Sie den Zeiger auf die Insel oben am Bildschirm, um sie zu öffnen. Skerrin startet mit Windows; das und alles andere finden Sie in den Einstellungen.
 Restart	Neu starten
 Right	Rechts
 Rose	Rosé
@@ -499,7 +499,7 @@ This file can't be made into that format	Diese Datei kann nicht in dieses Format
 This file can't be read: {}	Diese Datei kann nicht gelesen werden: {}
 This file couldn't be converted	Diese Datei konnte nicht konvertiert werden
 This file isn't whole ({} names)	Diese Datei ist unvollständig ({} Namen)
-This is Islet {}	Das ist Islet {}
+This is Skerrin {}	Das ist Skerrin {}
 This is the newest	Das ist die neueste Version
 This needs Microsoft Office or LibreOffice	Dafür ist Microsoft Office oder LibreOffice nötig
 Thunderstorm	Gewitter
@@ -537,7 +537,7 @@ Update ready	Update bereit
 Updated	Aktualisiert
 Updates	Updates
 Updates come from the Microsoft Store	Updates kommen aus dem Microsoft Store
-Use Islet's taskbar	Taskleiste von Islet verwenden
+Use Skerrin's taskbar	Taskleiste von Skerrin verwenden
 VPN	VPN
 Version {}	Version {}
 Violet	Violett
@@ -553,7 +553,7 @@ What the closed island shows	Was die geschlossene Insel zeigt
 What you copy, kept for later	Was Sie kopieren, für später aufbewahrt
 Whatever you start shows up here	Alles, was Sie starten, erscheint hier
 When nothing is playing	Wenn nichts läuft
-Where Islet goes	Installationsordner für Islet
+Where Skerrin goes	Installationsordner für Skerrin
 Where things are kept, and the version	Speicherort und Version
 Which monitor shows the island	Welcher Bildschirm die Insel zeigt
 Which tabs the open island has, and their keys	Tabs der geöffneten Insel und ihre Tasten
@@ -566,7 +566,7 @@ Windows Security	Windows-Sicherheit
 Windows Update	Windows Update
 Windows accent colour	Windows-Akzentfarbe
 Windows asks for your permission once	Windows fragt einmal nach Ihrer Erlaubnis
-Windows asks once; Islet then restarts	Windows fragt einmal; dann startet Islet neu
+Windows asks once; Skerrin then restarts	Windows fragt einmal; dann startet Skerrin neu
 Windows behind don't show through; music colours still do	Fenster dahinter scheinen nicht durch, Musikfarben schon
 Windows can't read that picture	Windows kann dieses Bild nicht lesen
 Windows couldn't join {}	Windows konnte keine Verbindung mit {} herstellen

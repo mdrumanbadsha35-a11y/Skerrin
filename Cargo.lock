@@ -168,21 +168,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "islet"
-version = "1.4.3"
-dependencies = [
- "chrono",
- "chrono-tz",
- "embed-resource",
- "rrule",
- "serde",
- "serde_json",
- "toml",
- "windows",
- "windows-core 0.101.0",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -394,6 +379,21 @@ name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
+
+[[package]]
+name = "skerrin"
+version = "1.4.3"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "embed-resource",
+ "rrule",
+ "serde",
+ "serde_json",
+ "toml",
+ "windows",
+ "windows-core 0.101.0",
+]
 
 [[package]]
 name = "slab"
