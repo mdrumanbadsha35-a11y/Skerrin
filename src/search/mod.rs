@@ -77,12 +77,16 @@ pub enum News {
     /// Paths for question number `asked`, newest first; `None` when Windows'
     /// search can't be asked.
     Files { asked: u64, paths: Option<Vec<String>> },
+    /// What else can be done with the best match.
+    Best(Box<crate::taskbar::appmenu::AppMenu>),
     /// An icon's pixels (premultiplied BGRA), by what it belongs to.
     Icon { of: String, size: (u32, u32), pixels: Vec<u8> },
 }
 
-/// Most results kept.
-const MOST: usize = 14;
+/// So many of each kind show under the best match.
+const APPS_MOST: usize = 5;
+const PAGES_MOST: usize = 3;
+const FILES_MOST: usize = 8;
 /// Where a file stands against an app that matches as well.
 /// As good as a word of its name.
 const LEARNED_SCORE: i32 = 24;
@@ -223,18 +227,26 @@ fn local_page(lang: Lang, query: &str) -> Option<&'static str> {
 /// match, the newest first; `habits`: what is mostly opened, at `now_ms`.
 pub fn rank(apps: &[AppItem], files: &[String], query: &str, habits: &Habits, now_ms: i64) -> Vec<Found> {
     let all = matching_all(apps, files, query, habits, now_ms, crate::i18n::current());
-    listed(all, query)
+    grouped(all, query)
 }
 
 #[cfg(test)]
 fn rank_in(apps: &[AppItem], files: &[String], query: &str, lang: Lang) -> Vec<Found> {
-    listed(matching_all(apps, files, query, &Habits::default(), 0, lang), query)
+    grouped(matching_all(apps, files, query, &Habits::default(), 0, lang), query)
 }
 
-/// An answer first, the best of the rest, and the web last.
-fn listed(all: Vec<Found>, query: &str) -> Vec<Found> {
+/// The best match first (an answer, when a sum was typed), then apps, settings
+/// and files, each kind together and its best first, and the web last.
+fn grouped(mut all: Vec<Found>, query: &str) -> Vec<Found> {
     let Some(web) = web_for(query) else { return Vec::new() };
-    answer_to(query).into_iter().chain(all.into_iter().take(MOST)).chain([web]).collect()
+    let best = answer_to(query).or_else(|| (!all.is_empty()).then(|| all.remove(0)));
+    let mut out: Vec<Found> = best.into_iter().collect();
+    let kinds: [(fn(&Target) -> bool, usize); 3] = [(|t| matches!(t, Target::App(_)), APPS_MOST), (|t| matches!(t, Target::Page(_)), PAGES_MOST), (|t| matches!(t, Target::File(_)), FILES_MOST)];
+    for (is, most) in kinds {
+        out.extend(all.iter().filter(|f| is(&f.target)).take(most).cloned());
+    }
+    out.push(web);
+    out
 }
 
 /// The words to look for on the web, unless nothing is typed.
@@ -394,7 +406,7 @@ mod tests {
     fn nothing_typed_finds_nothing_and_long_lists_are_cut() {
         assert!(found_for(&[app("Paint")], &[], " ").is_empty());
         let many: Vec<AppItem> = (0..40).map(|i| app(&format!("Paint {i}"))).collect();
-        assert_eq!(found_for(&many, &[], "paint").len(), MOST + 1);
+        assert_eq!(found_for(&many, &[], "paint").len(), APPS_MOST + 2, "the best, the rest and the web");
     }
 
     #[test]

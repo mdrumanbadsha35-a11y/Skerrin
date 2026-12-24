@@ -769,3 +769,19 @@ Off: only who wrote, for when others see your screen	बंद: सिर्फ�
 Text of messages	संदेशों का टेक्स्ट
 When it starts to charge, and when it runs low	जब चार्ज होना शुरू हो और जब बैटरी कम हो
 Open file location	फ़ाइल का स्थान खोलें
+Done	हो गया
+In 10 min	10 मिनट में
+In 1 hour	1 घंटे में
+Every day	हर दिन
+Every {} days	हर {} दिन में
+Every week	हर हफ़्ते
+Every {} weeks	हर {} हफ़्ते में
+Monday to Friday	सोमवार से शुक्रवार
+Weekly, {}	साप्ताहिक, {}
+Every month	हर महीने
+Every {} months	हर {} महीने में
+Every year	हर साल
+Only once	केवल एक बार
+Called you	आपको कॉल किया
+Called you with video	आपको वीडियो कॉल किया
+File	फ़ाइल

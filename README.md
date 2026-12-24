@@ -103,7 +103,7 @@ clock. Every tab can be switched on or off there.
 
 | | |
 |---|---|
-| **Music.** Whatever plays on your PC, YouTube in the browser included, with a seek bar, volume, lyrics and captions.<br>![Music](docs/pictures/music.png) | **Search** (Alt+Space). Apps, settings and files. Before you type, the last 10 things you opened.<br>![Search](docs/pictures/search.png) |
+| **Music.** Whatever plays on your PC, YouTube in the browser included, with a seek bar, volume, lyrics and captions.<br>![Music](docs/pictures/music.png) | **Search** (Alt+Space). Apps, settings and files, the best match large with what you can do with it. Before you type, the last 10 things you opened.<br>![Search](docs/pictures/search.png) |
 | **Calendar.** The month and your reminders. Write "call mum 6pm" and the island tells you then.<br>![Calendar](docs/pictures/calendar.png) | **Todo.** Tasks to tick off. "Pay rent friday" gets that day, and what is late turns red.<br>![Todo](docs/pictures/todo.png) |
 | **Clipboard.** What you copied, to paste, pin, search or drag out.<br>![Clipboard](docs/pictures/clipboard.png) | **File shelf.** Drop files on the island, go to another folder or app, and drag them out again.<br>![File shelf](docs/pictures/shelf.png) |
 | **Quick Controls.** Volume, brightness, Wi-Fi, Bluetooth, night light and more.<br>![Quick Controls](docs/pictures/controls.png) | **Notifications.** Those of Windows' notification centre. Point at one that pops up, or click one, to read all of it and to answer; double-click it to open its app, or swipe it aside. A call, WhatsApp's too, shows who it is, with buttons to answer or decline. While you talk, the closed island shows the caller, the time and their voice as moving bars; point at it to hang up or switch the microphone off.<br>![Notifications](docs/pictures/notifications.png) |
@@ -127,6 +127,10 @@ messages** off there, and only the name shows. When an app asks something, its b
 right there. While Windows' Do Not Disturb is on,
 messages don't pop up; you find them in the Notifications tab.
 
+A WhatsApp call nobody answered on the PC is noted in the caller's card in the
+Notifications tab: "Called you". One you answered on your phone looks the same from
+here, so it is noted too.
+
 ### Music, lyrics and captions
 
 The Music tab has two switches under the seek bar:
@@ -135,6 +139,13 @@ The Music tab has two switches under the seek bar:
 - **Captions** shows what is being said, in the same two places. Windows' own
   live captions write it down, on your PC; which languages they know is up to
   Windows.
+
+The bars on the closed island move with the music itself, from bass at the left to
+treble at the right, and so do those on the cover and the wave of the seek bar.
+The sound is only looked at on your PC and never kept.
+
+Players that let others switch them, as many music apps do, also get **shuffle**
+and **repeat** there: off, the whole list, or one track. Websites offer neither.
 
 The previous and next buttons work with every app that uses Windows' media
 controls. Where a website offers neither, they go to the start and the end of
@@ -178,8 +189,18 @@ type, the line above says what was understood.
 | dentist tomorrow 9:30 | tomorrow at 9:30 |
 | report friday 10am | next Friday at 10:00 |
 | tea in 5 min | five minutes from now |
+| take pills every day 8am | every day at 8:00 |
+| gym every mon and thu 18:00 | on these days, every week |
+| rent every month on the 1st | on the 1st of every month at 9:00 |
 
-Days with a reminder have a dot. If a game hides the island at that moment, you
+"Every 2 weeks", "every weekday" and "every year" work too. Or click the sign in
+front of a reminder: it goes from once to every day, week, month and year.
+Removing one that comes again removes all that are still to come.
+
+When its time comes, the reminder has three buttons: **Done**, **In 10 min** and
+**In 1 hour**.
+
+Days with a reminder have a dot; a daily one has it only on its next day. If a game hides the island at that moment, you
 hear the sound and see the reminder afterwards. If the PC was off, you see it at
 the next start.
 

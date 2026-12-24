@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use windows::Foundation::{AsyncOperationCompletedHandler, AsyncStatus, IAsyncOperation, TypedEventHandler};
+use windows::Media::MediaPlaybackAutoRepeatMode as Mode;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -18,7 +19,7 @@ use windows::Win32::System::SystemInformation::{GetSystemTimeAsFileTime, GetTick
 use windows::core::Result;
 
 use super::timeline::{ART_RETRIES, SessionState, art_retry_due, choose_art, pick_session, prefer};
-use super::{MediaSnapshot, MusicAction};
+use super::{MediaSnapshot, MusicAction, Repeat};
 use crate::events::{AppEvent, EventSender};
 use crate::log;
 
@@ -157,6 +158,8 @@ impl MusicService {
             MusicAction::PlayPause => s.TryTogglePlayPauseAsync(),
             MusicAction::Next => s.TrySkipNextAsync(),
             MusicAction::Prev => s.TrySkipPreviousAsync(),
+            MusicAction::Shuffle(on) => s.TryChangeShuffleActiveAsync(on),
+            MusicAction::Repeat(r) => s.TryChangeAutoRepeatModeAsync(mode_of(r)),
             MusicAction::Seek(f) => {
                 let ms = (f.clamp(0.0, 1.0) as f64 * shown.duration_ms as f64) as i64;
                 s.TryChangePlaybackPositionAsync(shown.start_ticks + ms * TICKS_PER_MS)
@@ -252,6 +255,22 @@ fn unsubscribe(t: &Tracked) {
     let _ = t.session.RemoveMediaPropertiesChanged(a);
     let _ = t.session.RemovePlaybackInfoChanged(b);
     let _ = t.session.RemoveTimelinePropertiesChanged(c);
+}
+
+fn mode_of(r: Repeat) -> Mode {
+    match r {
+        Repeat::Off => Mode::None,
+        Repeat::List => Mode::List,
+        Repeat::Track => Mode::Track,
+    }
+}
+
+fn repeat_of(m: Mode) -> Repeat {
+    match m {
+        Mode::List => Repeat::List,
+        Mode::Track => Repeat::Track,
+        _ => Repeat::Off,
+    }
 }
 
 fn is_playing(s: &Session) -> bool {
@@ -433,6 +452,9 @@ fn snapshot(st: &mut State, i: usize) -> Option<MediaSnapshot> {
         }
         None => (false, true, true, true),
     };
+    // A player that doesn't say how it stands has it off.
+    let shuffle = controls.as_ref().filter(|c| c.IsShuffleEnabled().unwrap_or(false)).map(|_| info.as_ref().and_then(|p| p.IsShuffleActive().ok()).and_then(|r| r.Value().ok()).unwrap_or(false));
+    let repeat = controls.as_ref().filter(|c| c.IsRepeatEnabled().unwrap_or(false)).map(|_| info.as_ref().and_then(|p| p.AutoRepeatMode().ok()).and_then(|r| r.Value().ok()).map_or(Repeat::Off, repeat_of));
     let caps_key = (t.id.clone(), controls_valid, can_prev, can_next);
     if st.last_caps_log.as_ref() != Some(&caps_key) {
         log::debug(&format!(
@@ -484,6 +506,8 @@ fn snapshot(st: &mut State, i: usize) -> Option<MediaSnapshot> {
         can_prev,
         can_next,
         can_seek,
+        shuffle,
+        repeat,
         position_ms,
         duration_ms,
         updated_at_ms,
@@ -527,5 +551,68 @@ mod tests {
         assert!(keep(APPLE, "AC-DC", ""));
         assert!(keep(APPLE, "Queen \u{2014} Live", "Live Killers"));
         assert!(keep("Spotify.exe", "Queen \u{2014} Jazz", ""));
+    }
+
+    /// A player of its own, silent, that lets others switch shuffle and repeat.
+    #[test]
+    #[ignore = "shows a player of its own to Windows for a moment"]
+    fn live_shuffle_and_repeat_reach_a_player_and_come_back() {
+        use windows::Media::{AutoRepeatModeChangeRequestedEventArgs, MediaPlaybackStatus, MediaPlaybackType, ShuffleEnabledChangeRequestedEventArgs, SystemMediaTransportControls};
+        use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, WINDOW_EX_STYLE, WS_OVERLAPPED};
+        use windows::core::{HSTRING, factory, w};
+        let _ui = crate::ui_thread();
+        let h = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Skerrin test"), WS_OVERLAPPED, 0, 0, 10, 10, None, None, None, None) }.unwrap();
+        let interop = factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>().unwrap();
+        let c: SystemMediaTransportControls = unsafe { interop.GetForWindow(h) }.unwrap();
+        c.SetIsEnabled(true).unwrap();
+        c.SetIsPlayEnabled(true).unwrap();
+        c.SetIsPauseEnabled(true).unwrap();
+        c.ShuffleEnabledChangeRequested(&TypedEventHandler::<SystemMediaTransportControls, ShuffleEnabledChangeRequestedEventArgs>::new(|c, e| {
+            if let (Some(c), Some(e)) = (c.as_ref(), e.as_ref()) { c.SetShuffleEnabled(e.RequestedShuffleEnabled()?)?; }
+            Ok(())
+        })).unwrap();
+        c.AutoRepeatModeChangeRequested(&TypedEventHandler::<SystemMediaTransportControls, AutoRepeatModeChangeRequestedEventArgs>::new(|c, e| {
+            if let (Some(c), Some(e)) = (c.as_ref(), e.as_ref()) { c.SetAutoRepeatMode(e.RequestedAutoRepeatMode()?)?; }
+            Ok(())
+        })).unwrap();
+        c.SetShuffleEnabled(false).unwrap();
+        c.SetAutoRepeatMode(Mode::None).unwrap();
+        let show = c.DisplayUpdater().unwrap();
+        show.SetType(MediaPlaybackType::Music).unwrap();
+        show.MusicProperties().unwrap().SetTitle(&HSTRING::from("Skerrin test")).unwrap();
+        show.Update().unwrap();
+        c.SetPlaybackStatus(MediaPlaybackStatus::Playing).unwrap();
+        let (tx, rx) = EventSender::new(Default::default());
+        let service = MusicService::start(tx);
+        // Until the snapshot of our player says so.
+        let until = |want: (Option<bool>, Option<Repeat>)| {
+            let from = std::time::Instant::now();
+            let mut last = None;
+            while from.elapsed().as_secs() < 6 {
+                let mut m = MSG::default();
+                while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe { DispatchMessageW(&m) };
+                }
+                while let Ok(e) = rx.try_recv() {
+                    if let AppEvent::Media(Some(s)) = e && s.title == "Skerrin test" {
+                        last = Some((s.shuffle, s.repeat));
+                    }
+                }
+                if last == Some(want) {
+                    println!("{want:?} after {} ms", from.elapsed().as_millis());
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("wanted {want:?}, last {last:?}");
+        };
+        until((Some(false), Some(Repeat::Off)));
+        assert!(service.act(MusicAction::Shuffle(true)));
+        until((Some(true), Some(Repeat::Off)));
+        assert!(service.act(MusicAction::Repeat(Repeat::List)));
+        until((Some(true), Some(Repeat::List)));
+        assert!(service.act(MusicAction::Repeat(Repeat::Track)));
+        until((Some(true), Some(Repeat::Track)));
     }
 }

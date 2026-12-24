@@ -59,6 +59,8 @@ Built-in screen
 Busy
 CPU
 Calendar
+Called you
+Called you with video
 Calm
 Camera
 Can't be read
@@ -139,6 +141,7 @@ Desktop PCs only
 Disconnect
 Disconnected
 Display
+Done
 Down and up beside the icon, every second
 Drag all
 Drag over an area, or click a window  ·  Enter takes everything  ·  Esc
@@ -155,10 +158,18 @@ End task
 Energy saver
 Enter opens  ·  Ctrl+Enter shows the folder  ·  Esc closes
 Events from the calendars you use
+Every day
+Every month
 Every screen
+Every week
+Every year
+Every {} days
+Every {} months
+Every {} weeks
 Extend
 External display
 Fetched from LRCLIB using only the song title and artist
+File
 File shelf
 Files
 Find an app
@@ -221,6 +232,8 @@ Icon zoom
 Icons grow under the pointer
 Image unavailable
 Images
+In 1 hour
+In 10 min
 In Explorer and on the desktop; arrow keys go on, Space or Esc closes
 In {} days
 Incoming call
@@ -297,6 +310,7 @@ Mirror Windows notifications in the island
 Mirror on both screens
 Mobile hotspot
 Mobile hotspot isn't available on this connection
+Monday to Friday
 Mono
 Mono audio
 More Bluetooth settings
@@ -395,6 +409,7 @@ On the island, 10 minutes before each one starts
 On the left, under “Settings for my calendars”, pick a calendar.
 One moment
 Only icons on the buttons
+Only once
 Only read: Skerrin never changes your calendar.
 Only that screen's
 Opacity
@@ -664,6 +679,7 @@ Wallpapers
 Weather
 Web
 Website
+Weekly, {}
 What drops down from the island
 What the closed island shows
 What you copy, kept for later

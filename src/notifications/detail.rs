@@ -87,6 +87,13 @@ struct Said {
     born: Option<Instant>,
 }
 
+impl Said {
+    /// The room for the sign before a call of theirs, which is no message.
+    fn sign(&self) -> f32 {
+        if self.id.is_some_and(super::store::is_ours) { 18.0 } else { 0.0 }
+    }
+}
+
 /// What became of our last answer or button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Going {
@@ -245,9 +252,11 @@ impl Detail {
         self.newest() != newest
     }
 
-    /// The one that is answered.
+    /// The one that is answered. Not a call of theirs, while they have written
+    /// too: there is nothing to answer in it.
     pub fn newest(&self) -> Option<u32> {
-        self.said.iter().rev().find_map(|s| s.id)
+        let mut all = self.said.iter().rev().filter_map(|s| s.id);
+        all.clone().find(|id| !super::store::is_ours(*id)).or_else(|| all.next())
     }
 
     pub fn ids(&self) -> Vec<u32> {
@@ -579,7 +588,7 @@ impl Detail {
                 let mut m = Default::default();
                 let wide = if unsafe { l.GetMetrics(&mut m) }.is_ok() { m.widthIncludingTrailingWhitespace.ceil() } else { most - 2.0 * px };
                 let h = Painter::lines_height(&l);
-                (s, l, wide + 2.0 * px, h + 2.0 * py)
+                (s, l, wide + s.sign() + 2.0 * px, h + 2.0 * py)
             })
             .collect();
         let shot = self.picture.as_ref().map(|b| {
@@ -631,7 +640,10 @@ impl Detail {
                 let nx = if ours { b.x - room - 8.0 } else { b.x + b.w + 8.0 };
                 p.text(&note, RectF { x: nx, y: b.y + b.h - 20.0, w: room, h: 16.0 }, &small);
             }
-            p.draw_lines(&l, b.x + px, b.y + py, theme.text);
+            if s.sign() > 0.0 {
+                p.icon(GLYPH_CALL, RectF { x: b.x + px, w: 13.0, ..b }, 11.5, DANGER);
+            }
+            p.draw_lines(&l, b.x + px + s.sign(), b.y + py, theme.text);
             if let Some(tf) = growing {
                 p.pop_layer();
                 p.pop_transform(tf);

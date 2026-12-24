@@ -105,6 +105,8 @@ pub enum AppEvent {
     CallOver(u32),
     /// Somebody calls, in a window of the app's own.
     WindowCall(Box<crate::popups::calls::WindowCall>),
+    /// Somebody called and nobody here answered or declined.
+    CalledYou(Box<crate::popups::calls::WindowCall>),
     /// The window of this call didn't take the press of a button.
     CallNotTaken(u32),
     /// Somebody answered: they talk now, until it is over.
@@ -114,6 +116,10 @@ pub enum AppEvent {
     TalkMuted(u32, bool),
     /// How loud the other one talks right now (0 to 1).
     Voice(f32),
+    /// How the music sounds right now, from bass to treble (0 to 1 each).
+    Beat(crate::music::hear::Beat),
+    /// This player can't be heard: its bars move by themselves.
+    Deaf(String),
     /// Windows' own banner came up: there is a new one to read.
     BannerCame,
     /// Whether Windows allowed reading notifications.

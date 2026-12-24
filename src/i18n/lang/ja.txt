@@ -769,3 +769,19 @@ Off: only who wrote, for when others see your screen	オフ: 送信者だけを�
 Text of messages	メッセージの本文
 When it starts to charge, and when it runs low	充電が始まったときと、残量が少なくなったとき
 Open file location	ファイルの場所を開く
+Done	完了
+In 10 min	10 分後
+In 1 hour	1 時間後
+Every day	毎日
+Every {} days	{} 日ごと
+Every week	毎週
+Every {} weeks	{} 週間ごと
+Monday to Friday	月曜から金曜
+Weekly, {}	毎週、{}
+Every month	毎月
+Every {} months	{} か月ごと
+Every year	毎年
+Only once	1 回のみ
+Called you	着信がありました
+Called you with video	ビデオ着信がありました
+File	ファイル

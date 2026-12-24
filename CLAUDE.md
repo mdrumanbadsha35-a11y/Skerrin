@@ -117,7 +117,15 @@ display's frames (`Frames`) and timed with `glide::ticks_ms`: `SetTimer` and
 redrawn at all: `ui/ticker.rs` works out its way, and `Slider` in
 `render/island.rs` lets Windows slide it, at whatever rate the screen has. After a seek the
 player reports the old place once more: `after_seek` holds the new one. Lyrics on
-the closed island keep it at `SizeClass::Music` for the whole song. Previous and
+the closed island keep it at `SizeClass::Music` for the whole song. The bars follow the real sound
+(`music/hear.rs`): Windows' process loopback of the player, or of everything but us where
+the player isn't found by its name (`is_player`), split into four ranges 30 times a second.
+`App::sync_hearing` runs it only while the bars can be seen, music plays and animations
+are on; a PC that doesn't allow it (`Deaf`) gets the old swaying. A bar's height counts
+from the loudest of late, so a quiet player dances too. `live_a_player_to_look_at` plays
+bass, treble and silence as a player of its own. Shuffle and repeat
+are there only where the player says they can be switched (`live_shuffle_and_repeat_reach_a_player_and_come_back`
+plays such a player). Previous and
 next (`does` in `music/panel.rs`) go to the start and the end where a player
 offers neither; "previous" once more sends the browser back a page
 (`music/browser.rs`), only while that video's tab is in front. A video's own subtitles can't be read from outside the browser,
@@ -215,6 +223,10 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
   first), `units.rs`, and the files from Windows' index. Enter sends the words to
   the web only once nothing here is known to answer. A power switch is found by
   its name, never by a slip, and asks once more like its button.
+  The island's tab is wide and low: there the best match is a card at the left
+  (`draw_card`) and the groups are a list beside it (`grouped`, `lines_of`). The card's
+  buttons are the lines of the right-click menu, but for pinning; for an app they are
+  looked up on a thread (`News::Best`), as that reads files.
 - **Right-clicking an app or a file** in Start or the island's Search
   (`appmenu.rs`): one menu for both, drawn within their own window, as Start closes
   when it loses the keyboard. It offers only what can be done: a Store app has no
@@ -489,6 +501,10 @@ it.
   tries it on a stand-in window; never press in a real call yourself.
   When a call begins or ends WhatsApp brings up its chats; `keep_scene` puts
   that window back as it stood, once.
+  A call that stops ringing and was neither answered nor declined here (`CalledYou`) becomes
+  an entry of our own among the notifications, in the caller's card (`store::is_ours`:
+  Windows knows nothing of it, so it is kept apart from its list, and until the app ends).
+  It says "Called you", not "missed": answered or declined on the phone looks the same from here.
   Hanging up ends the call on the island at once; should WhatsApp not have taken it, it
   comes back (`App::hung_up`).
   Calling somebody from a message (`dial`) opens their chat as a click on the
@@ -617,6 +633,17 @@ lines (`Row::fit` in `calendar/panel.rs`). `calendar/feeds.rs`
 keeps the links sealed with DPAPI in `data\calendars.json`, fetches every 30
 minutes on its own thread and holds the events in memory only. The secret link
 is never logged or shown. Settings' page is `settings/calendars.rs`.
+
+## Reminders
+
+`calendar/remind.rs` keeps them, `calendar/words.rs` reads what is typed. One that
+comes again (`calendar/every.rs`) is kept once, with its next time; the later days
+only show it (`Reminder::on`). Once said it is a plain one that is over, and the
+next goes into the list; those missed while the PC was off aren't said one by
+one. "At 9" in one that comes again is always the morning: which half of the day
+is meant must not depend on when it was typed. Todo's dates use the same words but
+not `read_every`: tasks don't come again. The popup's buttons (`SNOOZES`) move
+the reminder that was said, so the day has it once.
 
 ## Where it stands
 

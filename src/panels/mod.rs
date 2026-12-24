@@ -248,6 +248,10 @@ pub trait Panel {
     fn live(&self) -> Option<Live> {
         None
     }
+    /// The player that plays now, whose sound its bars follow.
+    fn plays(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// What the closed island shows for a live activity.

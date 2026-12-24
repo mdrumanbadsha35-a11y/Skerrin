@@ -14,6 +14,7 @@ use std::mem::discriminant;
 
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 
+use crate::calendar::panel::CalAction;
 use crate::i18n::{tr, trf};
 use crate::config::Rgba;
 use crate::layout::{RectF, SizeClass};
@@ -36,8 +37,9 @@ pub enum PopupKind {
     Error(String),
     /// The Widgets tab's timer ran out.
     Timer { minutes: u32 },
-    /// A reminder from the Calendar tab.
-    Reminder { what: String, when: String },
+    /// A reminder from the Calendar tab; `at` is its time there, to put it off.
+    /// None: a followed calendar's event, which can't be.
+    Reminder { what: String, when: String, at: Option<i64>, press: Press },
     /// `aumid`: the app it came from (empty: unknown); `id`: Windows' number
     /// for it, to open it by a click. `body` is empty when it isn't to be shown.
     /// The face, whether it can be answered, and else the buttons it asks with,
@@ -131,6 +133,7 @@ impl PopupKind {
     pub fn size(&self) -> SizeClass {
         match self {
             PopupKind::Volume { .. } | PopupKind::Brightness(_) | PopupKind::Mic(_) | PopupKind::Caps(_) | PopupKind::Battery { .. } => SizeClass::Level,
+            PopupKind::Reminder { at: Some(_), .. } => SizeClass::Question,
             PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Error(_) | PopupKind::Timer { .. } | PopupKind::Reminder { .. } | PopupKind::Note { .. } => {
                 SizeClass::Popup
             },
@@ -148,6 +151,19 @@ impl PopupKind {
     /// Waits until it can be seen, when the island is hidden or open.
     pub fn can_wait(&self) -> bool {
         matches!(self, PopupKind::Reminder { .. } | PopupKind::Call { .. })
+    }
+
+    /// Has buttons to go to, or something behind it that a click opens.
+    pub fn takes_clicks(&self) -> bool {
+        matches!(self, PopupKind::Notification { .. } | PopupKind::Call { .. } | PopupKind::Talk { .. } | PopupKind::Reminder { at: Some(_), .. })
+    }
+
+    /// How its buttons stand, when it is one that is answered with them.
+    pub fn press(&self) -> Option<&Press> {
+        match self {
+            PopupKind::Notification { press, .. } | PopupKind::Reminder { press, .. } => Some(press),
+            _ => None,
+        }
     }
 
     fn is_call(&self) -> bool {
@@ -229,7 +245,14 @@ impl PopupQueue {
 
     /// The pointer is on the showing popup: a message stays a little longer.
     pub fn hold(&mut self, now_ms: u64) {
-        let Some((PopupKind::Notification { .. }, deadline)) = &mut self.showing else { return };
+        if !matches!(&self.showing, Some((PopupKind::Notification { .. } | PopupKind::Reminder { at: Some(_), .. }, _))) {
+            return;
+        }
+        let Some((k, deadline)) = &mut self.showing else { return };
+        if k.press().is_some_and(|p| p.done.is_some()) {
+            // Answered: it has only its tick left to show.
+            return;
+        }
         let since = *self.held.get_or_insert(now_ms);
         if now_ms.saturating_sub(since) < HOLD_MOST_MS {
             *deadline = (*deadline).max(now_ms + HOLD_MS);
@@ -289,6 +312,27 @@ impl PopupQueue {
     pub fn said(&mut self, notification: u32, now_ms: u64) -> bool {
         let Some((p, until)) = self.question(notification).filter(|(p, _)| p.said.is_some()) else { return false };
         p.done = Some(now_ms);
+        *until = now_ms + SAID_MS;
+        true
+    }
+
+    fn reminder(&mut self) -> Option<(&mut Press, &mut u64)> {
+        match &mut self.showing {
+            Some((PopupKind::Reminder { at: Some(_), press, .. }, until)) => Some((press, until)),
+            _ => None,
+        }
+    }
+
+    /// As `point`, for the reminder showing.
+    pub fn point_reminder(&mut self, n: Option<usize>) -> bool {
+        self.reminder().is_some_and(|(p, _)| std::mem::replace(&mut p.lit, n) != n)
+    }
+
+    /// Button `n` of the reminder was clicked, which is all it takes. False:
+    /// one was before.
+    pub fn say_reminder(&mut self, n: usize, now_ms: u64) -> bool {
+        let Some((p, until)) = self.reminder().filter(|(p, _)| p.said.is_none()) else { return false };
+        (p.said, p.done) = (Some((n, now_ms)), Some(now_ms));
         *until = now_ms + SAID_MS;
         true
     }
@@ -377,7 +421,7 @@ pub fn popup_content(k: &PopupKind) -> PopupContent {
         }
         PopupKind::Error(msg) => ('\u{E783}', tr("Settings error").into(), msg.clone(), None),
         PopupKind::Timer { minutes } => ('\u{E916}', tr("Time's up").into(), trf("Your {} minute timer", &[minutes]), None),
-        PopupKind::Reminder { what, when } => ('\u{E787}', what.clone(), when.clone(), None),
+        PopupKind::Reminder { what, when, .. } => ('\u{E787}', what.clone(), when.clone(), None),
         PopupKind::Notification { app, title, body, .. } => {
             let detail = if body.trim().is_empty() { app } else { body };
             (GLYPH_NOTE, headline(title, app).to_string(), detail.trim().to_string(), None)
@@ -427,7 +471,7 @@ fn draw_small(p: &mut Painter, r: RectF, c: &PopupContent, battery: Option<(u8, 
     }
 }
 
-const GLYPH_CALL: char = '\u{E717}';
+pub const GLYPH_CALL: char = '\u{E717}';
 const GLYPH_VIDEO: char = '\u{E714}';
 const GLYPH_HANG_UP: char = '\u{E778}';
 
@@ -635,7 +679,23 @@ fn draw_message(p: &mut Painter, r: RectF, k: &PopupKind, now: u64, hits: &mut V
     let title = TextStyle { size: 13.0, weight: 700, color: theme.text, ..TextStyle::default() };
     p.text(&c.title, RectF { x, y: top, w: (w - aw - if aw > 0.0 { 10.0 } else { 0.0 }).max(0.0), h: 18.0 }, &title);
     if let Some(l) = lines {
-        p.draw_lines(&l, x, top + 19.0, theme.subtext);
+        // Somebody called: a sign for it, as it isn't something they wrote.
+        let call = crate::notifications::store::is_ours(*id);
+        if call {
+            p.icon(GLYPH_CALL, RectF { x, y: top + 19.0, w: 13.0, h: below }, 11.0, DECLINE);
+        }
+        p.draw_lines(&l, x + if call { 18.0 } else { 0.0 }, top + 19.0, theme.subtext);
+    }
+}
+
+/// A reminder's buttons: done with, or once more so many minutes from now.
+pub const SNOOZES: [Option<i64>; QUESTION_BUTTONS] = [None, Some(10), Some(60)];
+
+fn snooze_text(minutes: Option<i64>) -> &'static str {
+    match minutes {
+        None => tr("Done"),
+        Some(60) => tr("In 1 hour"),
+        Some(_) => tr("In 10 min"),
     }
 }
 
@@ -652,6 +712,18 @@ pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind, now: u64, hits: &mut Vec<H
         return draw_message(p, r, k, now, hits);
     }
     let c = popup_content(k);
+    let r = match k {
+        PopupKind::Reminder { what, at: Some(at), press, .. } => {
+            for (n, (b, minutes)) in question_buttons(r, SNOOZES.len()).into_iter().zip(SNOOZES).enumerate() {
+                draw_question_button(p, b, snooze_text(minutes), n, press, now);
+                if press.said.is_none() {
+                    hits.push(HitRegion { rect: b, action: Action::Cal(CalAction::Answer(*at, what.clone(), n)), drag: false });
+                }
+            }
+            RectF { h: r.h - 4.0 - QUESTION_ROW, ..r }
+        }
+        _ => r,
+    };
     if k.size() == SizeClass::Level {
         let battery = if let PopupKind::Battery { percent, plugged } = k { Some((*percent, *plugged)) } else { None };
         return draw_small(p, r, &c, battery);
@@ -734,7 +806,7 @@ mod tests {
 
     #[test]
     fn a_call_takes_the_place_of_a_message_and_rings_until_it_is_over() {
-        let reminder = PopupKind::Reminder { what: "Tea".into(), when: "now".into() };
+        let reminder = PopupKind::Reminder { what: "Tea".into(), when: "now".into(), at: None, press: Press::default() };
         let mut q = PopupQueue::default();
         q.push(reminder.clone(), 0, 1000);
         q.push(call(7), 100, 1000);
@@ -937,8 +1009,42 @@ mod tests {
     }
 
     #[test]
+    fn a_reminder_is_answered_at_once_and_shows_it_for_a_moment() {
+        let r = |at| PopupKind::Reminder { what: "Tea".into(), when: "Today, 18:00".into(), at, press: Press::default() };
+        let mut q = PopupQueue::default();
+        q.push(r(Some(5)), 0, 1000);
+        q.hold(REMINDER_MS - 10);
+        assert!(q.current(REMINDER_MS + 10).is_some(), "it stays while it is pointed at");
+        assert!(q.point_reminder(Some(1)) && !q.point_reminder(Some(1)));
+        assert!(q.say_reminder(1, 100) && !q.say_reminder(0, 200), "only once");
+        q.hold(100 + SAID_MS - 10);
+        assert!(q.current(100 + SAID_MS - 1).unwrap().press().unwrap().done.is_some());
+        assert_eq!(q.current(100 + SAID_MS), None);
+        // An event of a calendar has no buttons, and clicks go through it.
+        q.push(r(None), 5000, 1000);
+        assert!(!q.say_reminder(0, 5001));
+        assert_eq!((r(None).size(), r(None).takes_clicks()), (SizeClass::Popup, false));
+        assert_eq!((r(Some(5)).size(), r(Some(5)).takes_clicks()), (SizeClass::Question, true));
+    }
+
+    #[test]
+    fn a_reminder_has_a_button_for_each_answer() {
+        let mut hits = Vec::new();
+        let k = PopupKind::Reminder { what: "Take the cake out of the oven".into(), when: "Today, 18:00".into(), at: Some(5), press: Press::default() };
+        crate::ui::painter::shot::take("reminder", 400, 114, |p| draw(p, RectF { x: 0.0, y: 0.0, w: 400.0, h: 114.0 }, &k, 0, &mut hits));
+        let all: Vec<_> = hits.iter().map(|h| h.action.clone()).collect();
+        assert_eq!(all, [0, 1, 2].map(|n| Action::Cal(CalAction::Answer(5, "Take the cake out of the oven".into(), n))));
+        // Answered: the button has its tick, and none can be clicked any more.
+        let press = Press { lit: None, said: Some((1, 0)), done: Some(0) };
+        let k = PopupKind::Reminder { what: "Take the cake out of the oven".into(), when: "Today, 18:00".into(), at: Some(5), press };
+        hits.clear();
+        crate::ui::painter::shot::take("reminder-put-off", 400, 114, |p| draw(p, RectF { x: 0.0, y: 0.0, w: 400.0, h: 114.0 }, &k, 5000, &mut hits));
+        assert!(hits.is_empty());
+    }
+
+    #[test]
     fn two_reminders_for_the_same_time_both_show() {
-        let r = |what: &str| PopupKind::Reminder { what: what.into(), when: "Today, 18:00".into() };
+        let r = |what: &str| PopupKind::Reminder { what: what.into(), when: "Today, 18:00".into(), at: Some(5), press: Press::default() };
         let mut q = PopupQueue::default();
         q.push(r("a"), 0, 1000);
         q.push(r("b"), 0, 1000);
@@ -950,7 +1056,7 @@ mod tests {
 
     #[test]
     fn opening_the_island_keeps_the_reminders_not_shown_yet() {
-        let r = |what: &str| PopupKind::Reminder { what: what.into(), when: "Today, 18:00".into() };
+        let r = |what: &str| PopupKind::Reminder { what: what.into(), when: "Today, 18:00".into(), at: Some(5), press: Press::default() };
         let mut q = PopupQueue::default();
         q.push(r("seen"), 0, 1000);
         q.push(PopupKind::Timer { minutes: 5 }, 0, 1000);

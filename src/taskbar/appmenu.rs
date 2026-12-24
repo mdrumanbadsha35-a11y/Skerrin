@@ -139,6 +139,11 @@ impl AppMenu {
         Some(AppMenu { found: Some(f.clone()), ..menu })
     }
 
+    /// What there is besides opening it, with a sign for each.
+    pub fn others(&self) -> impl Iterator<Item = (usize, char)> + '_ {
+        self.lines.iter().enumerate().filter(|(_, l)| **l != Line::Open).map(|(i, l)| (i, l.glyph()))
+    }
+
     pub fn line(&self, i: usize) -> Option<Line> {
         self.lines.get(i).copied()
     }

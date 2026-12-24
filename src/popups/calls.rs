@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
 };
@@ -32,7 +32,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, EVENT_OBJECT_SHOW, FindWindowExW, GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_HIDE, SW_SHOWMINNOACTIVE, ShowWindowAsync, LWA_ALPHA, OBJID_WINDOW,
+    ASFW_ANY, AllowSetForegroundWindow, EVENT_OBJECT_SHOW, FindWindowExW, GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_HIDE, SW_SHOWMINNOACTIVE, ShowWindowAsync, LWA_ALPHA, OBJID_WINDOW,
     PW_RENDERFULLCONTENT, SM_CXSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_EX_LAYERED, WS_MINIMIZEBOX,
 };
@@ -178,6 +178,8 @@ struct Seen {
     before: isize,
     /// When it was answered here.
     answered: Option<Instant>,
+    /// It was declined here.
+    declined: bool,
     /// Something is being done in it.
     busy: bool,
     /// Whether the microphone is to be off, wished for and not yet done.
@@ -637,6 +639,7 @@ pub fn press(id: u32, answer: bool, tx: EventSender) {
     note_front(h);
     let h = h.0 as isize;
     keep_scene(scene());
+    with(HWND(h as *mut _), |s| s.declined = !answer);
     if answer {
         // Who is seen can't be in a window nobody sees.
         let video = with(HWND(h as *mut _), |s| {
@@ -652,6 +655,7 @@ pub fn press(id: u32, answer: bool, tx: EventSender) {
         let h = HWND(h as *mut _);
         let taken = press_in(h, answer);
         if !taken {
+            with(h, |s| s.declined = false);
             tx.send(AppEvent::CallNotTaken(id));
         }
         if !taken || with(h, |s| s.video) == Some(true) {
@@ -941,6 +945,7 @@ fn follow(h: HWND, tx: &EventSender) {
     let start = Instant::now();
     let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
     let mut caller = None;
+    let (mut video, mut by_hand) = (false, false);
     if ISLAND_SHOWS.load(Ordering::Relaxed) && may_ring(h) {
         with(h, |s| s.clear = true);
         set_clear(h, true);
@@ -955,7 +960,8 @@ fn follow(h: HWND, tx: &EventSender) {
             with(h, |s| (s.keys, s.video) = (Some(keys.clone()), ring.video || ring.group));
             caller = Some((ring.who.clone(), face.clone()));
             tx.send(AppEvent::WindowCall(Box::new(WindowCall { id: id_of(h), who: ring.who, video: ring.video, face })));
-            rings(h, &reader, &keys, start);
+            video = ring.video;
+            by_hand = rings(h, &reader, &keys, start);
             tx.send(AppEvent::CallOver(id_of(h)));
             break;
         }
@@ -966,9 +972,11 @@ fn follow(h: HWND, tx: &EventSender) {
         nap(FILLS_LOOK_MS);
     }
     unhush(h, start);
-    let rang = caller.is_some();
+    let rang = caller.clone();
     // The very look that found it answered: the next may find it changing form.
-    if let Some((secs, parts)) = answered(h, &reader, rang) {
+    let talked = answered(h, &reader, rang.is_some());
+    let dealt_with = talked.is_some() || by_hand || with(h, |s| s.declined || s.answered.is_some()) == Some(true);
+    if let Some((secs, parts)) = talked {
         with(h, |s| {
             s.microphone = MICROPHONE.iter().find_map(|n| named(&parts, n)).map(|i| parts[i].name.clone());
             s.voice = !s.video && named(&parts, CALLER).is_some();
@@ -1064,6 +1072,9 @@ fn follow(h: HWND, tx: &EventSender) {
         let _ = VOICE_OF.compare_exchange(id_of(h), 0, Ordering::Relaxed, Ordering::Relaxed);
     }
     tx.send(AppEvent::TalkOver(id_of(h)));
+    if let Some((who, face)) = rang.filter(|_| !dealt_with) {
+        tx.send(AppEvent::CalledYou(Box::new(WindowCall { id: id_of(h), who, video, face })));
+    }
 }
 
 /// Whether the user goes to the window by the dock or Alt+Tab: it comes to the
@@ -1097,8 +1108,18 @@ fn unhush(h: HWND, start: Instant) {
     }
 }
 
-/// Waits until the window no longer rings; `start`: when it came.
-fn rings(h: HWND, reader: &Reader, keys: &(Key, Key), start: Instant) {
+/// Whether the pointer is on the window, where it can be seen.
+fn is_pointed_at(h: HWND) -> bool {
+    let (mut r, mut at) = (RECT::default(), POINT::default());
+    let known = unsafe { GetWindowRect(h, &mut r).is_ok() && GetCursorPos(&mut at).is_ok() };
+    known && (r.left..r.right).contains(&at.x) && (r.top..r.bottom).contains(&at.y)
+}
+
+/// Waits until the window no longer rings; `start`: when it came. True: the
+/// pointer was on it last, so it was dealt with there. A call that is answered
+/// or declined on the phone looks the same as one nobody took.
+fn rings(h: HWND, reader: &Reader, keys: &(Key, Key), start: Instant) -> bool {
+    let mut by_hand = false;
     let from = Instant::now();
     // While its picture changes, a look may find it half drawn: twice counts.
     let mut missed = 0;
@@ -1106,11 +1127,12 @@ fn rings(h: HWND, reader: &Reader, keys: &(Key, Key), start: Instant) {
         std::thread::sleep(Duration::from_millis(LOOK_MS));
         unhush(h, start);
         match reader.parts(h) {
-            Ok((p, _)) if still_rings(&p, keys) => missed = 0,
+            Ok((p, _)) if still_rings(&p, keys) => (missed, by_hand) = (0, is_pointed_at(h)),
             Ok(_) => missed += 1,
             Err(_) => {}
         }
     }
+    by_hand
 }
 
 /// Whether the window of a call going on shows a film; None while it says
@@ -1951,5 +1973,22 @@ mod tests {
         assert!(!is_below(h) && !is_clear(h), "and back as it was");
         put_away(id_of(h));
         assert!(press_in(h, std::env::var("NP_PRESS").unwrap() == "answer"));
+    }
+
+    /// Follows the stand-in window until it closes. `NP_END`: "unanswered", or
+    /// "declined" as if the button had been pressed on the island.
+    #[test]
+    #[ignore = "needs a stand-in window that rings and closes by itself (NP_WINDOW)"]
+    fn live_a_call_nobody_took_is_told_and_a_declined_one_isnt() {
+        let _ui = crate::ui_thread();
+        let h = HWND(std::env::var("NP_WINDOW").unwrap().parse::<isize>().unwrap() as *mut _);
+        let declined = std::env::var("NP_END").unwrap() == "declined";
+        SEEN.lock().unwrap().push(Seen { h: h.0 as isize, declined, ..Seen::default() });
+        let (tx, rx) = EventSender::new(Default::default());
+        follow(h, &tx);
+        let all: Vec<AppEvent> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(all.iter().any(|e| matches!(e, AppEvent::WindowCall(_))), "it rang");
+        assert!(!all.iter().any(|e| matches!(e, AppEvent::TalkBegan(_))));
+        assert_eq!(all.iter().any(|e| matches!(e, AppEvent::CalledYou(_))), !declined);
     }
 }

@@ -7,6 +7,7 @@ use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION;
 
 use super::dates::{Day, Month, distance, week_start};
+use super::every::Every;
 use super::feeds;
 use super::ics::Event;
 use super::remind::{self, Reminder, Reminders, when_text};
@@ -15,7 +16,7 @@ use crate::config::{Rgba, data_dir};
 use crate::events::{AppEvent, EventSender};
 use crate::layout::RectF;
 use crate::panels::{Ctx, Panel, PanelId, StripIndicator};
-use crate::popups::PopupKind;
+use crate::popups::{PopupKind, Press, SNOOZES};
 use crate::taskbar::clock::{clock_text, time_of};
 use crate::ui::field::Field;
 use crate::ui::glide::Request;
@@ -59,6 +60,8 @@ const WORDS_MOST: f32 = 64.0;
 const MORE_H: f32 = 15.0;
 
 const GLYPH_BELL: char = '\u{EA8F}';
+/// Before one that comes again.
+const GLYPH_AGAIN: char = '\u{E8EE}';
 const GLYPH_DONE: char = '\u{E73E}';
 const GLYPH_REMOVE: char = '\u{E711}';
 const GLYPH_ADD: char = '\u{E710}';
@@ -75,6 +78,10 @@ pub enum CalAction {
     Write,
     /// The one at this time, with these words.
     Remove(i64, String),
+    /// Lets it come again more or less often.
+    Turn(i64, String),
+    /// Under the popup that says it: the button with this number (`SNOOZES`).
+    Answer(i64, String, usize),
 }
 
 pub struct CalendarPanel {
@@ -98,6 +105,8 @@ pub struct CalendarPanel {
     /// The day's column as drawn last.
     day_area: RectF,
     popups: Vec<PopupKind>,
+    /// How often the one clicked last comes from now on, said above the box.
+    turned: Option<String>,
 }
 
 impl CalendarPanel {
@@ -118,6 +127,7 @@ impl CalendarPanel {
             over_day: false,
             day_area: RectF::default(),
             popups: Vec::new(),
+            turned: None,
         }
     }
 
@@ -130,8 +140,8 @@ impl CalendarPanel {
     /// Enter: the reminder is set, and its day shown. Otherwise the words
     /// stay, with what is missing below them.
     fn set_reminder(&mut self, now: i64) {
-        let Ok((what, at)) = words::read(&self.field.text, self.picked, now) else { return };
-        if self.reminders.add(&what, at) {
+        let Ok((what, at, every)) = words::read_every(&self.field.text, self.picked, now) else { return };
+        if self.reminders.add(&what, at, every) {
             self.field.text.clear();
             let day = Day::from_number(at.div_euclid(DAY_MIN));
             self.go_to(day);
@@ -145,7 +155,7 @@ impl CalendarPanel {
         if due.is_empty() {
             return false;
         }
-        self.popups.extend(due.iter().map(|r| PopupKind::Reminder { what: r.what.clone(), when: when_text(r.at, now) }));
+        self.popups.extend(due.iter().map(|r| PopupKind::Reminder { what: r.what.clone(), when: when_text(r.at, now), at: Some(r.at), press: Press::default() }));
         unsafe {
             let _ = MessageBeep(MB_ICONINFORMATION);
         }
@@ -153,6 +163,7 @@ impl CalendarPanel {
     }
 
     fn go_to(&mut self, d: Day) {
+        self.turned = None;
         self.picked = d;
         self.month = Month::of(d);
         self.month_pos = None;
@@ -189,7 +200,7 @@ impl CalendarPanel {
             }
             return;
         }
-        let mut items: Vec<Item> = events.into_iter().map(|(c, e)| Item::Event(c, e)).chain(of_day.iter().map(|one| Item::Mine(one))).collect();
+        let mut items: Vec<Item> = events.into_iter().map(|(c, e)| Item::Event(c, e)).chain(of_day.iter().map(Item::Mine)).collect();
         items.sort_by_key(Item::order);
         let rows: Vec<Row> = items.iter().map(|i| i.row(p, r.w, self.picked)).collect();
         let heights: Vec<f32> = rows.iter().map(|w| w.h).collect();
@@ -201,6 +212,9 @@ impl CalendarPanel {
             match item {
                 Item::Mine(one) => {
                     row.draw(p, at, one);
+                    if !one.said {
+                        hits.push(HitRegion { rect: RectF { w: 18.0, h: ROW_H, ..at }, action: Action::Cal(CalAction::Turn(one.at, one.what.clone())), drag: false });
+                    }
                     let x = RectF { x: r.x + r.w - 22.0, w: 22.0, h: ROW_H, ..at };
                     p.icon(GLYPH_REMOVE, x, 9.0, theme.subtext);
                     hits.push(HitRegion { rect: x, action: Action::Cal(CalAction::Remove(one.at, one.what.clone())), drag: false });
@@ -229,14 +243,15 @@ impl CalendarPanel {
         hits.push(HitRegion { rect: r, action: Action::Cal(CalAction::Write), drag: false });
     }
 
-    fn understood(&self, now: i64) -> Option<(String, bool)> {
+    /// What is said above the box, a line each, and whether it is good.
+    fn understood(&self, now: i64) -> Option<(Vec<String>, bool)> {
         if !self.field.active() || self.field.text.trim().is_empty() {
-            return None;
+            return self.turned.clone().map(|t| (vec![t], true));
         }
-        Some(match words::read(&self.field.text, self.picked, now) {
-            Ok((_, at)) => (format!("{}  ·  Enter", when_text(at, now)), true),
-            Err(Why::NoTime) => (tr("Add a time, like 6pm or tomorrow").into(), false),
-            Err(Why::Past) => (tr("That time is over").into(), false),
+        Some(match words::read_every(&self.field.text, self.picked, now) {
+            Ok((_, at, every)) => (every.map(Every::text).into_iter().chain([format!("{}  ·  Enter", when_text(at, now))]).collect(), true),
+            Err(Why::NoTime) => (vec![tr("Add a time, like 6pm or tomorrow").into()], false),
+            Err(Why::Past) => (vec![tr("That time is over").into()], false),
         })
     }
 
@@ -316,7 +331,7 @@ impl CalendarPanel {
                 if ours { theme.text } else { dim }
             };
             let weight = if *d == today || *d == self.picked { 700 } else { 400 };
-            let mine = self.reminders.on(*d).iter().any(|r| !r.said).then_some(theme.accent);
+            let mine = self.reminders.marks(*d).then_some(theme.accent);
             let dots: Vec<Rgba> = mine.into_iter().chain(feeds::colours_on(*d)).take(MOST_DOTS).collect();
             let dots: Vec<Rgba> = if *d == today { dots.iter().map(|_| on_accent(theme.accent)).collect() } else { dots };
             for (k, c) in dots.iter().enumerate() {
@@ -433,7 +448,11 @@ impl Row {
     fn draw(&self, p: &mut Painter, r: RectF, one: &Reminder) {
         let theme = p.theme.clone();
         let line = RectF { h: ROW_H, ..r };
-        let (glyph, color) = if one.said { (GLYPH_DONE, theme.subtext) } else { (GLYPH_BELL, theme.accent) };
+        let (glyph, color) = match one.every {
+            _ if one.said => (GLYPH_DONE, theme.subtext),
+            Some(_) => (GLYPH_AGAIN, theme.accent),
+            None => (GLYPH_BELL, theme.accent),
+        };
         p.icon(glyph, RectF { w: 14.0, ..line }, 11.0, color);
         let (time, at) = (Self::style(p, one), Self::time(one));
         let tw = p.text_width(&at, &time).ceil() + 1.0;
@@ -474,6 +493,7 @@ impl Panel for CalendarPanel {
 
     fn on_close(&mut self, _ctx: &mut Ctx) {
         self.field.release();
+        self.turned = None;
         self.reminders.see();
     }
 
@@ -485,11 +505,13 @@ impl Panel for CalendarPanel {
         let write = RectF { y: left.y + left.h - WRITE_H, h: WRITE_H, ..left };
         let list = RectF { y: left.y + DAY_H, h: left.h - DAY_H - WRITE_H - 6.0, ..left };
         match self.understood(remind::now()) {
-            Some((words, good)) => {
+            Some((lines, good)) => {
                 let h = 18.0;
-                self.draw_reminders(p, RectF { h: list.h - h, ..list }, hits);
+                self.draw_reminders(p, RectF { h: list.h - h * lines.len() as f32, ..list }, hits);
                 let color = if good { p.theme.accent } else { p.theme.subtext };
-                p.text(&words, RectF { x: list.x + 4.0, y: write.y - h - 3.0, w: list.w - 4.0, h }, &TextStyle { size: 11.5, weight: 600, color, ..TextStyle::default() });
+                for (words, up) in lines.iter().rev().zip(1..) {
+                    p.text(words, RectF { x: list.x + 4.0, y: write.y - h * up as f32 - 3.0, w: list.w - 4.0, h }, &TextStyle { size: 11.5, weight: 600, color, ..TextStyle::default() });
+                }
             }
             None => self.draw_reminders(p, list, hits),
         }
@@ -519,8 +541,22 @@ impl Panel for CalendarPanel {
             }
             CalAction::Pick(d) => self.go_to(*d),
             CalAction::Today => self.go_to(Day::today()),
-            CalAction::Write => self.field.focus(ctx.hwnd),
-            CalAction::Remove(at, what) => self.reminders.remove(*at, what),
+            CalAction::Write => {
+                self.turned = None;
+                self.field.focus(ctx.hwnd);
+            }
+            CalAction::Remove(at, what) => {
+                self.turned = None;
+                self.reminders.remove(*at, what);
+            }
+            CalAction::Turn(at, what) => {
+                let Some(every) = self.reminders.turn(*at, what) else { return false };
+                self.turned = Some(every.map_or_else(|| tr("Only once").into(), Every::text));
+            }
+            CalAction::Answer(at, what, n) => match SNOOZES.get(*n).copied().flatten() {
+                Some(minutes) => self.reminders.snooze(*at, what, remind::now() + minutes),
+                None => self.reminders.done(*at, what),
+            },
         }
         true
     }
@@ -534,7 +570,7 @@ impl Panel for CalendarPanel {
             }
             AppEvent::CalendarsChanged => true,
             AppEvent::EventSoon { what, at } => {
-                self.popups.push(PopupKind::Reminder { what: what.clone(), when: when_text(*at, remind::now()) });
+                self.popups.push(PopupKind::Reminder { what: what.clone(), when: when_text(*at, remind::now()), at: None, press: Press::default() });
                 true
             }
             _ => false,
@@ -679,6 +715,30 @@ mod tests {
     }
 
     #[test]
+    fn the_popups_buttons_put_a_reminder_off_or_end_it() {
+        let mut c = CalendarPanel::bare();
+        let now = remind::now();
+        c.reminders.add("Tea", now, None);
+        assert!(c.say_due(now));
+        let Some(PopupKind::Reminder { at: Some(at), .. }) = c.popups.pop() else { panic!() };
+        assert!(c.reminders.unseen());
+        c.reminders.done(at, "Tea");
+        assert!(!c.reminders.unseen());
+        assert_eq!(SNOOZES.map(|m| m.is_none()), [true, false, false]);
+    }
+
+    #[test]
+    fn typed_with_every_it_says_so_before_enter() {
+        let now = 20_794 * DAY_MIN + 14 * 60;
+        let mut c = CalendarPanel::bare();
+        c.picked = Day::from_number(20_794);
+        c.field = Field::typed("take pills every day 8am");
+        assert_eq!(c.understood(now).map(|(l, good)| (l[0].clone(), l.len(), good)), Some(("Every day".into(), 2, true)));
+        c.set_reminder(now);
+        assert_eq!(c.reminders.next().next().and_then(|r| r.every), Some(Every::Days(1)));
+    }
+
+    #[test]
     fn a_full_day_scrolls_to_its_last_reminder_and_no_further() {
         assert_eq!(fitting(&[25.0, 25.0], 5, 100.0, 15.0), (0, 2));
         let many = [25.0; 7];
@@ -702,13 +762,13 @@ mod tests {
         let small = std::env::var("NP_WIDTH").is_ok_and(|w| w == "520");
         let mut c = CalendarPanel::bare();
         let today = Day::today().number() * DAY_MIN;
-        c.reminders.add("Ask the landlord about the broken window in the kitchen", today + 2 * DAY_MIN + 600);
+        c.reminders.add("Ask the landlord about the broken window in the kitchen", today + 2 * DAY_MIN + 600, None);
         if small {
             c.picked = Day::from_number(Day::today().number() + 2);
             c.field = Field::typed("");
         } else {
             for (i, what) in ["Stretch", "Ask the landlord about the broken window", "Water the plants", "Call Mum", "Read", "Sleep"].iter().enumerate() {
-                c.reminders.add(what, today + i as i64 * 60);
+                c.reminders.add(what, today + i as i64 * 60, None);
             }
             c.reminders.take_due(today + 100);
             c.field = Field::typed("ask about the broken window in the kitchen tomorrow at 18:30");
@@ -716,12 +776,29 @@ mod tests {
         crate::ui::painter::shot::tab(PanelId::Calendar, |p, area, hits| c.draw(p, area, hits));
     }
 
+    /// Those that come again: their sign, their dots, one being typed, and one
+    /// just clicked.
+    #[test]
+    #[ignore = "pictures to look at"]
+    fn look_calendar_repeats() {
+        let mut c = CalendarPanel::bare();
+        let today = Day::today().number() * DAY_MIN;
+        c.reminders.add("Take the pills", today + 24 * 60 - 3, Some(Every::Days(1)));
+        c.reminders.add("Gym", today + 24 * 60 - 2, Some(Every::Week(0b001_0010)));
+        c.reminders.add("Call Mum", today + 24 * 60 - 1, None);
+        c.field = Field::typed("water the plants every tue and fri 18:00");
+        crate::ui::painter::shot::tab_as("tab-calendar-typed", PanelId::Calendar, |p, area, hits| c.draw(p, area, hits));
+        c.field = Field::default();
+        c.turned = Some(Every::Week(0b001_0010).text());
+        crate::ui::painter::shot::tab_as("tab-calendar-turned", PanelId::Calendar, |p, area, hits| c.draw(p, area, hits));
+    }
+
     #[test]
     #[ignore = "pictures to look at"]
     fn look_calendar_with_events() {
         let mut c = CalendarPanel::bare();
         let today = Day::today().number() * DAY_MIN;
-        c.reminders.add("Call Mum", today + 18 * 60);
+        c.reminders.add("Call Mum", today + 18 * 60, None);
         let ev = |title: &str, start: i64, len: i64, all_day| Event { title: title.into(), start, end: start + len, all_day };
         feeds::pretend(
             &["Work", "Todoist"],
@@ -757,7 +834,7 @@ mod tests {
         let mut c = CalendarPanel::bare();
         let today = Day::today().number() * DAY_MIN;
         for (what, day, hour) in [("Water the plants", 0, 19), ("Call Mum", 0, 21), ("Dentist", 3, 10), ("Hand in the report", 8, 9), ("Film night", 12, 20)] {
-            c.reminders.add(what, today + day * DAY_MIN + hour * 60);
+            c.reminders.add(what, today + day * DAY_MIN + hour * 60, None);
         }
         crate::ui::painter::shot::tab(PanelId::Calendar, |p, area, hits| c.draw(p, area, hits));
     }

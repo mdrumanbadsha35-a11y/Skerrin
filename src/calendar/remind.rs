@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 use super::dates::{Day, distance};
+use super::every::Every;
 use super::words::DAY_MIN;
 use crate::events::{AppEvent, EventSender};
 use crate::{kept, log, net};
@@ -30,11 +31,20 @@ pub struct Reminder {
     pub said: bool,
     #[serde(default)]
     pub seen: bool,
+    /// It comes again. Only the next one is kept; once said it is one of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<Every>,
 }
 
 impl Reminder {
     pub fn day(&self) -> Day {
         Day::from_number(self.at.div_euclid(DAY_MIN))
+    }
+
+    /// Itself or a later one of it, as it will be on `d`.
+    fn on(&self, d: Day) -> Option<Reminder> {
+        let later = || self.every.is_some_and(|e| e.is_on(self.day(), d));
+        (self.day() == d || later()).then(|| Reminder { at: d.number() * DAY_MIN + self.at.rem_euclid(DAY_MIN), ..self.clone() })
     }
 }
 
@@ -152,9 +162,24 @@ impl Reminders {
         self.wait();
     }
 
-    /// Those of a day, the first one first.
-    pub fn on(&self, d: Day) -> Vec<&Reminder> {
-        self.list.iter().filter(|r| r.day() == d).collect()
+    /// Those of a day, the first one first; also later ones of those that
+    /// come again.
+    pub fn on(&self, d: Day) -> Vec<Reminder> {
+        let mut all: Vec<Reminder> = self.list.iter().filter_map(|r| r.on(d)).collect();
+        all.sort_by_key(|r| r.at);
+        all
+    }
+
+    /// Whether `d` gets a dot. A daily one would put a dot under every day.
+    pub fn marks(&self, d: Day) -> bool {
+        self.list.iter().any(|r| !r.said && (r.day() == d || r.every != Some(Every::Days(1)) && r.on(d).is_some()))
+    }
+
+    /// The one that is at `at` with these words, or of which that is a later one.
+    fn place(&self, at: i64, what: &str) -> Option<usize> {
+        let d = Day::from_number(at.div_euclid(DAY_MIN));
+        let is = |r: &Reminder| r.what == what && r.on(d).is_some_and(|o| o.at == at);
+        self.list.iter().position(|r| r.at == at && r.what == what).or_else(|| self.list.iter().position(is))
     }
 
     /// The next ones to come.
@@ -168,19 +193,51 @@ impl Reminders {
     }
 
     /// False when there are too many already.
-    pub fn add(&mut self, what: &str, at: i64) -> bool {
+    pub fn add(&mut self, what: &str, at: i64, every: Option<Every>) -> bool {
         if self.list.len() >= MOST {
             return false;
         }
-        let new = Reminder { what: what.into(), at, said: false, seen: false };
-        let place = self.list.partition_point(|r| r.at <= at);
-        self.list.insert(place, new);
+        self.insert(Reminder { what: what.into(), at, said: false, seen: false, every });
         self.changed();
         true
     }
 
+    fn insert(&mut self, new: Reminder) {
+        let place = self.list.partition_point(|r| r.at <= new.at);
+        self.list.insert(place, new);
+    }
+
+    /// Says the one said at `at` again at `then`; it moves there, so the day's
+    /// list has it once.
+    pub fn snooze(&mut self, at: i64, what: &str, then: i64) {
+        if let Some(i) = self.list.iter().position(|r| r.at == at && r.what == what && r.said) {
+            self.list.remove(i);
+        }
+        self.insert(Reminder { what: what.into(), at: then, said: false, seen: false, every: None });
+        self.changed();
+    }
+
+    /// The user has dealt with the one said at `at`.
+    pub fn done(&mut self, at: i64, what: &str) {
+        if let Some(r) = self.list.iter_mut().find(|r| r.at == at && r.what == what && r.said && !r.seen) {
+            r.seen = true;
+            self.save();
+        }
+    }
+
+    /// Lets it come again more or less often, as a click goes through them.
+    /// The time it is on show at, and how often from now on.
+    pub fn turn(&mut self, at: i64, what: &str) -> Option<Option<Every>> {
+        let i = self.place(at, what).filter(|i| !self.list[*i].said)?;
+        let r = &mut self.list[i];
+        r.every = Every::after(r.every, r.day());
+        let every = r.every;
+        self.changed();
+        Some(every)
+    }
+
     pub fn remove(&mut self, at: i64, what: &str) {
-        if let Some(i) = self.list.iter().position(|r| r.at == at && r.what == what) {
+        if let Some(i) = self.place(at, what) {
             self.list.remove(i);
             self.changed();
         }
@@ -198,7 +255,9 @@ impl Reminders {
         let due: Vec<Reminder> = self.list.iter().filter(|r| !r.said && r.at <= now).cloned().collect();
         self.list = without_old(&self.list, now);
         if !due.is_empty() {
-            self.list.iter_mut().filter(|r| r.at <= now).for_each(|r| r.said = true);
+            let again: Vec<Reminder> = due.iter().filter_map(|r| Some(Reminder { at: r.every?.next(r.at, now)?, ..r.clone() })).collect();
+            self.list.iter_mut().filter(|r| r.at <= now).for_each(|r| (r.said, r.every) = (true, None));
+            again.into_iter().for_each(|r| self.insert(r));
             self.save();
         }
         self.wait();
@@ -281,9 +340,9 @@ mod tests {
     fn each_is_said_once_even_after_the_app_was_off() {
         let file = kept::test_file("remind-once");
         let mut r = Reminders::load(file.clone(), None);
-        r.add("late", NOW + 90);
-        r.add("soon", NOW + 10);
-        r.add("same", NOW + 10);
+        r.add("late", NOW + 90, None);
+        r.add("soon", NOW + 10, None);
+        r.add("same", NOW + 10, None);
         assert_eq!(what(&r.list), ["soon", "same", "late"]);
         assert!(r.take_due(NOW + 9).is_empty() && !r.unseen());
         drop(r);
@@ -298,7 +357,7 @@ mod tests {
 
     #[test]
     fn those_said_go_after_a_week_the_others_never() {
-        let old = Reminder { what: "old".into(), at: NOW - KEEP - 1, said: true, seen: true };
+        let old = Reminder { what: "old".into(), at: NOW - KEEP - 1, said: true, seen: true, every: None };
         let missed = Reminder { said: false, what: "missed".into(), ..old.clone() };
         let last = Reminder { at: NOW - KEEP + 1, what: "last".into(), ..old.clone() };
         assert_eq!(what(&without_old(&[last, old, missed], NOW)), ["missed", "last"]);
@@ -307,12 +366,80 @@ mod tests {
     #[test]
     fn days_have_their_own() {
         let mut r = Reminders::default();
-        r.add("a", NOW + DAY_MIN);
-        r.add("b", NOW + 5);
+        r.add("a", NOW + DAY_MIN, None);
+        r.add("b", NOW + 5, None);
         assert_eq!(r.on(Day::from_number(20_795)).iter().map(|r| r.what.as_str()).collect::<Vec<_>>(), ["a"]);
         r.remove(NOW + DAY_MIN, "a");
         r.remove(NOW + DAY_MIN, "b");
         assert_eq!(what(&r.list), ["b"]);
+    }
+
+    #[test]
+    fn one_that_comes_again_is_said_each_time_and_kept_once() {
+        let file = kept::test_file("remind-every");
+        let mut r = Reminders::load(file.clone(), None);
+        r.add("pills", NOW + 10, Some(Every::Days(1)));
+        assert_eq!(what(&r.take_due(NOW + 10)), ["pills"]);
+        assert!(r.take_due(NOW + 11).is_empty());
+        drop(r);
+        // The PC is off for three days: said once, and then on.
+        let mut r = Reminders::load(file.clone(), None);
+        assert_eq!(what(&r.take_due(NOW + 3 * DAY_MIN)), ["pills"]);
+        assert_eq!(r.next().map(|r| (r.at, r.every)).collect::<Vec<_>>(), [(NOW + 10 + 3 * DAY_MIN, Some(Every::Days(1)))]);
+        // Taking away one that was said leaves those to come, and the other way round.
+        r.remove(NOW + 10, "pills");
+        assert_eq!(r.next().count(), 1);
+        r.remove(NOW + 10 + 5 * DAY_MIN, "pills");
+        assert_eq!(r.next().count(), 0, "a later one stands for all of them");
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn later_ones_show_on_their_days_but_a_daily_one_marks_only_its_next() {
+        let mut r = Reminders::default();
+        let day = |n: i64| Day::from_number(20_794 + n);
+        r.add("weekly", NOW, Some(Every::Days(7)));
+        r.add("daily", NOW + 5, Some(Every::Days(1)));
+        assert_eq!(what(&r.on(day(7))), ["weekly", "daily"]);
+        assert_eq!(what(&r.on(day(6))), ["daily"]);
+        assert!(r.on(day(-1)).is_empty());
+        assert_eq!([0, 1, 6, 7, 14].map(|n| r.marks(day(n))), [true, false, false, true, true]);
+    }
+
+    #[test]
+    fn put_off_it_moves_and_doesnt_double() {
+        let mut r = Reminders::default();
+        r.add("tea", NOW, Some(Every::Days(1)));
+        r.take_due(NOW);
+        r.snooze(NOW, "tea", NOW + 10);
+        assert!(!r.unseen(), "it has been dealt with");
+        assert_eq!(r.list.iter().map(|r| (r.at, r.said, r.every)).collect::<Vec<_>>(), [(NOW + 10, false, None), (NOW + DAY_MIN, false, Some(Every::Days(1)))]);
+        assert_eq!(what(&r.take_due(NOW + 10)), ["tea"]);
+        r.done(NOW + 10, "tea");
+        assert!(!r.unseen() && r.on(Day::from_number(20_794)).len() == 1);
+        // Removed in the meantime, it is still said again.
+        r.snooze(NOW + 999, "gone", NOW + 60);
+        assert_eq!(r.next().next().map(|r| r.what.as_str()), Some("gone"));
+    }
+
+    #[test]
+    fn a_click_changes_how_often_also_on_a_later_day() {
+        let mut r = Reminders::default();
+        r.add("tea", NOW, None);
+        assert_eq!(r.turn(NOW, "tea"), Some(Some(Every::Days(1))));
+        assert!(matches!(r.turn(NOW + 4 * DAY_MIN, "tea"), Some(Some(Every::Week(_)))));
+        assert_eq!(r.turn(NOW, "other"), None);
+        r.take_due(NOW);
+        assert_eq!(r.turn(NOW, "tea"), None, "over");
+    }
+
+    #[test]
+    fn a_file_from_before_they_could_come_again_is_read() {
+        let old: Vec<Reminder> = serde_json::from_str(r#"[{"what":"a","at":5,"said":true,"seen":false}]"#).unwrap();
+        assert_eq!(old[0].every, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("every"));
+        let new = Reminder { every: Some(Every::Months(1, 31)), ..old[0].clone() };
+        assert_eq!(serde_json::from_str::<Reminder>(&serde_json::to_string(&new).unwrap()).unwrap(), new);
     }
 
     #[test]
@@ -327,17 +454,17 @@ mod tests {
     fn preload_add_does_not_clobber_disk_and_merges_chronologically_with_dedup() {
         let file = kept::test_file("remind-merge");
         let saved = vec![
-            Reminder { what: "earlier".into(), at: NOW + 10, said: false, seen: false },
-            Reminder { what: "dup".into(), at: NOW + 30, said: false, seen: false },
-            Reminder { what: "unseen".into(), at: NOW - 30, said: true, seen: false },
-            Reminder { what: "seen".into(), at: NOW - 60, said: true, seen: true },
-            Reminder { what: "expired".into(), at: NOW - KEEP - 5, said: true, seen: true },
+            Reminder { what: "earlier".into(), at: NOW + 10, said: false, seen: false, every: None },
+            Reminder { what: "dup".into(), at: NOW + 30, said: false, seen: false, every: None },
+            Reminder { what: "unseen".into(), at: NOW - 30, said: true, seen: false, every: None },
+            Reminder { what: "seen".into(), at: NOW - 60, said: true, seen: true, every: None },
+            Reminder { what: "expired".into(), at: NOW - KEEP - 5, said: true, seen: true, every: None },
         ];
         kept::save(&file, &saved).unwrap();
 
         let mut r = Reminders::pending(file.clone(), None);
-        assert!(r.add("new-mid", NOW + 20));
-        assert!(r.add("dup", NOW + 30));
+        assert!(r.add("new-mid", NOW + 20, None));
+        assert!(r.add("dup", NOW + 30, None));
         // Before load finishes, reminders.json on disk must remain untouched.
         assert_eq!(kept::load::<Vec<Reminder>>(&file), saved);
 
@@ -360,8 +487,8 @@ mod tests {
     #[test]
     fn merge_respects_most_limit_while_preserving_newly_added_reminders() {
         let mut r = Reminders::pending(kept::test_file("remind-cap"), None);
-        assert!(r.add("brand-new-1", NOW + 500));
-        assert!(r.add("brand-new-2", NOW + 600));
+        assert!(r.add("brand-new-1", NOW + 500, None));
+        assert!(r.add("brand-new-2", NOW + 600, None));
 
         let mut loaded = Vec::with_capacity(MOST);
         for i in 0..MOST {
@@ -370,6 +497,7 @@ mod tests {
                 at: NOW + 10 + i as i64,
                 said: i < 2,
                 seen: i < 2,
+                every: None,
             });
         }
         r.file = None; // Keep this test purely in-memory.
@@ -389,8 +517,8 @@ mod tests {
     fn overdue_loaded_reminders_fire_once_after_merge() {
         let file = kept::test_file("remind-overdue");
         let saved = vec![
-            Reminder { what: "overdue".into(), at: NOW - 5, said: false, seen: false },
-            Reminder { what: "future".into(), at: NOW + 60, said: false, seen: false },
+            Reminder { what: "overdue".into(), at: NOW - 5, said: false, seen: false, every: None },
+            Reminder { what: "future".into(), at: NOW + 60, said: false, seen: false, every: None },
         ];
         kept::save(&file, &saved).unwrap();
 
@@ -409,12 +537,12 @@ mod tests {
     #[test]
     fn early_shutdown_before_load_never_overwrites_saved_reminders() {
         let file = kept::test_file("remind-early-drop");
-        let saved = vec![Reminder { what: "keep-me".into(), at: NOW + 45, said: false, seen: false }];
+        let saved = vec![Reminder { what: "keep-me".into(), at: NOW + 45, said: false, seen: false, every: None }];
         kept::save(&file, &saved).unwrap();
 
         {
             let mut r = Reminders::pending(file.clone(), None);
-            assert!(r.add("transient", NOW + 15));
+            assert!(r.add("transient", NOW + 15, None));
             // Drop occurs before merge_loaded ever arrives.
         }
         assert_eq!(kept::load::<Vec<Reminder>>(&file), saved);

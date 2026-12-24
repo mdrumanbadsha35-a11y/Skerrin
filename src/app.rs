@@ -36,6 +36,8 @@ use crate::music::panel::MusicPanel;
 use crate::notifications::answer::News as MessageNews;
 use crate::notifications::panel::NotifAction;
 use crate::notifications::toast::Does;
+use crate::calendar::panel::CalAction;
+use crate::music::hear::Hearing;
 use crate::panels::{Ctx, Panel, PanelId, panel_order};
 use crate::popups::sources::{self, AudioWatch, BluetoothWatch, WifiWatch};
 use crate::popups::volume_keys::{self, VolumeKeys};
@@ -243,6 +245,9 @@ pub struct App {
     part: Option<RectI>,
     /// The call that is being hung up, should that fail.
     hung_up: Option<Talking>,
+    /// The music being listened to for its bars, and a player that can't be.
+    hearing: Option<Hearing>,
+    deaf: Option<String>,
     /// Where the window currently is (physical px).
     window_rect: RectI,
     /// Where the island is heading (physical px).
@@ -434,6 +439,10 @@ struct Talking {
 const TALK: crate::config::Rgba = crate::config::Rgba(0x30, 0xD1, 0x58, 0xFF);
 /// The bars reach the next height just as the next measure comes.
 const VOICE_STEP_MS: i64 = 70;
+/// The same for the bars of the music, which come thirty times a second, and how
+/// high they stand in silence.
+const BEAT_STEP_MS: i64 = 50;
+const BAR_REST: f32 = 0.18;
 /// How long the pointer may be off the card of a call before it folds away.
 const TALK_LEFT_MS: u64 = 350;
 
@@ -753,6 +762,8 @@ impl App {
             calm: false,
             part: None,
             hung_up: None,
+            hearing: None,
+            deaf: None,
             window_rect: RectI::default(),
             target_rect: RectI::default(),
             area: RectI::default(),
@@ -1280,7 +1291,7 @@ impl App {
         let current = self.popups.current(now);
         // A notification can be clicked to open its app; the rest let
         // clicks through to what is under them.
-        let clickable = notification_of(current).is_some();
+        let clickable = current.is_some_and(PopupKind::takes_clicks);
         let another = current.is_some() && current != self.popup_shown.as_ref();
         let before = self.popup_shown.clone();
         if another && let Some(PopupKind::Call { id, .. }) = current {
@@ -1296,7 +1307,7 @@ impl App {
                 let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP);
             }
             if self.size.is_popup() {
-                if notification_of(before.as_ref()).is_some() {
+                if before.as_ref().is_some_and(PopupKind::takes_clicks) {
                     // The pointer is still where the button was, or was only
                     // left there.
                     self.dwell.block_until_leave();
@@ -2421,13 +2432,28 @@ impl App {
     }
 
     /// Equaliser bars on the closed pill while something plays.
+    /// Listens to the music while its bars can be seen, and only then.
+    fn sync_hearing(&mut self) {
+        let closed = matches!(self.size, SizeClass::Collapsed | SizeClass::Music) && self.pending_reveal.is_none();
+        let tab = self.size == SizeClass::Expanded && self.panels[self.active].id() == PanelId::Music;
+        let seen = (closed || tab) && !self.paused && self.presence != Presence::Hidden && self.talk.is_none() && self.anim_on();
+        let player = if seen { self.panels.iter().find_map(|p| p.plays()) } else { None };
+        let player = player.filter(|p| self.deaf.as_deref() != Some(*p));
+        if self.hearing.as_ref().map(|h| h.player.as_str()) != player {
+            let player = player.map(str::to_string);
+            // The one before ends as it is dropped.
+            self.hearing = player.map(|p| Hearing::start(p, self.tx.clone()));
+        }
+    }
+
     fn update_bars(&mut self) {
+        self.sync_hearing();
         let live = self.live();
         let show = matches!(self.size, SizeClass::Collapsed | SizeClass::Music)
             && !self.paused
             && self.presence != Presence::Hidden
             && self.pending_reveal.is_none();
-        self.visual.bars_follow_voice(self.talk.is_some());
+        self.visual.bars_follow_voice(self.talk.is_some() || self.hearing.is_some());
         popup::calls::island_shows(!self.paused && self.presence != Presence::Hidden);
         popup::calls::voice_is_seen(show && self.talk.is_some() && self.anim_on());
         let place = match (show, live) {
@@ -3021,6 +3047,23 @@ impl App {
                 let heights = popup::calls::dance(t.voice, (Self::now_ms() % 3_600_000) as f32 / 1000.0);
                 let _ = self.visual.set_voice(heights, VOICE_STEP_MS);
             }
+            AppEvent::Beat(beat) => {
+                if self.hearing.is_none() || self.talk.is_some() {
+                    return;
+                }
+                if self.size == SizeClass::Expanded {
+                    // Only noted there: that tab is drawn with every frame anyway.
+                    let ctx = &mut Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd: self.face, dev: &self.dev };
+                    self.panels[self.active].on_event(&e, ctx);
+                } else {
+                    let _ = self.visual.set_voice(beat.map(|b| BAR_REST + (1.0 - BAR_REST) * b), BEAT_STEP_MS);
+                }
+            }
+            AppEvent::Deaf(ref player) => {
+                self.deaf = Some(player.clone());
+                self.route_to_panels(&e);
+                self.update_bars();
+            }
             AppEvent::CallOver(id) => {
                 self.waiting.retain(|k| !k.is_call_of(id));
                 self.popups.end_call(id, Self::now_ms());
@@ -3046,6 +3089,7 @@ impl App {
             | AppEvent::ClipboardChanged
             | AppEvent::ClipboardLoaded(_)
             | AppEvent::Notif(_)
+            | AppEvent::CalledYou(_)
             | AppEvent::Controls(_) => self.route_to_panels(&e),
             AppEvent::NotificationAccess(ok) => {
                 self.reads_notifications = ok;
@@ -3313,9 +3357,12 @@ impl App {
     }
 
     fn point_at_answer(&mut self, n: Option<usize>) {
-        if let Some(PopupKind::Notification { id, .. }) = &self.popup_shown
-            && self.popups.point(*id, n)
-        {
+        let new = match &self.popup_shown {
+            Some(PopupKind::Notification { id, .. }) => self.popups.point(*id, n),
+            Some(PopupKind::Reminder { .. }) => self.popups.point_reminder(n),
+            _ => false,
+        };
+        if new {
             self.same_popup();
         }
     }
@@ -3353,6 +3400,12 @@ impl App {
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
             return;
         }
+        // Opened, hidden or on another tab: the bars may be gone, or there.
+        let heard = self.hearing.is_some();
+        self.sync_hearing();
+        if self.hearing.is_some() != heard && matches!(self.size, SizeClass::Collapsed | SizeClass::Music) {
+            self.update_bars();
+        }
         if self.presence == Presence::Hidden {
             self.set_poll_fast(false);
             // Hidden for a fullscreen app: only follow the cursor to a screen without one.
@@ -3381,7 +3434,7 @@ impl App {
         // The pointer on its way to answer a call doesn't open the island: the
         // click would land on a tab that has come under it. A message opens in
         // full, and a click meant for the small one is taken as that (`peeked_at`).
-        let to_click = self.size.is_popup() && notification_of(self.popup_shown.as_ref()).is_some();
+        let to_click = self.size.is_popup() && self.popup_shown.as_ref().is_some_and(PopupKind::takes_clicks);
         if self.size.is_popup() && self.popup_shown.as_ref().is_some_and(PopupKind::is_talk) {
             if inside {
                 self.talk_left = None;
@@ -4023,7 +4076,7 @@ impl App {
              if self.size.is_popup() {
                  let (x, y) = self.dip_from_lparam(lparam);
                  let on = match hit_test(&self.hits, x, y).map(|h| &h.action) {
-                     Some(Action::Notif(NotifAction::Asked(_, n))) => Some(*n),
+                     Some(Action::Notif(NotifAction::Asked(_, n)) | Action::Cal(CalAction::Answer(.., n))) => Some(*n),
                      _ => None,
                  };
                  self.point_at_answer(on);
@@ -4097,7 +4150,7 @@ impl App {
              Some(LRESULT(0))
          }
          WM_TIMER if wparam.0 == TIMER_PRESS => {
-             let moves = matches!(&self.popup_shown, Some(PopupKind::Notification { press, .. }) if press.moves(Self::now_ms()));
+             let moves = self.popup_shown.as_ref().and_then(PopupKind::press).is_some_and(|p| p.moves(Self::now_ms()));
              if !moves {
                  unsafe {
                      let _ = KillTimer(Some(self.hwnd()), TIMER_PRESS);
@@ -4170,8 +4223,22 @@ impl App {
                     self.expand();
                     return Some(LRESULT(0));
                 }
-                if matches!(&self.popup_shown, Some(PopupKind::Notification { press, .. }) if press.said.is_some()) {
+                if self.popup_shown.as_ref().and_then(PopupKind::press).is_some_and(|p| p.said.is_some()) {
                     // It has been answered, and only stays to say so.
+                    return Some(LRESULT(0));
+                }
+                if let Some(PopupKind::Reminder { at: Some(_), .. }) = &self.popup_shown {
+                    match hit_test(&self.hits, x, y).map(|h| h.action.clone()) {
+                        Some(a @ Action::Cal(CalAction::Answer(.., n))) => {
+                            let ctx = &mut Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd: self.face, dev: &self.dev };
+                            if let Some(tab) = self.panels.iter_mut().find(|p| p.id() == PanelId::Calendar) {
+                                tab.on_action(&a, ctx);
+                            }
+                            self.popups.say_reminder(n, Self::now_ms());
+                            self.press_moves();
+                        }
+                        _ => _ = self.show_tab(PanelId::Calendar),
+                    }
                     return Some(LRESULT(0));
                 }
                 if let Some(Action::Notif(a @ NotifAction::Asked(id, n))) = hit_test(&self.hits, x, y).map(|h| h.action.clone()) {

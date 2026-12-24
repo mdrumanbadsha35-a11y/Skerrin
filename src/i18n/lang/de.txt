@@ -769,3 +769,19 @@ Off: only who wrote, for when others see your screen	Aus: nur wer schreibt, fall
 Text of messages	Text der Nachrichten
 When it starts to charge, and when it runs low	Wenn er zu laden beginnt und wenn er fast leer ist
 Open file location	Dateipfad öffnen
+Done	Erledigt
+In 10 min	In 10 Min.
+In 1 hour	In 1 Stunde
+Every day	Jeden Tag
+Every {} days	Alle {} Tage
+Every week	Jede Woche
+Every {} weeks	Alle {} Wochen
+Monday to Friday	Montag bis Freitag
+Weekly, {}	Wöchentlich, {}
+Every month	Jeden Monat
+Every {} months	Alle {} Monate
+Every year	Jedes Jahr
+Only once	Nur einmal
+Called you	Hat dich angerufen
+Called you with video	Hat dich per Video angerufen
+File	Datei

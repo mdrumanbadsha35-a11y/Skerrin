@@ -8,10 +8,11 @@ use std::sync::Arc;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 
 use super::lyrics::{LyricLine, TrackQuery, current_line, fetch};
+use super::hear::{BANDS, Beat};
 use super::session::MusicService;
 use super::timeline::{after_seek, estimate_position, steady_position};
 use super::captions::Captions;
-use super::{MediaSnapshot, MusicAction, empty};
+use super::{MediaSnapshot, MusicAction, Repeat, empty};
 use crate::ui::ticker::{self, Way};
 use crate::config::Rgba;
 use crate::controls::audio::{AppVolume, Audio};
@@ -33,6 +34,9 @@ const GLYPH_PAUSE: char = '\u{E769}';
 const GLYPH_PREV: char = '\u{E892}';
 const GLYPH_NEXT: char = '\u{E893}';
 const GLYPH_MUSIC: char = '\u{E8D6}';
+const GLYPH_SHUFFLE: char = '\u{E8B1}';
+const GLYPH_REPEAT: char = '\u{E8EE}';
+const GLYPH_REPEAT_ONE: char = '\u{E8ED}';
 
 /// While the wave or the title moves or a button press fades: with each of
 /// the display's frames (see `tick_ms` in `panels`). A timer's 16 ms come at 16
@@ -127,6 +131,18 @@ fn skip_glyph(p: &mut Painter, cx: f32, cy: f32, s: f32, dir: f32, c: Rgba) {
     }
 }
 
+/// How high the seek line's wave stands with such a sound: the bass most of all.
+fn wave_height(beat: Option<Beat>) -> f32 {
+    beat.map_or(1.0, |[bass, low, high, treble]| 0.3 + 0.5 * bass + 0.25 * low + 0.15 * high + 0.1 * treble)
+}
+
+/// `shown` on its way to `to` after `ms`: the sound comes thirty times a second,
+/// and is drawn more often than that.
+fn towards(shown: Beat, to: Beat, ms: u64) -> Beat {
+    let part = 1.0 - (-(ms as f32) / 28.0).exp();
+    std::array::from_fn(|i| shown[i] + (to[i] - shown[i]) * part)
+}
+
 /// How often the open panel must redraw: every frame while the wave moves
 /// or a press glow fades, otherwise never.
 fn frame_interval(moving: bool, press_age_ms: Option<u64>) -> Option<u32> {
@@ -178,6 +194,8 @@ fn local_update(s: &mut MediaSnapshot, a: MusicAction, now: u64) {
             s.position_ms = 0;
             s.updated_at_ms = now;
         }
+        MusicAction::Shuffle(on) => s.shuffle = Some(on),
+        MusicAction::Repeat(r) => s.repeat = Some(r),
     }
 }
 
@@ -205,8 +223,12 @@ fn row_boxes(area: RectF, top: f32) -> (RectF, RectF, RectF) {
 
 /// The three bars on the art's badge (heights, 0.25 to 1): moving with the
 /// wave's `phase` while playing, low and still while paused.
-fn eq_bars(phase: Option<f32>) -> [f32; 3] {
+/// With `beat` they are the music's own: bass, middle and treble.
+fn eq_bars(phase: Option<f32>, beat: Option<Beat>) -> [f32; 3] {
     let Some(ph) = phase else { return [EQ_REST; 3] };
+    if let Some([bass, low, high, treble]) = beat {
+        return [bass, low.max(high), treble].map(|b| 0.2 + 0.8 * b);
+    }
     // Whole multiples of the phase: each bar is back where it was every round.
     [(1.0, 0.0), (2.0, 1.9), (3.0, 4.1)].map(|(k, off): (f32, f32)| 0.25 + 0.75 * (0.5 + 0.5 * (ph * k + off).sin()))
 }
@@ -222,12 +244,15 @@ fn chip(p: &mut Painter, x: f32, y: f32, label: &str, fg: Rgba, bg: Rgba) -> f32
     let st = TextStyle { size: 10.5, weight: 600, color: fg, align: Align::Center, ..TextStyle::default() };
     let w = p.text_width(label, &st).ceil() + 2.0 * CHIP_PAD;
     let r = RectF { x, y, w, h: CHIP_H };
-    let rad = CHIP_H / 2.0;
-    let border = if p.is_dark() { Rgba(0xFF, 0xFF, 0xFF, 0x16) } else { Rgba(0x00, 0x00, 0x00, 0x12) };
-    p.round_rect(r, rad, bg);
-    p.round_rect_stroke(r, rad, p.hairline(), border);
+    chip_back(p, r, bg);
     p.text(label, r, &st);
     w
+}
+
+fn chip_back(p: &mut Painter, r: RectF, bg: Rgba) {
+    let border = if p.is_dark() { Rgba(0xFF, 0xFF, 0xFF, 0x16) } else { Rgba(0x00, 0x00, 0x00, 0x12) };
+    p.round_rect(r, CHIP_H / 2.0, bg);
+    p.round_rect_stroke(r, CHIP_H / 2.0, p.hairline(), border);
 }
 
 /// Title, artist (in the accent colour), then the app it plays in and,
@@ -321,19 +346,41 @@ fn draw_controls(
     }
 }
 
+/// What a switch under the seek line shows.
+enum Sign<'a> {
+    Word(&'a str),
+    Glyph(char),
+}
+
+/// A sign's chip is a little wider than high, so it looks like the others.
+const SIGN_W: f32 = 28.0;
+
 /// The switches under the seek line, between the two times: each a small
-/// label, in the accent colour while on.
-fn draw_switches(p: &mut Painter, r: RectF, switches: &[(&str, Action, bool)], accent: Rgba, hits: &mut Vec<HitRegion>) {
+/// label or sign, in the accent colour while on.
+fn draw_switches(p: &mut Painter, r: RectF, switches: &[(Sign, Action, bool)], accent: Rgba, hits: &mut Vec<HitRegion>) {
     const GAP: f32 = 8.0;
     let theme = p.theme.clone();
     let st = TextStyle { size: 10.5, weight: 600, ..TextStyle::default() };
-    let widths: Vec<f32> = switches.iter().map(|(l, _, _)| p.text_width(l, &st).ceil() + 2.0 * CHIP_PAD).collect();
+    let widths: Vec<f32> = switches
+        .iter()
+        .map(|(s, _, _)| match s {
+            Sign::Word(l) => p.text_width(l, &st).ceil() + 2.0 * CHIP_PAD,
+            Sign::Glyph(_) => SIGN_W,
+        })
+        .collect();
     let all = widths.iter().sum::<f32>() + GAP * switches.len().saturating_sub(1) as f32;
     let mut x = r.x + ((r.w - all) / 2.0).round();
     let tone = |c: Rgba, a: u8| Rgba(c.0, c.1, c.2, a);
-    for ((label, action, on), w) in switches.iter().zip(widths) {
+    for ((sign, action, on), w) in switches.iter().zip(widths) {
         let (fg, bg) = if *on { (accent, tone(accent, 0x2E)) } else { (theme.subtext, tone(theme.text, 0x12)) };
-        chip(p, x, r.y, label, fg, bg);
+        match sign {
+            Sign::Word(label) => _ = chip(p, x, r.y, label, fg, bg),
+            Sign::Glyph(g) => {
+                let r = RectF { x, y: r.y, w, h: CHIP_H };
+                chip_back(p, r, bg);
+                p.icon(*g, r, 11.0, fg);
+            }
+        }
         p.light_as(RectF { x, y: r.y, w, h: CHIP_H }, CHIP_H / 2.0);
         hits.push(HitRegion { rect: RectF { x, y: r.y - 3.0, w, h: CHIP_H + 6.0 }, action: action.clone(), drag: false });
         x += w + GAP;
@@ -342,12 +389,12 @@ fn draw_switches(p: &mut Painter, r: RectF, switches: &[(&str, Action, bool)], a
 
 /// The seek line: a wave for the played part (flat while paused), a pill
 /// thumb, and a plain track for the rest. `r.y` is the line's centre.
-fn draw_seek(p: &mut Painter, r: RectF, frac: f32, phase: Option<f32>, accent: Rgba) {
+fn draw_seek(p: &mut Painter, r: RectF, frac: f32, phase: Option<f32>, high: f32, accent: Rgba) {
     let theme = p.theme.clone();
     let (x0, x1, y) = (r.x + 1.5, r.x + r.w - 1.5, r.y);
     let thumb = x0 + (x1 - x0) * frac.clamp(0.0, 1.0);
     if thumb - 6.0 > x0 {
-        let (amp, ph) = phase.map_or((0.0, 0.0), |ph| (WAVE_AMP, ph));
+        let (amp, ph) = phase.map_or((0.0, 0.0), |ph| (WAVE_AMP * high, ph));
         let pts = crate::ui::curves::wave_points(x0, thumb - 6.0, y, amp, WAVE_LEN, ph, 10.0);
         // Paused, the played part rests a little dimmer.
         let c = if phase.is_some() { accent } else { Rgba(accent.0, accent.1, accent.2, 0xA0) };
@@ -413,15 +460,18 @@ pub fn app_name(app_id: &str) -> String {
 /// "SpotifyAB.SpotifyMusic_...!Spotify"), while a row's key is its exe path.
 /// None when nothing matches, and the caller keeps the master volume.
 fn player_row<'a>(apps: &'a [AppVolume], app_id: &str) -> Option<&'a AppVolume> {
+    apps.iter().find(|a| is_player(&a.key, app_id))
+}
+
+/// Whether the program `path` is the player that calls itself `app_id`.
+pub fn is_player(path: &str, app_id: &str) -> bool {
     let id = app_id.to_ascii_lowercase();
     // Firefox publishes a hash of its install path instead of its name.
     let id = if id == "308046b0af4a39cb" { "firefox".to_string() } else { id };
     let tokens: Vec<&str> = id.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
-    apps.iter().find(|a| {
-        let exe = a.key.rsplit(['\\', '/']).next().unwrap_or(&a.key).to_ascii_lowercase();
-        let stem = exe.strip_suffix(".exe").unwrap_or(&exe);
-        !stem.is_empty() && tokens.iter().any(|t| *t == stem || (stem.len() >= 4 && t.starts_with(stem)))
-    })
+    let exe = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
+    let stem = exe.strip_suffix(".exe").unwrap_or(&exe);
+    !stem.is_empty() && tokens.iter().any(|t| *t == stem || (stem.len() >= 4 && t.starts_with(stem)))
 }
 
 fn now_ms() -> u64 {
@@ -451,6 +501,12 @@ pub struct MusicPanel {
     lyrics_pending: Option<TrackKey>,
     /// The last button pressed and when, for its fading glow.
     pressed: Option<(MusicAction, u64)>,
+    /// How the music sounds, how that is drawn, and when it was drawn. None:
+    /// it isn't listened to.
+    beat: Option<Beat>,
+    drawn: (Beat, u64),
+    /// A player that can't be listened to.
+    deaf: Option<String>,
     /// The position last shown, for the track it belongs to.
     shown_pos: Option<(TrackKey, u64)>,
     /// The volume row's level and mute: the player's own when its audio
@@ -483,6 +539,9 @@ impl MusicPanel {
             lyrics: VecDeque::new(),
             lyrics_pending: None,
             pressed: None,
+            beat: None,
+            drawn: ([0.0; BANDS], 0),
+            deaf: None,
             shown_pos: None,
             audio: None,
             volume: None,
@@ -636,6 +695,10 @@ impl MusicPanel {
     /// from the session replaces it.
     fn apply_local(&mut self, a: MusicAction) {
         let now = now_ms();
+        if let (MusicAction::Shuffle(_) | MusicAction::Repeat(_), Some(s)) = (a, &mut self.snap) {
+            // The track goes on as it was.
+            return local_update(s, a, now);
+        }
         if !matches!(a, MusicAction::Seek(_)) {
             self.pressed = Some((a, now));
         }
@@ -650,7 +713,7 @@ impl MusicPanel {
     /// Album art (or a placeholder): glowing in the accent while playing,
     /// darker while paused, with a badge of bars on its corner that move
     /// with the music (`phase`).
-    fn draw_art(&self, p: &mut Painter, art: RectF, accent: Rgba, phase: Option<f32>) {
+    fn draw_art(&self, p: &mut Painter, art: RectF, accent: Rgba, phase: Option<f32>, beat: Option<Beat>) {
         let theme = p.theme.clone();
         if phase.is_some() {
             p.glow(art.x + art.w / 2.0, art.y + art.h / 2.0, art.w * 0.9, Rgba(accent.0, accent.1, accent.2, GLOW_ALPHA));
@@ -686,7 +749,7 @@ impl MusicPanel {
         let (bar_w, gap, tall) = (2.6, 2.4, badge.h * 0.56);
         let x0 = badge.x + (badge.w - 3.0 * bar_w - 2.0 * gap) / 2.0;
         let bottom = badge.y + (badge.h + tall) / 2.0;
-        for (i, h) in eq_bars(phase).into_iter().enumerate() {
+        for (i, h) in eq_bars(phase, beat).into_iter().enumerate() {
             let x = x0 + i as f32 * (bar_w + gap);
             p.round_rect(RectF { x, y: bottom - tall * h, w: bar_w, h: tall * h }, bar_w / 2.0, ink);
         }
@@ -699,6 +762,9 @@ impl Panel for MusicPanel {
     }
 
     fn on_open(&mut self, ctx: &mut Ctx) {
+        // At rest until the first sound has come, a moment later.
+        let hears = crate::ui::hover::animations_on() && self.snap.as_ref().is_some_and(|s| self.deaf.as_ref() != Some(&s.app_id));
+        self.beat = hears.then_some([0.0; BANDS]);
         self.maybe_fetch_lyrics(ctx);
         self.ask_captions(ctx.tx);
         if self.snap.is_none() {
@@ -708,6 +774,7 @@ impl Panel for MusicPanel {
 
     fn on_close(&mut self, _ctx: &mut Ctx) {
         self.drag = None;
+        self.beat = None;
     }
 
     fn draw(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) {
@@ -726,7 +793,12 @@ impl Panel for MusicPanel {
         let top = (area.y + (area.h - block) / 2.0).max(area.y).round();
         let (art, text, ctl) = row_boxes(area, top);
         let phase = s.playing.then(|| wave_phase(now));
-        self.draw_art(p, art, accent, phase);
+        let beat = self.beat.map(|to| {
+            let (shown, at) = self.drawn;
+            self.drawn = (towards(shown, to, now.saturating_sub(at)), now);
+            self.drawn.0
+        });
+        self.draw_art(p, art, accent, phase, beat);
         draw_titles(p, text, &s, accent, s.playing);
         let glow = self.pressed.and_then(|(a, at)| press_glow(now.saturating_sub(at)).map(|k| (a, k)));
         let sides = [MusicAction::Prev, MusicAction::Next].map(|a| does(&s, a).is_some());
@@ -740,7 +812,7 @@ impl Panel for MusicPanel {
             (None, d) => pos as f32 / d as f32,
         };
         let seek_y = art.y + ART + SEEK_GAP;
-        draw_seek(p, RectF { x: area.x, y: seek_y, w: area.w, h: 0.0 }, frac, phase, accent);
+        draw_seek(p, RectF { x: area.x, y: seek_y, w: area.w, h: 0.0 }, frac, phase, wave_height(beat), accent);
         if duration > 0 && s.can_seek {
             hits.push(HitRegion {
                 rect: RectF { x: area.x, y: seek_y - 12.0, w: area.w, h: 24.0 },
@@ -755,9 +827,17 @@ impl Panel for MusicPanel {
         let rem = format!("-{}", fmt_time(left_ms(duration, shown_ms)));
         p.text(&rem, times, &TextStyle { align: Align::Right, ..mono });
 
-        let mut switches = vec![(tr("Lyrics"), Action::Lyrics, self.lyrics_on)];
+        let mut switches = vec![(Sign::Word(tr("Lyrics")), Action::Lyrics, self.lyrics_on)];
         if let Some(on) = self.captions {
-            switches.push((tr("Captions"), Action::Captions, on));
+            switches.push((Sign::Word(tr("Captions")), Action::Captions, on));
+        }
+        // Only for players that let others switch them.
+        if let Some(on) = s.shuffle {
+            switches.insert(0, (Sign::Glyph(GLYPH_SHUFFLE), Action::Music(MusicAction::Shuffle(!on)), on));
+        }
+        if let Some(now) = s.repeat {
+            let glyph = if now == Repeat::Track { GLYPH_REPEAT_ONE } else { GLYPH_REPEAT };
+            switches.push((Sign::Glyph(glyph), Action::Music(MusicAction::Repeat(now.next())), now != Repeat::Off));
         }
         draw_switches(p, times, &switches, accent, hits);
 
@@ -894,6 +974,15 @@ impl Panel for MusicPanel {
 
     fn on_event(&mut self, e: &AppEvent, ctx: &mut Ctx) -> bool {
         match e {
+            AppEvent::Beat(b) => {
+                self.beat = Some(*b);
+                false
+            }
+            AppEvent::Deaf(player) => {
+                self.deaf = Some(player.clone());
+                self.beat = None;
+                false
+            }
             AppEvent::Media(snap) => {
                 let before = std::mem::replace(&mut self.snap, snap.clone());
                 if let (Some(s), None) = (before, snap) {
@@ -946,6 +1035,10 @@ impl Panel for MusicPanel {
         let moving = self.snap.as_ref().is_some_and(|s| s.playing && s.duration_ms > 0);
         let age = self.pressed.map(|(_, at)| now_ms().saturating_sub(at));
         frame_interval(moving, age)
+    }
+
+    fn plays(&self) -> Option<&str> {
+        self.snap.as_ref().filter(|s| s.playing).map(|s| s.app_id.as_str())
     }
 
     fn live(&self) -> Option<Live> {
@@ -1063,6 +1156,8 @@ mod tests {
             can_prev: true,
             can_next: true,
             can_seek: true,
+            shuffle: None,
+            repeat: None,
             position_ms: 83_000,
             duration_ms: 214_000,
             updated_at_ms: now_ms(),
@@ -1086,6 +1181,59 @@ mod tests {
             m.art = Some(shot::landscape(p, 320, 320, 0));
             m.draw(p, area, hits);
         });
+    }
+
+    #[test]
+    fn heard_the_bars_and_the_wave_stand_as_the_music_sounds() {
+        let bass = [1.0, 0.1, 0.0, 0.0];
+        let [low, _, high] = eq_bars(Some(0.4), Some(bass));
+        assert!(low > 0.95 && high < 0.25);
+        assert_eq!(eq_bars(Some(0.4), Some(bass)), eq_bars(Some(2.1), Some(bass)), "nothing sways by itself");
+        assert_eq!(eq_bars(None, Some(bass)), eq_bars(None, None), "paused");
+        assert!(wave_height(Some(bass)) > wave_height(Some([0.0, 0.0, 0.0, 1.0])));
+        assert_eq!((wave_height(None), wave_height(Some([0.0; BANDS]))), (1.0, 0.3));
+        // Drawn more often than it is heard, it gets there in between.
+        let half = towards([0.0; BANDS], bass, 16);
+        assert!(half[0] > 0.3 && half[0] < 0.7, "{half:?}");
+        assert!(towards(half, bass, 300)[0] > 0.99);
+    }
+
+    #[test]
+    fn shuffle_and_repeat_are_only_there_where_a_player_offers_them() {
+        let mut m = playing();
+        let offered = |m: &mut MusicPanel| {
+            let mut hits = Vec::new();
+            shot::take("music-order", 528, 202, |p| m.draw(p, RectF { x: 0.0, y: 0.0, w: 528.0, h: 202.0 }, &mut hits));
+            hits.into_iter().map(|h| h.action).filter(|a| matches!(a, Action::Music(MusicAction::Shuffle(_) | MusicAction::Repeat(_)))).collect::<Vec<_>>()
+        };
+        assert!(offered(&mut m).is_empty());
+        if let Some(s) = m.snap.as_mut() {
+            (s.shuffle, s.repeat) = (Some(false), Some(Repeat::Off));
+        }
+        assert_eq!(offered(&mut m), [MusicAction::Shuffle(true), MusicAction::Repeat(Repeat::List)].map(Action::Music));
+        // Clicked, it shows at once, and the track goes on where it is.
+        let before = m.snap.clone().unwrap().position_ms;
+        m.apply_local(MusicAction::Shuffle(true));
+        m.apply_local(MusicAction::Repeat(Repeat::List));
+        assert_eq!(offered(&mut m), [MusicAction::Shuffle(false), MusicAction::Repeat(Repeat::Track)].map(Action::Music));
+        assert_eq!(m.snap.unwrap().position_ms, before);
+        assert_eq!(Repeat::Track.next(), Repeat::Off);
+    }
+
+    /// With shuffle on and one track repeated, and with both off.
+    #[test]
+    #[ignore = "pictures to look at"]
+    fn picture_music_order() {
+        for (name, shuffle, repeat) in [("tab-music-order-on", true, Repeat::Track), ("tab-music-order-off", false, Repeat::Off)] {
+            let mut m = playing();
+            if let Some(s) = m.snap.as_mut() {
+                (s.shuffle, s.repeat) = (Some(shuffle), Some(repeat));
+            }
+            shot::tab_as(name, PanelId::Music, |p, area, hits| {
+                m.art = Some(shot::landscape(p, 320, 320, 0));
+                m.draw(p, area, hits);
+            });
+        }
     }
 
     #[test]
@@ -1206,9 +1354,9 @@ mod tests {
 
     #[test]
     fn the_badge_bars_move_while_playing_and_rest_when_paused() {
-        let rest = eq_bars(None);
+        let rest = eq_bars(None, None);
         assert!(rest.iter().all(|h| *h == rest[0]));
-        let (a, b) = (eq_bars(Some(0.4)), eq_bars(Some(2.1)));
+        let (a, b) = (eq_bars(Some(0.4), None), eq_bars(Some(2.1), None));
         assert_ne!(a, b);
         assert!(a.iter().chain(&b).all(|h| (0.25..=1.0).contains(h)));
     }

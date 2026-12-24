@@ -769,3 +769,19 @@ Off: only who wrote, for when others see your screen	Desactivado: solo quién es
 Text of messages	Texto de los mensajes
 When it starts to charge, and when it runs low	Cuando empieza a cargar y cuando queda poca
 Open file location	Abrir ubicación del archivo
+Done	Hecho
+In 10 min	En 10 min
+In 1 hour	En 1 hora
+Every day	Todos los días
+Every {} days	Cada {} días
+Every week	Cada semana
+Every {} weeks	Cada {} semanas
+Monday to Friday	De lunes a viernes
+Weekly, {}	Semanal, {}
+Every month	Cada mes
+Every {} months	Cada {} meses
+Every year	Cada año
+Only once	Solo una vez
+Called you	Te ha llamado
+Called you with video	Te ha llamado por vídeo
+File	Archivo

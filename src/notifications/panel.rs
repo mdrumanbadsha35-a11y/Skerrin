@@ -15,7 +15,7 @@ use super::answer::{self, Found, News};
 use super::detail::{self, Copied, Detail, Going, Sender, sender};
 use super::toast::{Button, Toast};
 use super::listener::{Listener, has_package_identity};
-use super::store::{NotifItem, NotifStore, is_muted, muted_with, muted_without};
+use super::store::{NotifItem, NotifStore, is_muted, is_ours, muted_with, muted_without, our_id};
 use super::swipe::{Lift, Swipe};
 use crate::clipboard::panel::relative_time;
 use crate::config::Rgba;
@@ -23,7 +23,8 @@ use crate::events::AppEvent;
 use crate::i18n::tr;
 use crate::layout::RectF;
 use crate::panels::{Ctx, Panel, PanelId, StripIndicator};
-use crate::popups::PopupKind;
+use crate::popups::{GLYPH_CALL, PopupKind};
+use crate::popups::calls::{self, WindowCall};
 use crate::setup::identity::{self, Outcome};
 use crate::ui::hit::{Action, HitRegion};
 use crate::ui::painter::{Align, Painter, TextStyle};
@@ -116,6 +117,8 @@ pub fn new_popups<'a>(known: &HashSet<u32>, items: &'a [NotifItem], muted: &[Str
     items.iter().filter(|i| !known.contains(&i.id) && !is_muted(&i.app, muted) && banner(i)).collect()
 }
 
+/// So many calls nobody took are kept.
+const CALLS_MOST: usize = 30;
 /// The badge on the closed island counts at most this many (#73).
 const BADGE_MOST: usize = 9;
 
@@ -222,6 +225,10 @@ pub struct NotifPanel {
     primed: bool,
     /// New notifications since the tab was last open.
     unread: HashSet<u32>,
+    /// Windows' list as it came last, and our own entries: who called.
+    windows: Vec<NotifItem>,
+    calls: Vec<NotifItem>,
+    calls_ever: u32,
     /// Dismissed here, until Windows' list says so too: one read just before
     /// would bring them back, and pop them up again.
     gone: HashSet<u32>,
@@ -272,6 +279,9 @@ impl NotifPanel {
             listener: identity.then(|| Listener::start(ctx_tx.clone())),
             primed: false,
             unread: HashSet::new(),
+            windows: Vec::new(),
+            calls: Vec::new(),
+            calls_ever: 0,
             gone: HashSet::new(),
             muted: Vec::new(),
             faces: HashMap::new(),
@@ -292,6 +302,30 @@ impl NotifPanel {
             opening: None,
             pressed_at: (0.0, 0.0),
         }
+    }
+
+    /// Somebody called: an entry beside what they have written.
+    fn called(&mut self, call: &WindowCall, ctx: &Ctx) {
+        self.calls_ever += 1;
+        let i = NotifItem {
+            id: our_id(self.calls_ever),
+            aumid: calls::APP_ID.into(),
+            app: calls::APP.into(),
+            title: call.who.clone(),
+            body: (if call.video { tr("Called you with video") } else { tr("Called you") }).into(),
+            at_ms: now_unix_ms(),
+        };
+        if let Some(face) = detail::ready(&call.face, ctx.dev) {
+            self.faces.insert(sender(&i), Some(face));
+        }
+        self.calls.push(i);
+        self.calls.drain(..self.calls.len().saturating_sub(CALLS_MOST));
+        self.merge(ctx);
+    }
+
+    fn merge(&mut self, ctx: &Ctx) {
+        let all: Vec<NotifItem> = self.windows.iter().chain(&self.calls).cloned().collect();
+        self.take_list(&all, ctx);
     }
 
     fn take_list(&mut self, items: &[NotifItem], ctx: &Ctx) {
@@ -322,8 +356,8 @@ impl NotifPanel {
         self.popped.extend(fresh.iter().map(|i| (i.id, sender(i))));
         self.popped.drain(..self.popped.len().saturating_sub(POPPED_MOST));
         let ids: HashSet<u32> = items.iter().map(|i| i.id).collect();
-        if ctx.cfg.popups.notifications && !fresh.is_empty() {
-            answer::listen_for_calls(fresh.iter().map(|i| (i.id, i.aumid.clone())).collect(), ctx.tx.clone());
+        if ctx.cfg.popups.notifications && fresh.iter().any(|i| !i.is_ours()) {
+            answer::listen_for_calls(fresh.iter().filter(|i| !i.is_ours()).map(|i| (i.id, i.aumid.clone())).collect(), ctx.tx.clone());
         }
         // Answered elsewhere, or given up: Windows takes the notification away.
         self.ringing.retain(|(id, _)| {
@@ -366,7 +400,7 @@ impl NotifPanel {
     /// Asks what the shown one has besides its words.
     fn look(&self, ctx: &Ctx) {
         if let Some(d) = &self.detail
-            && let Some(id) = d.newest()
+            && let Some(id) = d.newest().filter(|id| !is_ours(*id))
             && !d.sender.0.is_empty()
         {
             answer::look(id, d.sender.0.clone(), ctx.tx.clone());
@@ -430,9 +464,10 @@ impl NotifPanel {
         }
     }
 
-    /// The newest of each sender, in the list's order.
+    /// The newest of each sender that Windows knows, in the list's order.
     fn senders(&self) -> Vec<(Sender, u32)> {
-        self.store.by_sender().iter().map(|v| (sender(v[0]), v[0].id)).collect()
+        let newest = |v: &[&NotifItem]| v.iter().find(|i| !i.is_ours()).unwrap_or(&v[0]).id;
+        self.store.by_sender().iter().map(|v| (sender(v[0]), newest(v))).collect()
     }
 
     fn go(&mut self, by: i32, ctx: &Ctx) -> bool {
@@ -453,11 +488,14 @@ impl NotifPanel {
         // Windows forgets its words with the notification: only then.
         let done = self.listener.as_ref().map(Listener::dismisser);
         answer::open(id, aumid, move || {
-            if let Some(d) = done {
+            if let Some(d) = done.filter(|_| !is_ours(id)) {
                 d(id);
             }
         });
-        self.forget(id);
+        // Their calls are seen with it: the app shows them there.
+        let who = self.store.items.iter().find(|i| i.id == id).map(sender);
+        let calls: Vec<u32> = self.calls.iter().filter(|c| Some(sender(c)) == who).map(|c| c.id).collect();
+        calls.into_iter().chain([id]).for_each(|id| self.forget(id));
         ctx.tx.send(AppEvent::CloseIsland);
     }
 
@@ -609,13 +647,14 @@ impl NotifPanel {
     /// Out of our list; Windows' own is told by the caller.
     fn forget(&mut self, id: u32) {
         self.store.remove(id);
+        self.calls.retain(|c| c.id != id);
         self.gone.insert(id);
         self.unread.remove(&id);
     }
 
     fn dismiss(&mut self, id: u32) {
         self.forget(id);
-        if let Some(l) = &self.listener {
+        if let Some(l) = self.listener.as_ref().filter(|_| !is_ours(id)) {
             l.dismiss(id);
         }
     }
@@ -722,6 +761,13 @@ impl NotifPanel {
         if !bare && who != it.app && end + p.text_width(&it.app, &small).ceil() + 2.0 <= x + room {
             p.text(&it.app, RectF { x: end, y: r.y + 6.0, w: x + room - end, h: 18.0 }, &small);
         }
+        // A call is no message: it has a sign of its own.
+        let x = if it.is_ours() {
+            p.icon(GLYPH_CALL, RectF { x, y: r.y + 25.0, w: 13.0, h: 17.0 }, 11.0, DANGER);
+            x + 18.0
+        } else {
+            x
+        };
         if let Some(l) = p.fitted(&if bare { it.app.clone() } else { it.body.replace('\n', " ") }, r.x + r.w - TEXT_END - x, BODY_H, &body_style(theme.subtext)) {
             p.draw_lines(&l, x, r.y + 25.0, theme.subtext);
         }
@@ -897,6 +943,7 @@ impl Panel for NotifPanel {
                 }
                 self.clear_armed = None;
                 self.gone.extend(self.store.clear());
+                self.calls.clear();
                 self.unread.clear();
                 if let Some(l) = &self.listener {
                     l.dismiss_all();
@@ -953,7 +1000,12 @@ impl Panel for NotifPanel {
             }
             AppEvent::Notifications(items) if ctx.cfg.notifications.enabled => {
                 self.access = Access::Allowed;
-                self.take_list(items, ctx);
+                self.windows.clone_from(items);
+                self.merge(ctx);
+                true
+            }
+            AppEvent::CalledYou(call) if ctx.cfg.notifications.enabled => {
+                self.called(call, ctx);
                 true
             }
             AppEvent::Notif(News::Told { id, ok }) => self.told(*id, *ok),
@@ -1151,6 +1203,57 @@ mod tests {
         let mut panel = NotifPanel::new(&tx);
         panel.access = Access::Allowed;
         f(&mut panel, &mut Ctx { cfg: &cfg, tx: &tx, hwnd: Default::default(), dev: &dev });
+    }
+
+    fn who_called(who: &str) -> WindowCall {
+        WindowCall { id: 1 << 31, who: who.into(), video: false, face: None }
+    }
+
+    #[test]
+    fn a_call_nobody_took_is_in_the_callers_card_until_it_is_seen_to() {
+        let _ui = crate::ui_thread();
+        with_panel(|p, ctx| {
+            let wrote = NotifItem { aumid: calls::APP_ID.into(), app: calls::APP.into(), title: "Anna".into(), body: "Lunch?".into(), ..n(5, "") };
+            p.windows = vec![wrote.clone()];
+            p.merge(ctx);
+            p.called(&who_called("Anna"), ctx);
+            let cards = p.store.by_sender();
+            assert_eq!((cards.len(), cards[0].len(), cards[0][0].body.as_str()), (1, 2, "Called you"));
+            assert_eq!(p.unread.len(), 1);
+            assert!(matches!(&p.popups[..], [PopupKind::Notification { title, body, .. }] if title == "Anna" && body == "Called you"));
+            // Windows' next list knows nothing of it, and it stays, without
+            // popping up again.
+            p.popups.clear();
+            p.windows = vec![wrote];
+            p.merge(ctx);
+            assert_eq!((p.store.items.len(), p.popups.len()), (2, 0));
+            // Her message is what can be answered.
+            let all: Vec<&NotifItem> = p.store.items.iter().collect();
+            assert_eq!(Detail::new(&all).unwrap().newest(), Some(5));
+            assert_eq!(p.senders()[0].1, 5);
+            let id = p.calls[0].id;
+            p.dismiss_card(id);
+            p.merge(ctx);
+            assert!(p.store.items.is_empty() && p.calls.is_empty(), "gone, also from the next list");
+        });
+    }
+
+    #[test]
+    fn opening_the_app_deals_with_the_callers_calls_and_nobody_elses() {
+        let _ui = crate::ui_thread();
+        with_panel(|p, ctx| {
+            p.primed = true;
+            for who in ["Anna", "Ben", "Anna"] {
+                p.called(&who_called(who), ctx);
+            }
+            let anna = p.calls[2].id;
+            assert!(is_ours(anna) && !is_ours(5) && !is_ours(1 << 31 | 7));
+            let who = sender(&p.calls[2]);
+            assert_eq!(p.store.by_sender().len(), 2);
+            let hers: Vec<u32> = p.calls.iter().filter(|c| sender(c) == who).map(|c| c.id).collect();
+            hers.into_iter().for_each(|id| p.forget(id));
+            assert_eq!(p.calls.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Ben"]);
+        });
     }
 
     #[test]
@@ -1378,6 +1481,27 @@ mod tests {
             let w = std::env::var("NP_WIDTH").ok().and_then(|w| w.parse().ok()).unwrap_or(560.0) - 24.0;
             crate::ui::painter::shot::take(&format!("notif-full-{name}"), w as u32, 260, |p| panel.draw(p, RectF { x: 0.0, y: 0.0, w, h: 260.0 }, &mut Vec::new()));
         }
+    }
+
+    /// Calls nobody took: in the list, on the caller's page, and as they come.
+    #[test]
+    #[ignore = "pictures to look at"]
+    fn picture_calls_nobody_took() {
+        use crate::ui::painter::shot;
+        let _ui = crate::ui_thread();
+        with_panel(|p, ctx| {
+            let wrote = |id, title: &str, body: &str, ago: i64| NotifItem { id, aumid: calls::APP_ID.into(), app: calls::APP.into(), title: title.into(), body: body.into(), at_ms: now_unix_ms() - ago * 60_000 };
+            p.windows = vec![wrote(1, "Anna", "Are we still on for lunch?", 25), wrote(2, "Ben", "See you there", 90)];
+            p.merge(ctx);
+            p.called(&WindowCall { video: true, ..who_called("Mira") }, ctx);
+            p.called(&who_called("Anna"), ctx);
+            shot::tab_as("tab-calls", PanelId::Notifications, |c, area, hits| p.draw(c, area, hits));
+            let all: Vec<NotifItem> = p.store.items.iter().filter(|i| i.title == "Anna").cloned().collect();
+            p.detail = Some(Detail::new(&all.iter().collect::<Vec<_>>()).unwrap().already_open());
+            shot::tab_as("tab-calls-page", PanelId::Notifications, |c, area, hits| p.draw(c, area, hits));
+            let k = p.popups.pop().unwrap();
+            shot::take("calls-popup", 400, 72, |c| crate::popups::draw(c, RectF { x: 0.0, y: 0.0, w: 400.0, h: 72.0 }, &k, 0, &mut Vec::new()));
+        });
     }
 
     #[test]

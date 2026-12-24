@@ -769,3 +769,19 @@ Off: only who wrote, for when others see your screen	Выкл.: только к�
 Text of messages	Текст сообщений
 When it starts to charge, and when it runs low	Когда начинается зарядка и когда заряд низкий
 Open file location	Открыть расположение файла
+Done	Готово
+In 10 min	Через 10 мин
+In 1 hour	Через 1 час
+Every day	Каждый день
+Every {} days	Раз в {} дн.
+Every week	Каждую неделю
+Every {} weeks	Раз в {} нед.
+Monday to Friday	С понедельника по пятницу
+Weekly, {}	Еженедельно, {}
+Every month	Каждый месяц
+Every {} months	Раз в {} мес.
+Every year	Каждый год
+Only once	Только один раз
+Called you	Вам звонили
+Called you with video	Вам звонили по видео
+File	Файл

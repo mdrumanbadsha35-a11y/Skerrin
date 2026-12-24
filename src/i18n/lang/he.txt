@@ -770,3 +770,19 @@ Off: only who wrote, for when others see your screen	כבוי: רק מי כתב,
 Text of messages	תוכן ההודעות
 When it starts to charge, and when it runs low	כשהטעינה מתחילה וכשהסוללה חלשה
 Open file location	פתיחת מיקום הקובץ
+Done	בוצע
+In 10 min	בעוד 10 דק׳
+In 1 hour	בעוד שעה
+Every day	כל יום
+Every {} days	כל {} ימים
+Every week	כל שבוע
+Every {} weeks	כל {} שבועות
+Monday to Friday	שני עד שישי
+Weekly, {}	מדי שבוע, {}
+Every month	כל חודש
+Every {} months	כל {} חודשים
+Every year	כל שנה
+Only once	פעם אחת בלבד
+Called you	התקשרו אליך
+Called you with video	התקשרו אליך בווידאו
+File	קובץ

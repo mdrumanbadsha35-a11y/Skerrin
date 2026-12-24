@@ -2,6 +2,7 @@
 //! since 1970, as the clock on the wall shows them.
 
 use super::dates::{Day, Month};
+use super::every::{Every, WEEKEND, WORKDAYS};
 
 pub const DAY_MIN: i64 = 24 * 60;
 /// A day without a time means this one (9:00), "tonight" this one (20:00).
@@ -178,6 +179,92 @@ fn find_in(w: &mut Words) -> Option<Ahead> {
     None
 }
 
+/// How often, and the day it is about when it says so.
+struct Often {
+    every: Every,
+    /// "every evening", "every night".
+    evening: bool,
+    /// It names its day itself; else it is the first one's.
+    dated: bool,
+}
+
+/// "every day", "every mon and thu", "every 2 weeks", "every month on the 1st".
+fn find_every(w: &mut Words) -> Option<Often> {
+    let i = (0..w.low.len()).find(|i| !w.used[*i] && matches!(w.at(*i), "every" | "each"))?;
+    let often = |every| Some(Often { every, evening: false, dated: false });
+    // "every 2 days", "every other week"
+    let (n, u) = match w.at(i + 1) {
+        "other" | "second" | "2nd" => (2, i + 2),
+        s => s.parse::<u16>().map_or((1, i + 1), |n| (n, i + 2)),
+    };
+    if !(1..=99).contains(&n) {
+        return None;
+    }
+    let unit = w.at(u).to_string();
+    let found = match unit.as_str() {
+        "day" | "days" => often(Every::Days(n)),
+        "week" | "weeks" => often(Every::Days(7 * n)),
+        "month" | "months" => often(Every::Months(n as u8, 0)),
+        "year" if n == 1 => often(Every::Year(0, 0)),
+        "morning" if n == 1 => often(Every::Days(1)),
+        "evening" | "night" if n == 1 => often(Every::Days(1)).map(|o| Often { evening: true, ..o }),
+        "weekday" | "weekdays" | "workday" | "workdays" if n == 1 => often(Every::Week(WORKDAYS)),
+        "weekend" | "weekends" if n == 1 => often(Every::Week(WEEKEND)),
+        _ => None,
+    };
+    if let Some(mut o) = found {
+        w.take(i, u + 1 - i);
+        if let Every::Months(n, _) = o.every {
+            if let Some(day) = day_of_month(w, i, u + 1) {
+                o = Often { every: Every::Months(n, day), dated: true, ..o };
+            }
+        }
+        return Some(o);
+    }
+    if u != i + 1 {
+        return None;
+    }
+    // "every mon, wed and fri": as far as the names go.
+    let weekday = |s: &str| named(&WEEKDAYS, s).or_else(|| named(&WEEKDAYS, s.strip_suffix('s')?));
+    let (mut days, mut end) = (0u8, u);
+    for k in u..w.low.len() {
+        match weekday(w.at(k)) {
+            Some(d) => (days, end) = (days | 1 << d, k + 1),
+            None if days != 0 && matches!(w.at(k), "and" | "&" | "or" | "+") => {}
+            None => break,
+        }
+    }
+    if days != 0 {
+        w.take(i, end - i);
+        return Some(Often { every: Every::Week(days), evening: false, dated: true });
+    }
+    // "every 12 december": the date itself is read as any other.
+    let date = [(u, u + 1), (u + 1, u)].into_iter().any(|(m, d)| named(&MONTHS, w.at(m)).is_some() && day_number(w.at(d)).is_some());
+    if date {
+        w.used[i] = true;
+        return often(Every::Year(0, 0));
+    }
+    None
+}
+
+/// "on the 5th" after it, or "the 5th of" before.
+fn day_of_month(w: &mut Words, from: usize, to: usize) -> Option<u8> {
+    let mut k = to;
+    while matches!(w.at(k), "on" | "the") {
+        k += 1;
+    }
+    if k > to && let Some(d) = day_number(w.at(k)) {
+        w.take(to, k + 1 - to);
+        return Some(d);
+    }
+    let d = from.checked_sub(2).filter(|_| w.before(from) == "of").and_then(|k| day_number(w.at(k)))?;
+    w.take(from - 2, 2);
+    if from >= 3 && w.at(from - 3) == "the" {
+        w.take(from - 3, 1);
+    }
+    Some(d)
+}
+
 /// The place in `names` of `s`, written out or as its first letters.
 fn named(names: &[&str], s: &str) -> Option<usize> {
     names.iter().position(|n| *n == s || (s.len() >= 3 && s.len() <= 4 && n.starts_with(s)))
@@ -237,11 +324,44 @@ fn capital(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-/// What to say, and when. `picked` is the day on show, for text that names none.
-pub fn read(text: &str, picked: Day, now: i64) -> Result<(String, i64), Why> {
+/// What to say, when, and how often: "every …" is understood too.
+pub fn read_every(text: &str, picked: Day, now: i64) -> Result<(String, i64, Option<Every>), Why> {
+    let mut w = words_of(text);
+    let Some(o) = find_every(&mut w) else { return read(text, picked, now).map(|(what, at)| (what, at, None)) };
+    let today = Day::from_number(now.div_euclid(DAY_MIN));
+    let time = find_clock(&mut w);
+    let named = if o.dated { None } else { find_day(&mut w, time.map(|t| t.0), today) };
+    let start = named.map_or(picked.max(today), |n| n.0);
+    let every = match o.every {
+        Every::Months(n, 0) => Every::Months(n, start.day),
+        Every::Year(..) => Every::Year(start.month, start.day),
+        e => e,
+    };
+    let evening = o.evening || named.is_some_and(|n| n.1);
+    // "at 9" is the same every time, whatever the time is now.
+    let late = |t: Clock| t.either && (evening || t.minute < i64::from(DAY_STARTS) * 60);
+    let minute = time.map_or(if evening { EVENING } else { MORNING }, |t| t.1.minute + if late(t.1) { DAY_MIN / 2 } else { 0 });
+    let clock = Clock { minute, either: false };
+    // The first day it can be, and whose time isn't over.
+    let days = (start.number()..=start.number() + 2 * 366).map(Day::from_number).filter(|d| every.fits(*d));
+    let at = days.filter_map(|d| when(Some(clock), Some((d, evening)), d, today, now).ok()).next().ok_or(Why::NoTime)?;
+    Ok((what_of(&w), at, Some(every)))
+}
+
+fn words_of(text: &str) -> Words<'_> {
     let low = text.trim_start().to_lowercase();
     let text = LEADS.iter().find(|l| low.starts_with(**l)).and_then(|l| text.trim_start().get(l.len()..)).unwrap_or(text);
-    let mut w = Words::new(text);
+    Words::new(text)
+}
+
+fn what_of(w: &Words) -> String {
+    let what = capital(w.rest().trim_end_matches([',', ';', '-', ' ']));
+    if what.is_empty() { crate::i18n::tr("Reminder").into() } else { what }
+}
+
+/// What to say, and when. `picked` is the day on show, for text that names none.
+pub fn read(text: &str, picked: Day, now: i64) -> Result<(String, i64), Why> {
+    let mut w = words_of(text);
     let today = Day::from_number(now.div_euclid(DAY_MIN));
     let ahead = find_in(&mut w);
     let at = match ahead {
@@ -255,8 +375,7 @@ pub fn read(text: &str, picked: Day, now: i64) -> Result<(String, i64), Why> {
             when(time.map(|t| t.1), named, picked.max(today), today, now)?
         }
     };
-    let what = capital(w.rest().trim_end_matches([',', ';', '-', ' ']));
-    Ok((if what.is_empty() { crate::i18n::tr("Reminder").into() } else { what }, at))
+    Ok((what_of(&w), at))
 }
 
 fn when(time: Option<Clock>, named: Option<(Day, bool)>, picked: Day, today: Day, now: i64) -> Result<i64, Why> {
@@ -383,6 +502,45 @@ mod tests {
         assert_eq!(got("pay 6.30 for 2 tickets at 5pm"), is("Pay 6.30 for 2 tickets", 0, "17:00"));
         assert_eq!(got("meet at 5 Park Street 6pm"), is("Meet at 5 Park Street", 0, "18:00"));
         assert_eq!(got("মাকে ফোন 6pm"), is("মাকে ফোন", 0, "18:00"));
+    }
+
+    #[test]
+    fn every_so_often_is_understood() {
+        let friday = Day { day: 11, ..TODAY };
+        let often = |text: &str, picked: Day| {
+            let (what, at, every) = read_every(text, picked, now()).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            let m = at.rem_euclid(DAY_MIN);
+            (what, at.div_euclid(DAY_MIN) - TODAY.number(), format!("{}:{:02}", m / 60, m % 60), every)
+        };
+        let is = |text: &str, what: &str, days: i64, time: &str, every: Every| assert_eq!(often(text, TODAY), (what.into(), days, time.into(), Some(every)), "{text}");
+        is("take pills every day 8am", "Take pills", 1, "8:00", Every::Days(1));
+        is("every day at 18:30 stretch", "Stretch", 0, "18:30", Every::Days(1));
+        is("stretch every evening", "Stretch", 0, "20:00", Every::Days(1));
+        is("water the plants every 3 days", "Water the plants", 1, "9:00", Every::Days(3));
+        is("bins every other week 7pm", "Bins", 0, "19:00", Every::Days(14));
+        is("stand-up every weekday 9:30", "Stand-up", 1, "9:30", Every::Week(WORKDAYS));
+        is("gym every mon and thu 18:00", "Gym", 0, "18:00", Every::Week(0b1001));
+        is("gym every tuesday, friday and sunday at 6", "Gym", 1, "18:00", Every::Week(0b101_0010));
+        is("stretch every evening at 8", "Stretch", 0, "20:00", Every::Days(1));
+        // Monday, and nine is over: the next one.
+        is("report every monday 9am", "Report", 7, "9:00", Every::Week(1));
+        is("rent every month on the 1st", "Rent", 25, "9:00", Every::Months(1, 1));
+        is("rent on the 15th of every month 10am", "Rent", 8, "10:00", Every::Months(1, 15));
+        is("filter every 3 months", "Filter", 31, "9:00", Every::Months(3, 7));
+        is("Mira's birthday 12 dec every year", "Mira's birthday", 5, "9:00", Every::Year(12, 12));
+        is("Mira's birthday every december 12 8pm", "Mira's birthday", 5, "20:00", Every::Year(12, 12));
+        assert_eq!(often("call mum every week 6pm", friday), ("Call mum".into(), 4, "18:00".into(), Some(Every::Days(7))));
+    }
+
+    #[test]
+    fn every_as_an_ordinary_word_stays_one() {
+        let plain = |text: &str| read_every(text, TODAY, now()).map(|r| (r.0, r.2));
+        assert_eq!(plain("check every door 6pm"), Ok(("Check every door".into(), None)));
+        assert_eq!(plain("drink every 2 hours 6pm"), Ok(("Drink every 2 hours".into(), None)));
+        assert_eq!(plain("call mum 6pm"), Ok(("Call mum".into(), None)));
+        assert_eq!(plain("check every door"), Err(Why::NoTime));
+        // Tasks don't come again: there the word is left as it is.
+        assert_eq!(got("rent every month 6pm").0, "Rent every month");
     }
 
     #[test]

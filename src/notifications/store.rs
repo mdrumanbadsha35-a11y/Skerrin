@@ -12,6 +12,26 @@ pub struct NotifItem {
     pub at_ms: i64,
 }
 
+/// Numbers of our own entries. Windows counts its up from one, and calls in a
+/// window have the highest.
+const OURS: u32 = 1 << 30;
+
+impl NotifItem {
+    /// An entry of our own, of which Windows knows nothing.
+    pub fn is_ours(&self) -> bool {
+        is_ours(self.id)
+    }
+}
+
+pub fn is_ours(id: u32) -> bool {
+    id >> 30 == 1
+}
+
+/// The number of our `n`th entry.
+pub fn our_id(n: u32) -> u32 {
+    OURS | (n & (OURS - 1))
+}
+
 #[derive(Default)]
 pub struct NotifStore {
     pub items: Vec<NotifItem>,

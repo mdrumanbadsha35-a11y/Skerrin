@@ -769,3 +769,19 @@ Off: only who wrote, for when others see your screen	끔: 다른 사람이 화�
 Text of messages	메시지 내용
 When it starts to charge, and when it runs low	충전이 시작될 때와 배터리가 부족할 때
 Open file location	파일 위치 열기
+Done	완료
+In 10 min	10분 후
+In 1 hour	1시간 후
+Every day	매일
+Every {} days	{}일마다
+Every week	매주
+Every {} weeks	{}주마다
+Monday to Friday	월요일~금요일
+Weekly, {}	매주, {}
+Every month	매월
+Every {} months	{}개월마다
+Every year	매년
+Only once	한 번만
+Called you	전화가 왔습니다
+Called you with video	영상 통화가 왔습니다
+File	파일

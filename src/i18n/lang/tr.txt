@@ -769,3 +769,19 @@ Off: only who wrote, for when others see your screen	Kapalı: ekranınızı baş
 Text of messages	İletilerin metni
 When it starts to charge, and when it runs low	Şarj olmaya başlayınca ve pil azalınca
 Open file location	Dosya konumunu aç
+Done	Tamam
+In 10 min	10 dk sonra
+In 1 hour	1 saat sonra
+Every day	Her gün
+Every {} days	{} günde bir
+Every week	Her hafta
+Every {} weeks	{} haftada bir
+Monday to Friday	Pazartesiden cumaya
+Weekly, {}	Haftalık, {}
+Every month	Her ay
+Every {} months	{} ayda bir
+Every year	Her yıl
+Only once	Yalnızca bir kez
+Called you	Sizi aradı
+Called you with video	Sizi görüntülü aradı
+File	Dosya

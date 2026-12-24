@@ -769,3 +769,19 @@ Off: only who wrote, for when others see your screen	关闭：仅显示发送者
 Text of messages	消息内容
 When it starts to charge, and when it runs low	开始充电时和电量不足时
 Open file location	打开文件位置
+Done	完成
+In 10 min	10 分钟后
+In 1 hour	1 小时后
+Every day	每天
+Every {} days	每 {} 天
+Every week	每周
+Every {} weeks	每 {} 周
+Monday to Friday	周一至周五
+Weekly, {}	每周，{}
+Every month	每月
+Every {} months	每 {} 个月
+Every year	每年
+Only once	仅一次
+Called you	给你打过电话
+Called you with video	给你打过视频电话
+File	文件

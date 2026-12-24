@@ -769,3 +769,19 @@ Off: only who wrote, for when others see your screen	Tắt: chỉ hiện ai đã
 Text of messages	Nội dung tin nhắn
 When it starts to charge, and when it runs low	Khi bắt đầu sạc và khi pin yếu
 Open file location	Mở vị trí tệp
+Done	Xong
+In 10 min	Sau 10 phút
+In 1 hour	Sau 1 giờ
+Every day	Hằng ngày
+Every {} days	Mỗi {} ngày
+Every week	Hằng tuần
+Every {} weeks	Mỗi {} tuần
+Monday to Friday	Thứ Hai đến thứ Sáu
+Weekly, {}	Hằng tuần, {}
+Every month	Hằng tháng
+Every {} months	Mỗi {} tháng
+Every year	Hằng năm
+Only once	Chỉ một lần
+Called you	Đã gọi cho bạn
+Called you with video	Đã gọi video cho bạn
+File	Tệp
