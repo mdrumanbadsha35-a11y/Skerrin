@@ -135,15 +135,23 @@ fn find_clock(w: &mut Words) -> Option<(usize, Clock)> {
     None
 }
 
-/// "in 10 minutes", "in 2h", "in half an hour", "in 3 days": minutes from now.
-fn find_in(w: &mut Words) -> Option<i64> {
+/// How far ahead it is.
+#[derive(Clone, Copy)]
+enum Ahead {
+    Minutes(i64),
+    /// Counted by the calendar: "in 1 day" is in the morning, "in 24 hours" now.
+    Days(i64),
+}
+
+/// "in 10 minutes", "in 2h", "in half an hour", "in 3 days".
+fn find_in(w: &mut Words) -> Option<Ahead> {
     for i in 0..w.low.len().saturating_sub(1) {
         if w.at(i) != "in" {
             continue;
         }
         if w.at(i + 1) == "half" && w.at(i + 2) == "an" && w.at(i + 3) == "hour" {
             w.take(i, 4);
-            return Some(30);
+            return Some(Ahead::Minutes(30));
         }
         let (number, unit) = w.at(i + 1).split_at(w.at(i + 1).find(|c: char| !c.is_ascii_digit()).unwrap_or(w.at(i + 1).len()));
         let (n, unit, words) = match (number, unit) {
@@ -153,15 +161,18 @@ fn find_in(w: &mut Words) -> Option<i64> {
             (n, unit) => (n.parse().unwrap_or(0), unit, 2),
         };
         let each = match unit {
-            "m" | "min" | "mins" | "minute" | "minutes" => 1,
-            "h" | "hr" | "hrs" | "hour" | "hours" => 60,
-            "d" | "day" | "days" => DAY_MIN,
-            "week" | "weeks" => 7 * DAY_MIN,
+            "m" | "min" | "mins" | "minute" | "minutes" => Ahead::Minutes(1),
+            "h" | "hr" | "hrs" | "hour" | "hours" => Ahead::Minutes(60),
+            "d" | "day" | "days" => Ahead::Days(1),
+            "week" | "weeks" => Ahead::Days(7),
             _ => continue,
         };
         if (1..=MOST_IN).contains(&n) {
             w.take(i, words);
-            return Some(n * each);
+            return Some(match each {
+                Ahead::Minutes(m) => Ahead::Minutes(n * m),
+                Ahead::Days(d) => Ahead::Days(n * d),
+            });
         }
     }
     None
@@ -234,12 +245,12 @@ pub fn read(text: &str, picked: Day, now: i64) -> Result<(String, i64), Why> {
     let today = Day::from_number(now.div_euclid(DAY_MIN));
     let ahead = find_in(&mut w);
     let at = match ahead {
-        Some(m) if m % DAY_MIN != 0 => now + m,
+        Some(Ahead::Minutes(m)) => now + m,
         _ => {
             let time = find_clock(&mut w);
             let named = match ahead {
-                Some(m) => Some((Day::from_number(today.number() + m / DAY_MIN), false)),
-                None => find_day(&mut w, time.map(|t| t.0), today),
+                Some(Ahead::Days(d)) => Some((Day::from_number(today.number() + d), false)),
+                _ => find_day(&mut w, time.map(|t| t.0), today),
             };
             when(time.map(|t| t.1), named, picked.max(today), today, now)?
         }
@@ -293,6 +304,15 @@ mod tests {
 
     fn is(what: &str, days: i64, time: &str) -> (String, i64, String) {
         (what.into(), days, time.into())
+    }
+
+    #[test]
+    fn hours_count_from_now_and_days_by_the_calendar() {
+        assert_eq!(got("call mum in 24 hours"), is("Call mum", 1, "14:05"));
+        assert_eq!(got("call mum in 48h"), is("Call mum", 2, "14:05"));
+        assert_eq!(got("call mum in 1440 minutes"), is("Call mum", 1, "14:05"));
+        assert_eq!(got("call mum in 1 day"), is("Call mum", 1, "9:00"));
+        assert_eq!(got("call mum in 2 days at 18:30"), is("Call mum", 2, "18:30"));
     }
 
     #[test]
