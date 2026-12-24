@@ -1,6 +1,6 @@
 //! Taking a picture of the screen and keeping it.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
@@ -159,10 +159,11 @@ fn edges(h: HWND) -> Option<RectI> {
 
 /// Windows' own Screenshots folder (Pictures\Screenshots), where Snipping
 /// Tool and Win+PrtScn save theirs: one place for all, nothing twice (#22).
-/// The data folder only if Windows can't say where that is.
-pub fn folder() -> PathBuf {
+/// The data folder only where that can't be written to: Windows can keep apps
+/// out of it (ransomware protection), and OneDrive's may be away.
+pub fn folders() -> Vec<PathBuf> {
     let windows = crate::setup::install::known(&windows::Win32::UI::Shell::FOLDERID_Screenshots);
-    windows.unwrap_or_else(|| crate::config::data_dir().join("screenshots"))
+    windows.into_iter().chain([crate::config::data_dir().join("screenshots")]).collect()
 }
 
 /// "Screenshot 2026-12-07 at 03.45.12"
@@ -171,17 +172,20 @@ fn stem() -> String {
     format!("Screenshot {:04}-{:02}-{:02} at {:02}.{:02}.{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
-fn keep(shot: &Shot, dir: &Path) -> std::result::Result<Saved, String> {
+/// Keeps it in the first of `dirs` that takes it.
+fn keep(shot: &Shot, dirs: &[PathBuf]) -> std::result::Result<Saved, String> {
     let (w, h) = (shot.at.width() as u32, shot.at.height() as u32);
     let png = picture::factory().and_then(|wic| picture::encode(&wic, w, h, &shot.px, Format::Png)).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let file = super::convert::write_new(dir, &stem(), "png", &png).map_err(|e| e.to_string())?;
+    let stem = stem();
+    let put = |dir: &PathBuf| std::fs::create_dir_all(dir).and_then(|_| super::convert::write_new(dir, &stem, "png", &png));
+    let mut trouble = String::new();
+    let file = dirs.iter().find_map(|d| put(d).inspect_err(|e| trouble = e.to_string()).ok()).ok_or(trouble)?;
     Ok(Saved { file, png, dib: dib_from_bgra(w, h, &shot.px) })
 }
 
 /// Keeps a screenshot in the background; `News::Shot` says how it went.
 pub fn save(shot: Shot, tx: EventSender) {
-    net::spawn("screenshot", move || tx.send(AppEvent::Tool(News::Shot(keep(&shot, &folder())))));
+    net::spawn("screenshot", move || tx.send(AppEvent::Tool(News::Shot(keep(&shot, &folders())))));
 }
 
 /// The newest of `files` (with when they were changed) first, pictures only.
@@ -195,13 +199,14 @@ fn newest(mut files: Vec<(PathBuf, std::time::SystemTime)>) -> Vec<PathBuf> {
 pub fn look(tx: EventSender) {
     net::spawn("screenshots", move || {
         // No folder yet: no screenshots.
-        let files = std::fs::read_dir(folder()).map(|d| d.flatten().filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?))).collect());
+        let all = folders().into_iter().filter_map(|d| std::fs::read_dir(d).ok()).flat_map(|d| d.flatten());
+        let files = all.filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?))).collect();
         let small = |file: PathBuf| -> Result<Thumb> {
             let wic = picture::factory()?;
             let (w, h, px) = picture::pixels(&wic, &picture::open(&wic, &file)?, THUMB_PX)?;
             Ok(Thumb { file, size: (w, h), px })
         };
-        let list = newest(files.unwrap_or_default()).into_iter().take(SHOWN).filter_map(|f| small(f).ok()).collect();
+        let list = newest(files).into_iter().take(SHOWN).filter_map(|f| small(f).ok()).collect();
         tx.send(AppEvent::Tool(News::Shots(list)));
     });
 }
@@ -240,10 +245,27 @@ mod tests {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
         }
         let dir = std::env::temp_dir().join(format!("np-shot-{}", std::process::id()));
-        let s = keep(&numbered(RectI { left: 0, top: 0, right: 5, bottom: 3 }), &dir).unwrap();
+        let s = keep(&numbered(RectI { left: 0, top: 0, right: 5, bottom: 3 }), std::slice::from_ref(&dir)).unwrap();
         let wic = picture::factory().unwrap();
         assert_eq!(picture::size(&picture::open(&wic, &s.file).unwrap()).unwrap(), (5, 3));
         assert!(s.file.file_name().unwrap().to_string_lossy().starts_with("Screenshot 2"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_screenshot_isnt_lost_when_its_folder_takes_nothing() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let dir = std::env::temp_dir().join(format!("np-shot-else-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file where the folder should be: nothing can be put there.
+        let blocked = dir.join("blocked");
+        std::fs::write(&blocked, "x").unwrap();
+        let shot = numbered(RectI { left: 0, top: 0, right: 5, bottom: 3 });
+        let s = keep(&shot, &[blocked.clone(), dir.join("own")]).unwrap();
+        assert!(s.file.starts_with(dir.join("own")) && s.file.is_file());
+        assert!(keep(&shot, &[blocked]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

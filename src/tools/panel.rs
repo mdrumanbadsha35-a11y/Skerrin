@@ -362,7 +362,9 @@ impl Panel for ToolsPanel {
                 }
             }
             ToolAction::Folder => {
-                let dir = capture::folder();
+                // Where the last one is; else where the next is put.
+                let last = self.shots.first().and_then(|(file, ..)| file.parent());
+                let Some(dir) = last.map(|d| d.to_path_buf()).or_else(|| capture::folders().into_iter().next()) else { return false };
                 // Before the first screenshot there is none yet.
                 if let Err(e) = std::fs::create_dir_all(&dir) {
                     log::debug(&format!("screenshots folder: {e}"));
