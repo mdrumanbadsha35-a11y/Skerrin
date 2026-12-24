@@ -73,11 +73,15 @@ pub enum SizeClass {
     Popup,
     /// Somebody writes or calls: who, and what they say or buttons to answer.
     Call,
+    /// The same with a row of buttons below: an app asks something.
+    Question,
+    /// The same with two rows of them.
+    Choices,
     Expanded,
 }
 
 impl SizeClass {
-    pub const ALL: [SizeClass; 8] = [SizeClass::Slim, SizeClass::Idle, SizeClass::Collapsed, SizeClass::Music, SizeClass::Level, SizeClass::Popup, SizeClass::Call, SizeClass::Expanded];
+    pub const ALL: [SizeClass; 10] = [SizeClass::Slim, SizeClass::Idle, SizeClass::Collapsed, SizeClass::Music, SizeClass::Level, SizeClass::Popup, SizeClass::Call, SizeClass::Question, SizeClass::Choices, SizeClass::Expanded];
 
     pub fn is_popup(self) -> bool {
         self == SizeClass::Level || self.is_message()
@@ -85,7 +89,7 @@ impl SizeClass {
 
     /// A popup with something to read, which comes and goes more slowly.
     pub fn is_message(self) -> bool {
-        matches!(self, SizeClass::Popup | SizeClass::Call)
+        matches!(self, SizeClass::Popup | SizeClass::Call | SizeClass::Question | SizeClass::Choices)
     }
 }
 
@@ -93,6 +97,8 @@ impl SizeClass {
 const LEVEL_SIZE: (f32, f32) = (230.0, 38.0);
 const POPUP_SIZE: (f32, f32) = (380.0, 60.0);
 const CALL_SIZE: (f32, f32) = (400.0, 72.0);
+const QUESTION_SIZE: (f32, f32) = (400.0, 114.0);
+const CHOICES_SIZE: (f32, f32) = (400.0, 152.0);
 /// The idle island's body, without shoulders.
 const IDLE_WIDTH: f32 = 148.0;
 const IDLE_HEIGHT: f32 = 30.0;
@@ -114,10 +120,12 @@ pub fn island_size_dip(cfg: &IslandCfg, size: SizeClass) -> (f32, f32) {
         SizeClass::Idle => ((IDLE_WIDTH + 2.0 * shoulder_dip(cfg, size)).min(cfg.collapsed_w), IDLE_HEIGHT.min(cfg.collapsed_h)),
         SizeClass::Collapsed => (cfg.collapsed_w, cfg.collapsed_h),
         SizeClass::Music => ((cfg.collapsed_w + MUSIC_TITLE_W).min(cfg.expanded_w.max(OPEN_WIDTH_MIN)), cfg.collapsed_h),
-        SizeClass::Level | SizeClass::Popup | SizeClass::Call => {
+        SizeClass::Level | SizeClass::Popup | SizeClass::Call | SizeClass::Question | SizeClass::Choices => {
             let (w, h) = match size {
                 SizeClass::Level => LEVEL_SIZE,
                 SizeClass::Popup => POPUP_SIZE,
+                SizeClass::Question => QUESTION_SIZE,
+                SizeClass::Choices => CHOICES_SIZE,
                 _ => CALL_SIZE,
             };
             ((w + 2.0 * shoulder_dip(cfg, size)).min(cfg.expanded_w), h)
@@ -135,6 +143,19 @@ pub fn closed_size_dip(cfg: &IslandCfg, size: SizeClass, compact_music: bool) ->
         return (w, cfg.collapsed_h);
     }
     island_size_dip(cfg, size)
+}
+
+/// The part of the island's window, which always has room for the open island,
+/// that a popup may take clicks in: where it is, and was while it goes there.
+/// Everywhere else they belong to what is behind. `room`: px it springs over by.
+pub fn popup_part(window: RectI, now: RectI, before: RectI, room: i32) -> RectI {
+    let r = now.union(&before);
+    RectI {
+        left: (r.left - room - window.left).max(0),
+        top: (r.top - room - window.top).max(0),
+        right: (r.right + room - window.left).min(window.width()),
+        bottom: (r.bottom + room - window.top).min(window.height()),
+    }
 }
 
 /// The island's screen rectangle: horizontally centred on the monitor, at the top.
@@ -215,7 +236,7 @@ pub fn corner_radius(cfg: &IslandCfg, size: SizeClass, scale: f32) -> f32 {
     let (_, h) = island_size_dip(cfg, size);
     let r = match size {
         SizeClass::Slim | SizeClass::Idle | SizeClass::Collapsed | SizeClass::Music => cfg.radius_collapsed,
-        SizeClass::Level | SizeClass::Popup | SizeClass::Call | SizeClass::Expanded => cfg.radius_expanded,
+        SizeClass::Level | SizeClass::Popup | SizeClass::Call | SizeClass::Question | SizeClass::Choices | SizeClass::Expanded => cfg.radius_expanded,
     };
     r.min(h / 2.0) * scale
 }
@@ -223,6 +244,14 @@ pub fn corner_radius(cfg: &IslandCfg, size: SizeClass, scale: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_popup_takes_clicks_only_where_it_is() {
+        let r = |left, top, right, bottom| RectI { left, top, right, bottom };
+        let window = r(700, 0, 1300, 300);
+        assert_eq!(popup_part(window, r(800, 2, 1200, 74), r(900, 2, 1100, 40), 4), r(96, 0, 504, 78), "nothing below it");
+        assert_eq!(popup_part(window, r(700, 0, 1300, 300), r(800, 2, 1200, 74), 4), r(0, 0, 600, 300));
+    }
 
     #[test]
     fn the_island_starts_below_a_bar_at_the_top() {

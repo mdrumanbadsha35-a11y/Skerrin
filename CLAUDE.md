@@ -87,6 +87,13 @@ key, both were gone before the eye saw them go.
 A new message shows who wrote and what (`draw_message`); their picture and whether
 it can be answered are only in Windows' own store and come a moment later
 (`News::Looks`, `PopupKind::dress`), which must not make the popup come in anew.
+A message without a line to answer in but with buttons is a question
+(`SizeClass::Question`; `Choices` with two rows): it has them below; a list with one
+button to confirm it becomes a button for each choice (`toast::choices`). Clicked, it fills with colour, gets
+a tick once the app has the answer (`Press`), and only then goes. It stays longer, and
+pointing at it doesn't open it, as the click is meant for a button. The island's window always has room for the open
+island; while a message shows, `overlay::set_part` leaves only its own part, or all
+that lies below it couldn't be clicked.
 While Windows' Do Not Disturb is on, messages are listed and counted but don't pop
 up (`windows_settings::quiet`); calls and Islet's own reminders do.
 The battery's popup (`popups/battery.rs`) is said on plugging in and once each at 20
@@ -412,8 +419,13 @@ it.
   (`wpndatabase.db`, read only, with `winsqlite3.dll`). That file is
   undocumented; the owner asked for answers knowing this rule, and without it
   the page simply has no buttons. Answers go back the documented way, through
-  the app's `INotificationActivationCallback`; an app that names none gets no
-  line to answer in. Pictures come from this PC only, never from the web.
+  the app's `INotificationActivationCallback`; an app that names none (older Store
+  apps, as Realtek's) gets no line to answer in, and its buttons are pressed on Windows'
+  own banner (`banners::press`, UI Automation): it has them hidden too, but only for the
+  seconds it would show, and takes no press while it slides in (`SETTLES_MS`). Later than
+  that, Windows' notification centre is opened. A choice is picked from the banner's list
+  first (`choose`), and only confirmed once it is seen to be the chosen one.
+  `live_an_answer_reaches_an_app_that_only_windows_can_call` tries it. Pictures come from this PC only, never from the web.
   What moves on the page is worked out while drawing, from when it began
   (`eased`, `part`); `runs` keeps it being drawn until all has come to rest, and
   no longer. `picture_a_page_in_motion` draws moments of it.
@@ -460,6 +472,8 @@ it.
   tries it on a stand-in window; never press in a real call yourself.
   When a call begins or ends WhatsApp brings up its chats; `keep_scene` puts
   that window back as it stood, once.
+  Hanging up ends the call on the island at once; should WhatsApp not have taken it, it
+  comes back (`App::hung_up`).
   Calling somebody from a message (`dial`) opens their chat as a click on the
   notification does, and presses the call button above it (the owner asked for
   that in December 2026). WhatsApp's link for calls (`whatsapp://newcall`) was tried

@@ -109,6 +109,9 @@ const TIMER_ACCENT: usize = 15;
 const ACCENT_WAIT_MS: u32 = 300;
 const TIMER_HOVER_TAB: usize = 16;
 const HOVER_TAB_MS: u32 = 90;
+/// Draws a clicked button while it moves.
+const TIMER_PRESS: usize = 24;
+const PRESS_STEP_MS: u32 = 10;
 /// Initial guard period (ms) after opening before hover-to-switch-tab can arm.
 const OPEN_HOVER_GUARD_MS: u64 = 220;
 /// Deliberate pointer travel (DIP) from the opening anchor required to arm
@@ -200,6 +203,8 @@ const FADE_OUT_MS: i64 = 70;
 /// calmer pace: it comes by itself, so nobody waits for it, and at the pace of
 /// the open island it was over before the eye got there. Levels stay quick.
 const MESSAGE_EASE: f32 = 2.0;
+/// How far its spring and its rim may go over a message's own size.
+const POPUP_ROOM_DIP: f32 = 4.0;
 const MESSAGE_IN_MS: i64 = 260;
 const MESSAGE_IN_DELAY_MS: i64 = 90;
 const MESSAGE_OUT_MS: i64 = 130;
@@ -234,6 +239,10 @@ pub struct App {
     click_spent: bool,
     /// The next change of its shape is a slow one.
     calm: bool,
+    /// What there is of its window (see `overlay::set_part`).
+    part: Option<RectI>,
+    /// The call that is being hung up, should that fail.
+    hung_up: Option<Talking>,
     /// Where the window currently is (physical px).
     window_rect: RectI,
     /// Where the island is heading (physical px).
@@ -742,6 +751,8 @@ impl App {
             peeked_at: None,
             click_spent: false,
             calm: false,
+            part: None,
+            hung_up: None,
             window_rect: RectI::default(),
             target_rect: RectI::default(),
             area: RectI::default(),
@@ -881,6 +892,8 @@ impl App {
         let old = std::mem::replace(&mut self.visual, visual);
         self.set_island_theme();
         self.resize_content()?;
+        // A new one is whole, whatever the old one was.
+        self.part = None;
         // Not where it is yet, so `place` moves it.
         self.window_rect = RectI::default();
         self.place(self.size, false)?;
@@ -1425,7 +1438,12 @@ impl App {
     fn talk_does(&mut self, does: popup::TalkDoes) {
         let Some(id) = self.talk.as_ref().map(|t| t.id) else { return };
         match does {
-            popup::TalkDoes::HangUp => popup::calls::hang_up(id, self.tx.clone()),
+            popup::TalkDoes::HangUp => {
+                popup::calls::hang_up(id, self.tx.clone());
+                // Over at once for who hangs up; WhatsApp takes a moment.
+                self.hung_up = self.talk.take();
+                self.set_talk(None);
+            }
             popup::TalkDoes::Mute => {
                 // Shown at once; the window tells a moment later how it is.
                 let Some(t) = &mut self.talk else { return };
@@ -1699,6 +1717,13 @@ impl App {
         self.visual.set_shape(tsize, offset, radius, hang, shoulder, anim)?;
         self.visual.set_shell_frame(size != SizeClass::Slim, anim)?;
         self.visual.set_seen(seen, anim)?;
+        // The window is as large as the open island: a message leaves the rest
+        // of it to what is behind.
+        let part = size.is_message().then(|| crate::layout::popup_part(frame, target, self.target_rect, (POPUP_ROOM_DIP * scale).round() as i32));
+        if self.part != part {
+            overlay::set_part(self.face, part);
+            self.part = part;
+        }
         self.size = size;
         self.target_rect = target;
         self.area = area;
@@ -2069,7 +2094,7 @@ impl App {
                     let dot = panels.iter().find_map(|p| p.strip_indicator());
                     draw_idle(p, full, &theme, dot, panels.iter().find_map(|p| p.countdown()));
                 }
-                SizeClass::Level | SizeClass::Popup | SizeClass::Call if popup_kind.is_some() => {
+                SizeClass::Level | SizeClass::Popup | SizeClass::Call | SizeClass::Question | SizeClass::Choices if popup_kind.is_some() => {
                     if let Some(k) = &popup_kind {
                         popup::draw(p, full, k, now, &mut hits);
                     }
@@ -2116,7 +2141,7 @@ impl App {
                     }
                 }
                 // A popup on its way out has nothing left to show.
-                SizeClass::Level | SizeClass::Popup | SizeClass::Call => {}
+                SizeClass::Level | SizeClass::Popup | SizeClass::Call | SizeClass::Question | SizeClass::Choices => {}
                 SizeClass::Collapsed | SizeClass::Music => {
                     let indicators: Vec<_> = panels.iter().filter_map(|p| p.strip_indicator()).collect();
                     let widths: Vec<f32> = indicators.iter().map(|i| indicator_width(p, i, 16.0).max(16.0)).collect();
@@ -2858,13 +2883,32 @@ impl App {
                 self.on_tool(&n);
                 self.route_to_panels(&AppEvent::Tool(n));
             }
-            AppEvent::Notif(MessageNews::Looks { id, ref face, answers }) => {
+            AppEvent::Notif(MessageNews::Told { id, ok: true }) => {
+                self.route_to_panels(&e);
+                if self.popups.said(id, Self::now_ms()) && self.size.is_popup() {
+                    self.press_moves();
+                }
+            }
+            AppEvent::Notif(MessageNews::Told { id, ok: false } | MessageNews::Elsewhere { id }) => {
+                self.popups.end_message(id, Self::now_ms());
+                self.route_to_panels(&e);
+                if self.size.is_popup() {
+                    self.show_current_popup();
+                }
+            }
+            AppEvent::Notif(MessageNews::Looks { id, ref face, answers, ref buttons, .. }) => {
                 let who = crate::notifications::detail::ready(face, &self.dev);
-                self.waiting.iter_mut().for_each(|k| _ = k.dress(id, &who, answers));
-                if self.popups.dress(id, &who, answers) && self.size.is_popup() {
-                    // The same message, better known: it doesn't come in anew.
+                let asks: Vec<String> = buttons.iter().map(|b| b.label.clone()).collect();
+                self.waiting.iter_mut().for_each(|k| _ = k.dress(id, &who, answers, &asks));
+                if self.popups.dress(id, &who, answers, &asks) && self.size.is_popup() {
+                    // The same message, better known: it doesn't come in anew,
+                    // but it may need more room.
                     self.popup_shown = self.popups.current(Self::now_ms()).cloned();
-                    self.redraw();
+                    if self.popup_shown.as_ref().is_some_and(|k| k.size() != self.size) {
+                        self.show_current_popup();
+                    } else {
+                        self.redraw();
+                    }
                 }
                 self.route_to_panels(&e);
             }
@@ -2934,6 +2978,10 @@ impl App {
                 });
             }
             AppEvent::CallNotTaken(id) => {
+                // Not hung up after all: it goes on.
+                if let Some(t) = self.hung_up.take_if(|t| t.id == id && popup::calls::talks(id)) {
+                    self.set_talk(Some(t));
+                }
                 // It still rings, in its own window.
                 if self.talk.as_ref().is_some_and(|t| t.id == id && !popup::calls::talks(id)) {
                     self.set_talk(None);
@@ -2950,6 +2998,7 @@ impl App {
                 self.set_talk(Some(Talking { id, who, face, since, muted, voice: 0.0 }));
             }
             AppEvent::TalkOver(id) => {
+                self.hung_up = None;
                 if self.talk.as_ref().is_some_and(|t| t.id == id) {
                     self.set_talk(None);
                 }
@@ -3263,6 +3312,33 @@ impl App {
         self.apply_visibility();
     }
 
+    fn point_at_answer(&mut self, n: Option<usize>) {
+        if let Some(PopupKind::Notification { id, .. }) = &self.popup_shown
+            && self.popups.point(*id, n)
+        {
+            self.same_popup();
+        }
+    }
+
+    /// The popup showing looks different now, and isn't another one.
+    fn same_popup(&mut self) {
+        self.popup_shown = self.popups.current(Self::now_ms()).cloned();
+        self.redraw();
+        if let Some(until) = self.popups.deadline() {
+            unsafe {
+                SetTimer(Some(self.hwnd()), TIMER_POPUP, until.saturating_sub(Self::now_ms()).max(1) as u32, None);
+            }
+        }
+    }
+
+    /// A button of a question was clicked, or its answer has arrived.
+    fn press_moves(&mut self) {
+        self.same_popup();
+        unsafe {
+            SetTimer(Some(self.hwnd()), TIMER_PRESS, PRESS_STEP_MS, None);
+        }
+    }
+
     /// Opens the island at the message that popped up, which ends the popup.
     fn open_message(&mut self, how: NotifAction) {
         if self.show_tab(PanelId::Notifications) {
@@ -3314,7 +3390,8 @@ impl App {
             }
         }
         let message = match &self.popup_shown {
-            Some(PopupKind::Notification { id, .. }) if self.size.is_popup() => Some(*id),
+            // A question has buttons to go to, as a call has.
+            Some(PopupKind::Notification { id, buttons, .. }) if self.size.is_popup() && buttons.is_empty() => Some(*id),
             _ => None,
         };
         if (!to_click || message.is_some()) && self.dwell.update(inside, now, delay) {
@@ -3943,6 +4020,14 @@ impl App {
                  let _ = KillTimer(Some(self.hwnd()), TIMER_COLLAPSE);
              }
              self.track_leave();
+             if self.size.is_popup() {
+                 let (x, y) = self.dip_from_lparam(lparam);
+                 let on = match hit_test(&self.hits, x, y).map(|h| &h.action) {
+                     Some(Action::Notif(NotifAction::Asked(_, n))) => Some(*n),
+                     _ => None,
+                 };
+                 self.point_at_answer(on);
+             }
              if self.size == SizeClass::Expanded && !touch::from_finger() {
                  let (x, y) = self.dip_from_lparam(lparam);
                  let hover_switch_allowed = match &mut self.open_hover_guard {
@@ -4005,9 +4090,22 @@ impl App {
              self.scroll_anchor_pt = None;
              self.cancel_hover_tab();
              self.name_tab(None);
+             self.point_at_answer(None);
              self.hover.set_pointer(None);
              self.apply_hover();
              self.schedule_collapse();
+             Some(LRESULT(0))
+         }
+         WM_TIMER if wparam.0 == TIMER_PRESS => {
+             let moves = matches!(&self.popup_shown, Some(PopupKind::Notification { press, .. }) if press.moves(Self::now_ms()));
+             if !moves {
+                 unsafe {
+                     let _ = KillTimer(Some(self.hwnd()), TIMER_PRESS);
+                 }
+             }
+             if self.size.is_popup() {
+                 self.redraw();
+             }
              Some(LRESULT(0))
          }
          WM_TIMER if wparam.0 == TIMER_HOVER_TAB => {
@@ -4070,6 +4168,19 @@ impl App {
                 }
                 if self.popup_shown.as_ref().is_some_and(PopupKind::is_talk) {
                     self.expand();
+                    return Some(LRESULT(0));
+                }
+                if matches!(&self.popup_shown, Some(PopupKind::Notification { press, .. }) if press.said.is_some()) {
+                    // It has been answered, and only stays to say so.
+                    return Some(LRESULT(0));
+                }
+                if let Some(Action::Notif(a @ NotifAction::Asked(id, n))) = hit_test(&self.hits, x, y).map(|h| h.action.clone()) {
+                    let ctx = &mut Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd: self.face, dev: &self.dev };
+                    if let Some(tab) = self.panels.iter_mut().find(|p| p.id() == PanelId::Notifications) {
+                        tab.on_action(&Action::Notif(a), ctx);
+                    }
+                    self.popups.say(id, n, Self::now_ms());
+                    self.press_moves();
                     return Some(LRESULT(0));
                 }
                 if let Some(Action::Notif(a @ NotifAction::Ringing(id, n))) = hit_test(&self.hits, x, y).map(|h| h.action.clone()) {
@@ -4703,7 +4814,7 @@ mod tests {
     }
 
     fn notice(aumid: &str) -> PopupKind {
-        PopupKind::Notification { id: 7, app: "App".into(), title: "Hi".into(), aumid: aumid.into(), body: String::new(), face: None, answers: false }
+        PopupKind::Notification { id: 7, app: "App".into(), title: "Hi".into(), aumid: aumid.into(), body: String::new(), face: None, answers: false, buttons: Vec::new(), press: Default::default() }
     }
 
     #[test]

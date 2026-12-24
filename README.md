@@ -120,7 +120,8 @@ away, can too. Those two are off at first, in **Settings, Popups**.
 
 A new message shows who wrote and what. Point at it to read all of it, and write
 your answer at once. Others can see your screen? Switch **Text of
-messages** off there, and only the name shows. While Windows' Do Not Disturb is on,
+messages** off there, and only the name shows. When an app asks something, its buttons are
+right there. While Windows' Do Not Disturb is on,
 messages don't pop up; you find them in the Notifications tab.
 
 ### Music, lyrics and captions

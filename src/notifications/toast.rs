@@ -17,6 +17,8 @@ pub enum By {
     App,
     /// A link is opened.
     Link,
+    /// The app is one Windows alone can call: by its own banner.
+    Banner,
 }
 
 /// What a button of a call does, for its colour and picture.
@@ -35,6 +37,36 @@ pub struct Button {
     pub args: String,
     pub by: By,
     pub does: Does,
+    /// It stands for a choice from the app's list.
+    pub choice: Option<Choice>,
+}
+
+/// One of the choices in a list, and the button that confirms it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    /// The list's name and this choice's, as the app calls them.
+    pub list: String,
+    pub id: String,
+    /// What Windows' banner has on the button.
+    pub confirm: String,
+}
+
+/// More choices than there is room for aren't offered: one could be missing.
+pub const CHOICES_MOST: usize = 6;
+
+/// A list with a single button to confirm it is a question with an answer for
+/// each choice. None where it is anything else.
+fn choices(list: &str, all: &[(String, String)], buttons: &[Button]) -> Option<Vec<Button>> {
+    let [confirm] = buttons else { return None };
+    if confirm.by == By::Link || all.len() < 2 || all.iter().any(|(_, l)| l.is_empty() || l.starts_with("ms-resource:")) {
+        return None;
+    }
+    let of = |(id, label): &(String, String)| Button {
+        label: label.clone(),
+        choice: Some(Choice { list: list.into(), id: id.clone(), confirm: confirm.label.clone() }),
+        ..confirm.clone()
+    };
+    Some(if all.len() > CHOICES_MOST { Vec::new() } else { all.iter().map(of).collect() })
 }
 
 /// By the app's own colour for it, or else by its words: what an app tells
@@ -127,11 +159,14 @@ pub fn read(xml: &str) -> Option<Toast> {
     t.call = attr(&root, "scenario").eq_ignore_ascii_case("incomingCall") || sound.contains("looping.call");
 
     let mut line = None;
+    let mut lists: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for n in nodes(&doc, "/toast/actions/input") {
         let id = attr(&n, "id");
         if attr(&n, "type").eq_ignore_ascii_case("selection") {
             let first = || n.SelectSingleNode(&HSTRING::from("selection")).map(|s| attr(&s, "id")).unwrap_or_default();
             let chosen = Some(attr(&n, "defaultInput")).filter(|d| !d.is_empty()).unwrap_or_else(first);
+            let all = n.SelectNodes(&HSTRING::from("selection")).map(|l| l.into_iter().map(|s| (attr(&s, "id"), attr(&s, "content").trim().to_string())).collect()).unwrap_or_default();
+            lists.push((id.clone(), all));
             t.rest.push((id, chosen));
         } else if line.is_none() {
             line = Some((id, attr(&n, "placeHolderContent")));
@@ -154,7 +189,7 @@ pub fn read(xml: &str) -> Option<Toast> {
             Does::Answer | Does::AnswerVideo if label.trim().is_empty() => tr("Answer"),
             _ => label.trim(),
         };
-        let b = Button { label: label.to_string(), args, by: by(&n), does };
+        let b = Button { label: label.to_string(), args, by: by(&n), does, choice: None };
         let of = attr(&n, "hint-inputId");
         if send.is_none() && b.by == By::App && line.as_ref().is_some_and(|(id, _)| !of.is_empty() && of == *id) {
             send = Some(b);
@@ -165,6 +200,11 @@ pub fn read(xml: &str) -> Option<Toast> {
     // An app that doesn't say which button sends means the first.
     if line.is_some() && send.is_none() {
         send = t.buttons.iter().position(|b| b.by == By::App).map(|i| t.buttons.remove(i));
+    }
+    if let ([(list, all)], None) = (&lists[..], &send)
+        && let Some(b) = choices(list, all, &t.buttons)
+    {
+        t.buttons = b;
     }
     t.field = line.zip(send).map(|((id, hint), send)| Field { id, hint, send });
 
@@ -308,6 +348,22 @@ mod tests {
         assert_eq!(code_in("您的验证码是4821,请勿告诉他人").as_deref(), Some("4821"));
         assert_eq!(code_in("See you in 2027"), None, "speaks of no code");
         assert_eq!(code_in("Code of conduct: 1.2500 or $4000, +491234567"), None);
+    }
+
+    #[test]
+    fn each_choice_of_a_list_is_a_button_that_confirms_it() {
+        let ask = |options: usize, buttons: &str| {
+            let all: String = (0..options).map(|i| format!("<selection id='d{i}' content='Device {i}'/>")).collect();
+            read(&format!("<toast><visual/><actions><input id='which' type='selection' defaultInput='d0'>{all}</input>{buttons}</actions></toast>")).unwrap()
+        };
+        let ok = "<action content='OK' arguments='done'/>";
+        let t = ask(3, ok);
+        assert_eq!(t.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Device 0", "Device 1", "Device 2"]);
+        assert_eq!(t.buttons[2].choice, Some(Choice { list: "which".into(), id: "d2".into(), confirm: "OK".into() }));
+        assert_eq!(t.buttons[2].args, "done");
+        assert!(ask(CHOICES_MOST + 1, ok).buttons.is_empty(), "never only some of them");
+        let two = ask(3, "<action content='Snooze' arguments='s'/><action content='Done' arguments='d'/>");
+        assert_eq!(two.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Snooze", "Done"], "not clear what a choice alone would do");
     }
 
     #[test]

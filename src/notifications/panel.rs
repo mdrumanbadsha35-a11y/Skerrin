@@ -13,7 +13,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyStat
 
 use super::answer::{self, Found, News};
 use super::detail::{self, Copied, Detail, Going, Sender, sender};
-use super::toast::Toast;
+use super::toast::{Button, Toast};
 use super::listener::{Listener, has_package_identity};
 use super::store::{NotifItem, NotifStore, is_muted, muted_with, muted_without};
 use super::swipe::{Lift, Swipe};
@@ -85,6 +85,8 @@ pub enum NotifAction {
     Dial { video: bool },
     /// The app's own button with this number.
     Press(usize),
+    /// That button under a message that popped up: notification, number.
+    Asked(u32, usize),
     /// That button of a call: notification, number.
     Ringing(u32, usize),
     /// On the card of a call going on.
@@ -246,6 +248,8 @@ pub struct NotifPanel {
     popped: Vec<(u32, Sender)>,
     /// Calls that ring: their notification, and what their buttons say.
     ringing: Vec<(u32, Toast)>,
+    /// What the last ones ask: their buttons, and what goes with any of them.
+    asking: Vec<(u32, Vec<Button>, Vec<(String, String)>)>,
     /// Answers begun and not sent, until the app ends.
     drafts: HashMap<Sender, String>,
     /// What was just clicked, where and when: a second click opens its app.
@@ -281,6 +285,7 @@ impl NotifPanel {
             pointed: None,
             sent: Vec::new(),
             ringing: Vec::new(),
+            asking: Vec::new(),
             popped: Vec::new(),
             drafts: HashMap::new(),
             clicked: None,
@@ -310,6 +315,8 @@ impl NotifPanel {
                 body: if text { i.body.clone() } else { String::new() },
                 face: self.faces.get(&sender(i)).cloned().flatten(),
                 answers: false,
+                buttons: Vec::new(),
+                press: Default::default(),
             }));
         }
         self.popped.extend(fresh.iter().map(|i| (i.id, sender(i))));
@@ -463,7 +470,7 @@ impl NotifPanel {
         }
         self.sent.push(Sent { id, who: d.sender.clone(), app: d.app.clone(), text: Some(text.clone()), ids: d.ids() });
         d.said_ours(&text, now_unix_ms());
-        answer::press(id, d.sender.0.clone(), button, inputs, ctx.tx.clone());
+        answer::press(id, d.sender.clone(), button, inputs, ctx.tx.clone());
         true
     }
 
@@ -500,8 +507,18 @@ impl NotifPanel {
         let (_, toast) = self.ringing.remove(at);
         let (Some(i), Some(b)) = (self.store.items.iter().find(|i| i.id == id), toast.buttons.get(n)) else { return false };
         self.sent.push(Sent { id, who: sender(i), app: i.app.clone(), text: None, ids: vec![id] });
-        answer::press(id, i.aumid.clone(), b.clone(), toast.inputs(), ctx.tx.clone());
+        answer::press(id, sender(i), b.clone(), toast.inputs(), ctx.tx.clone());
         ctx.tx.send(AppEvent::CallOver(id));
+        true
+    }
+
+    /// Button `n` under the message of notification `id`.
+    fn asked(&mut self, id: u32, n: usize, ctx: &Ctx) -> bool {
+        let Some(at) = self.asking.iter().position(|(a, ..)| *a == id) else { return false };
+        let (_, buttons, inputs) = self.asking.remove(at);
+        let (Some(i), Some(b)) = (self.store.items.iter().find(|i| i.id == id), buttons.get(n)) else { return false };
+        self.sent.push(Sent { id, who: sender(i), app: i.app.clone(), text: None, ids: vec![id] });
+        answer::press(id, sender(i), b.clone(), inputs, ctx.tx.clone());
         true
     }
 
@@ -546,7 +563,7 @@ impl NotifPanel {
         let (Some(id), Some(b)) = (d.newest(), t.buttons.get(n).cloned()) else { return false };
         d.going = Going::Nothing;
         self.sent.push(Sent { id, who: d.sender.clone(), app: d.app.clone(), text: None, ids: vec![id] });
-        answer::press(id, d.sender.0.clone(), b, t.inputs(), ctx.tx.clone());
+        answer::press(id, d.sender.clone(), b, t.inputs(), ctx.tx.clone());
         true
     }
 
@@ -857,6 +874,7 @@ impl Panel for NotifPanel {
             }
             NotifAction::Dial { video } => return self.dial(video, ctx),
             NotifAction::Press(n) => return self.press(n, ctx),
+            NotifAction::Asked(id, n) => return self.asked(id, n, ctx),
             NotifAction::Ringing(id, n) => return self.pick_up(id, n, ctx),
             NotifAction::Send => return self.send(ctx),
             NotifAction::Settings => {
@@ -940,7 +958,18 @@ impl Panel for NotifPanel {
             }
             AppEvent::Notif(News::Told { id, ok }) => self.told(*id, *ok),
             AppEvent::Notif(News::Found { id, found: Some(f) }) => self.found(*id, f, ctx),
-            AppEvent::Notif(News::Looks { id, face, .. }) => {
+            AppEvent::Notif(News::Elsewhere { id }) => {
+                // It stays in the list: it hasn't been answered yet.
+                self.sent.retain(|s| s.id != *id);
+                ctx.tx.send(AppEvent::CloseIsland);
+                false
+            }
+            AppEvent::Notif(News::Looks { id, face, buttons, inputs, .. }) => {
+                if !buttons.is_empty() {
+                    self.asking.retain(|(a, ..)| a != id);
+                    self.asking.push((*id, buttons.clone(), inputs.clone()));
+                    self.asking.drain(..self.asking.len().saturating_sub(POPPED_MOST));
+                }
                 let Some(who) = self.store.items.iter().find(|i| i.id == *id).map(sender) else { return false };
                 let face = detail::ready(face, ctx.dev);
                 // A later one without a picture doesn't take it away.

@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop};
@@ -224,6 +225,20 @@ pub fn is_click_through(hwnd: HWND) -> bool {
 
 /// Lets mouse input pass through the window to whatever is underneath
 /// (closed island) or catches it again (open island).
+/// Leaves only `part` (px, from the window's corner) of the window, to be seen
+/// and clicked; None: all of it.
+pub fn set_part(hwnd: HWND, part: Option<crate::layout::RectI>) {
+    unsafe {
+        let region = part.map(|r| CreateRectRgn(r.left, r.top, r.right, r.bottom));
+        // Windows owns the region once it has taken it.
+        if SetWindowRgn(hwnd, region, false) == 0
+            && let Some(r) = region
+        {
+            let _ = DeleteObject(r.into());
+        }
+    }
+}
+
 pub fn set_click_through(hwnd: HWND, on: bool) {
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);

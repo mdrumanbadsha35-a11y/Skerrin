@@ -40,8 +40,9 @@ pub enum PopupKind {
     Reminder { what: String, when: String },
     /// `aumid`: the app it came from (empty: unknown); `id`: Windows' number
     /// for it, to open it by a click. `body` is empty when it isn't to be shown.
-    /// The face, and whether it can be answered, are known a moment later (`dress`).
-    Notification { id: u32, app: String, title: String, aumid: String, body: String, face: Option<ID2D1Bitmap1>, answers: bool },
+    /// The face, whether it can be answered, and else the buttons it asks with,
+    /// are known a moment later (`dress`).
+    Notification { id: u32, app: String, title: String, aumid: String, body: String, face: Option<ID2D1Bitmap1>, answers: bool, buttons: Vec<String>, press: Press },
     /// It starts to charge, or runs low.
     Battery { percent: u8, plugged: bool },
     /// Somebody calls: notification `id`, with the buttons (their numbers)
@@ -53,12 +54,44 @@ pub enum PopupKind {
     Note { glyph: char, title: String, detail: String },
 }
 
+/// How the buttons of a question stand. Times are on the app's clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Press {
+    /// The one pointed at.
+    pub lit: Option<usize>,
+    /// The one clicked, and when.
+    pub said: Option<(usize, u64)>,
+    /// When the app had it.
+    pub done: Option<u64>,
+}
+
+impl Press {
+    /// Whether something still moves at `now`.
+    pub fn moves(&self, now: u64) -> bool {
+        self.said.map(|s| s.1).into_iter().chain(self.done).any(|at| now.saturating_sub(at) < PRESS_MS)
+    }
+}
+
+/// How far something begun at `at` is, slowing down to its end (0 to 1).
+fn pressed_part(at: u64, now: u64) -> f32 {
+    let left = 1.0 - (now.saturating_sub(at) as f32 / PRESS_MS as f32).min(1.0);
+    1.0 - left * left * left
+}
+
+const PRESS_MS: u64 = 240;
+/// An answer is on its way this long at most, and is seen to have arrived.
+const SAYING_MS: u64 = 8000;
+const SAID_MS: u64 = 1200;
 const ERROR_MS: u64 = 5000;
 const TIMER_MS: u64 = 8000;
 const REMINDER_MS: u64 = 12_000;
 const LONG_MS: u64 = 3000;
 /// A message has more to read.
 const MESSAGE_MS: u64 = 5000;
+/// A question stays this much longer: it is read, thought about and clicked.
+const QUESTION_MORE_MS: u64 = 5000;
+/// In a row; more of them take two.
+const QUESTION_BUTTONS: usize = 3;
 /// A message being pointed at stays: it is about to be clicked. Looked at this
 /// often, and no longer than that, should the pointer only have been left there.
 const HOLD_MS: u64 = 700;
@@ -101,6 +134,8 @@ impl PopupKind {
             PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Error(_) | PopupKind::Timer { .. } | PopupKind::Reminder { .. } | PopupKind::Note { .. } => {
                 SizeClass::Popup
             },
+            PopupKind::Notification { buttons, .. } if buttons.len() > QUESTION_BUTTONS => SizeClass::Choices,
+            PopupKind::Notification { buttons, .. } if !buttons.is_empty() => SizeClass::Question,
             PopupKind::Notification { .. } | PopupKind::Call { .. } | PopupKind::Talk { .. } => SizeClass::Call,
         }
     }
@@ -129,8 +164,8 @@ impl PopupKind {
 
     /// What was found out about notification `of` since it came; whether it is
     /// this one.
-    pub fn dress(&mut self, of: u32, who: &Option<ID2D1Bitmap1>, can_answer: bool) -> bool {
-        let PopupKind::Notification { id, face, answers, .. } = self else { return false };
+    pub fn dress(&mut self, of: u32, who: &Option<ID2D1Bitmap1>, can_answer: bool, asks: &[String]) -> bool {
+        let PopupKind::Notification { id, face, answers, buttons, .. } = self else { return false };
         if *id != of {
             return false;
         }
@@ -138,6 +173,7 @@ impl PopupKind {
             face.clone_from(who);
         }
         *answers = can_answer;
+        *buttons = asks.iter().take(crate::notifications::toast::CHOICES_MOST).cloned().collect();
         true
     }
 
@@ -217,9 +253,51 @@ impl PopupQueue {
     }
 
     /// See `PopupKind::dress`; whether it is the one showing.
-    pub fn dress(&mut self, of: u32, who: &Option<ID2D1Bitmap1>, can_answer: bool) -> bool {
-        self.waiting.iter_mut().for_each(|(k, _)| _ = k.dress(of, who, can_answer));
-        self.showing.as_mut().is_some_and(|(k, _)| k.dress(of, who, can_answer))
+    pub fn dress(&mut self, of: u32, who: &Option<ID2D1Bitmap1>, can_answer: bool, asks: &[String]) -> bool {
+        let more = if asks.is_empty() { 0 } else { QUESTION_MORE_MS };
+        let dress = |(k, ms): &mut (PopupKind, u64)| {
+            let is = k.dress(of, who, can_answer, asks);
+            *ms += if is { more } else { 0 };
+            is
+        };
+        self.waiting.iter_mut().for_each(|w| _ = dress(w));
+        self.showing.as_mut().is_some_and(dress)
+    }
+
+    fn question(&mut self, notification: u32) -> Option<(&mut Press, &mut u64)> {
+        match &mut self.showing {
+            Some((PopupKind::Notification { id, press, buttons, .. }, until)) if *id == notification && !buttons.is_empty() => Some((press, until)),
+            _ => None,
+        }
+    }
+
+    /// The pointer is on button `n` of the question showing, or on none. True:
+    /// that is new.
+    pub fn point(&mut self, notification: u32, n: Option<usize>) -> bool {
+        self.question(notification).is_some_and(|(p, _)| std::mem::replace(&mut p.lit, n) != n)
+    }
+
+    /// Button `n` was clicked: it stays to be seen. False: one was before.
+    pub fn say(&mut self, notification: u32, n: usize, now_ms: u64) -> bool {
+        let Some((p, until)) = self.question(notification).filter(|(p, _)| p.said.is_none()) else { return false };
+        p.said = Some((n, now_ms));
+        *until = now_ms + SAYING_MS;
+        true
+    }
+
+    /// The app has the answer. False: that isn't on show.
+    pub fn said(&mut self, notification: u32, now_ms: u64) -> bool {
+        let Some((p, until)) = self.question(notification).filter(|(p, _)| p.said.is_some()) else { return false };
+        p.done = Some(now_ms);
+        *until = now_ms + SAID_MS;
+        true
+    }
+
+    /// The message `notification` has been dealt with.
+    pub fn end_message(&mut self, notification: u32, now_ms: u64) {
+        if matches!(&self.showing, Some((PopupKind::Notification { id, .. }, _)) if *id == notification) {
+            self.showing = self.waiting.pop_front().map(|(k, d)| (k, now_ms + d));
+        }
     }
 
     /// The call of `notification` no longer rings.
@@ -454,10 +532,86 @@ fn draw_call(p: &mut Painter, r: RectF, k: &PopupKind, hits: &mut Vec<HitRegion>
 const GLYPH_REPLY: char = '\u{E97A}';
 const REPLY_SIZE: f32 = 32.0;
 
-/// Somebody writes: who, in which app, and up to two lines of what.
-fn draw_message(p: &mut Painter, r: RectF, k: &PopupKind) {
-    let PopupKind::Notification { app, aumid, face, answers, .. } = k else { return };
+const QUESTION_ROW: f32 = 38.0;
+
+fn question_rows(n: usize) -> usize {
+    n.div_ceil(QUESTION_BUTTONS)
+}
+
+/// Where the `n` buttons of a question are, in the lower part of `r`: in one
+/// row or two, the first never the shorter.
+fn question_buttons(r: RectF, n: usize) -> Vec<RectF> {
+    let (side, gap, h) = (16.0, 8.0, 30.0);
+    let rows = question_rows(n);
+    let first = n.div_ceil(rows.max(1));
+    (0..n)
+        .map(|i| {
+            let (row, at, of) = if i < first { (0, i, first) } else { (1, i - first, n - first) };
+            let w = (r.w - 2.0 * side - gap * (of - 1) as f32) / of as f32;
+            RectF { x: r.x + side + at as f32 * (w + gap), y: r.y + r.h - 12.0 - h - (rows - 1 - row) as f32 * QUESTION_ROW, w, h }
+        })
+        .collect()
+}
+
+const GLYPH_TICK: char = '\u{E73E}';
+
+/// Clicked, a button fills with colour and the others step back; once the app
+/// has the answer it gets a tick.
+fn draw_question_button(p: &mut Painter, b: RectF, label: &str, n: usize, press: &Press, now: u64) {
     let theme = p.theme.clone();
+    let faint = |a: f32| Rgba(theme.text.0, theme.text.1, theme.text.2, a as u8);
+    let word = TextStyle { size: 12.0, weight: 600, color: theme.text, align: Align::Center, ..TextStyle::default() };
+    let round = b.h / 2.0;
+    let Some((said, at)) = press.said else {
+        let lit = press.lit == Some(n);
+        p.round_rect(b, round, faint(if lit { 58.0 } else { 28.0 }));
+        return p.text(label, RectF { x: b.x + 10.0, w: b.w - 20.0, ..b }, &word);
+    };
+    let part = pressed_part(at, now);
+    if said != n {
+        p.round_rect(b, round, faint(28.0 - 14.0 * part));
+        let color = Rgba(theme.text.0, theme.text.1, theme.text.2, (f32::from(theme.text.3) * (1.0 - 0.62 * part)) as u8);
+        return p.text(label, RectF { x: b.x + 10.0, w: b.w - 20.0, ..b }, &TextStyle { color, ..word });
+    }
+    // It gives way a little at first, and is itself again at the end.
+    let dip = 1.0 - 0.05 * (part * std::f32::consts::PI).sin();
+    let back = p.push_scale(b.x + b.w / 2.0, b.y + round, dip);
+    p.round_rect(b, round, faint(58.0));
+    p.push_clip(b);
+    let w = b.h + (b.w - b.h) * part;
+    p.round_rect(RectF { x: b.x + (b.w - w) / 2.0, w, ..b }, round, Rgba(theme.accent.0, theme.accent.1, theme.accent.2, (255.0 * part) as u8));
+    p.pop_clip();
+    let accent = 0.299 * f32::from(theme.accent.0) + 0.587 * f32::from(theme.accent.1) + 0.114 * f32::from(theme.accent.2);
+    let ink = if accent > 140.0 { Rgba(0x10, 0x10, 0x12, 0xFF) } else { Rgba(0xFF, 0xFF, 0xFF, 0xFF) };
+    let color = if part > 0.5 { ink } else { theme.text };
+    let tick = press.done.map_or(0.0, |d| pressed_part(d, now));
+    // The tick makes room for itself before the words.
+    let room = 18.0 * tick;
+    // Long words get a little smaller, so that they keep their end.
+    let most = b.w - 16.0 - room;
+    let whole = p.text_width(label, &word).ceil() + 1.0;
+    let word = TextStyle { size: word.size * (most / whole).clamp(0.85, 1.0), ..word };
+    let text_w = (p.text_width(label, &word).ceil() + 1.0).min(most);
+    let x = b.x + (b.w - text_w - room) / 2.0;
+    if tick > 0.0 {
+        p.icon_smooth(GLYPH_TICK, RectF { x, w: 14.0, ..b }, 12.5 * (0.4 + 0.6 * tick), Rgba(ink.0, ink.1, ink.2, (255.0 * tick) as u8));
+    }
+    p.text(label, RectF { x: x + room, w: text_w + 1.0, ..b }, &TextStyle { color, align: Align::Left, ..word });
+    p.pop_transform(back);
+}
+
+/// Somebody writes: who, in which app, and up to two lines of what; or an app
+/// asks, with its buttons below.
+fn draw_message(p: &mut Painter, r: RectF, k: &PopupKind, now: u64, hits: &mut Vec<HitRegion>) {
+    let PopupKind::Notification { id, app, aumid, face, answers, buttons, press, .. } = k else { return };
+    let theme = p.theme.clone();
+    for (n, (b, label)) in question_buttons(r, buttons.len()).into_iter().zip(buttons).enumerate() {
+        draw_question_button(p, b, label, n, press, now);
+        if press.said.is_none() {
+            hits.push(HitRegion { rect: b, action: Action::Notif(NotifAction::Asked(*id, n)), drag: false });
+        }
+    }
+    let r = if buttons.is_empty() { r } else { RectF { h: r.h - 4.0 - question_rows(buttons.len()) as f32 * QUESTION_ROW, ..r } };
     let c = popup_content(k);
     let pic = draw_who(p, r, face, aumid, (c.glyph, theme.accent));
     let x = pic.x + pic.w + 12.0;
@@ -495,7 +649,7 @@ pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind, now: u64, hits: &mut Vec<H
         return draw_call(p, r, k, hits);
     }
     if matches!(k, PopupKind::Notification { .. }) {
-        return draw_message(p, r, k);
+        return draw_message(p, r, k, now, hits);
     }
     let c = popup_content(k);
     if k.size() == SizeClass::Level {
@@ -643,7 +797,7 @@ mod tests {
     }
 
     fn message(id: u32, title: &str, body: &str) -> PopupKind {
-        PopupKind::Notification { id, app: "Chat".into(), title: title.into(), aumid: String::new(), body: body.into(), face: None, answers: false }
+        PopupKind::Notification { id, app: "Chat".into(), title: title.into(), aumid: String::new(), body: body.into(), face: None, answers: false, buttons: Vec::new(), press: Press::default() }
     }
 
     #[test]
@@ -662,13 +816,86 @@ mod tests {
         let answers = |k: Option<&PopupKind>| matches!(k, Some(PopupKind::Notification { answers: true, .. }));
         let mut q = PopupQueue::default();
         q.push(message(1, "Anna", "Lunch?"), 0, 1000);
-        assert!(!q.dress(2, &None, true) && !answers(q.current(1)), "another one");
-        assert!(q.dress(1, &None, true) && answers(q.current(2)));
+        assert!(!q.dress(2, &None, true, &[]) && !answers(q.current(1)), "another one");
+        assert!(q.dress(1, &None, true, &[]) && answers(q.current(2)));
         let mut q = PopupQueue::default();
         q.push(PopupKind::Caps(true), 0, 1000);
         q.push(message(1, "Anna", "Lunch?"), 0, 1000);
-        assert!(!q.dress(1, &None, true), "not the one that shows");
+        assert!(!q.dress(1, &None, true, &[]), "not the one that shows");
         assert!(answers(q.current(1001)));
+    }
+
+    #[test]
+    fn a_question_has_room_for_its_buttons_and_stays_longer() {
+        let mut q = PopupQueue::default();
+        q.push(message(1, "Sound", "Which device did you plug in?"), 0, 1000);
+        assert_eq!(q.current(1).map(PopupKind::size), Some(SizeClass::Call));
+        assert!(q.dress(1, &None, false, &["Headphones".into(), "Headset".into(), "Line".into(), "None".into()]));
+        assert!(matches!(q.current(2), Some(PopupKind::Notification { buttons, .. }) if buttons.len() == 4), "all of the choices");
+        assert_eq!(q.current(MESSAGE_MS + 1).map(PopupKind::size), Some(SizeClass::Choices));
+        q.end_message(2, 10);
+        assert!(q.current(11).is_some(), "another one was answered");
+        q.end_message(1, 12);
+        assert_eq!(q.current(13), None);
+        let r = RectF { x: 0.0, y: 0.0, w: 400.0, h: 114.0 };
+        let b = question_buttons(r, 3);
+        assert!(b.windows(2).all(|w| w[0].x + w[0].w < w[1].x) && b.iter().all(|b| b.y > 68.0 && b.y + b.h < r.h && b.x + b.w < r.w));
+    }
+
+    #[test]
+    fn a_click_is_seen_until_the_app_has_the_answer_and_a_moment_longer() {
+        let mut q = PopupQueue::default();
+        q.push(message(1, "Sound", "Which device?"), 0, 1000);
+        assert!(!q.say(1, 0, 5), "it asks nothing yet");
+        q.dress(1, &None, false, &["Headphones".into(), "Headset".into()]);
+        assert!(q.point(1, Some(1)) && !q.point(1, Some(1)) && !q.point(2, None));
+        assert!(!q.said(1, 9_000), "nothing was clicked");
+        assert!(q.say(1, 1, 9_000) && !q.say(1, 0, 9_100), "one answer is enough");
+        assert!(q.current(16_000).is_some(), "still on its way");
+        assert!(q.said(1, 16_000) && q.current(16_000 + SAID_MS - 1).is_some());
+        assert_eq!(q.current(16_000 + SAID_MS), None);
+        let p = Press { said: Some((1, 100)), ..Press::default() };
+        assert!(p.moves(150) && !p.moves(600));
+        let p = Press { done: Some(1000), ..p };
+        assert!(p.moves(1100) && !p.moves(1000 + PRESS_MS));
+    }
+
+    #[test]
+    #[ignore = "pictures to look at"]
+    fn picture_a_question_answered() {
+        let mut k = message(1, "Which device did you plug in?", "");
+        let asks = ["Line In", "Mic In", "Headphones", "Speaker Out", "Headset (with microphone)"].map(String::from);
+        k.dress(1, &None, false, &asks);
+        for (name, at, lit, said, done) in [("0-lit", 0, Some(2), None, None), ("1-060", 60, None, Some((2, 0)), None), ("2-120", 120, None, Some((2, 0)), None), ("3-sent", 900, None, Some((2, 0)), None), ("4-tick", 1100, None, Some((2, 0)), Some(1000)), ("5-done", 2000, None, Some((2, 0)), Some(1000)), ("6-wide", 2000, None, Some((4, 0)), Some(1000))] {
+            if let PopupKind::Notification { press, .. } = &mut k {
+                *press = Press { lit, said, done };
+            }
+            crate::ui::painter::shot::take(&format!("said-{name}"), 400, 152, |p| draw(p, RectF { x: 0.0, y: 0.0, w: 400.0, h: 152.0 }, &k, at, &mut Vec::new()));
+        }
+    }
+
+    #[test]
+    fn many_choices_stand_in_two_rows_that_never_touch() {
+        let r = RectF { x: 0.0, y: 0.0, w: 400.0, h: 152.0 };
+        for n in 4..=crate::notifications::toast::CHOICES_MOST {
+            let b = question_buttons(r, n);
+            assert_eq!(b.len(), n);
+            for (i, a) in b.iter().enumerate() {
+                assert!(a.y >= 70.0 && a.y + a.h < r.h && a.x >= 16.0 && a.x + a.w <= 384.1, "{n} {a:?}");
+                assert!(b[i + 1..].iter().all(|c| c.x >= a.x + a.w || c.y >= a.y + a.h), "{n}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "a picture to look at"]
+    fn picture_a_question() {
+        for (name, asks) in [("four", vec!["Headphone", "Headset", "Speaker Out", "Mic In"]), ("five", vec!["Headphone", "Headset", "Line Out", "Speaker Out", "Mic In"]), ("two", vec!["Yes", "No"]), ("three", vec!["Headphones", "Headset with microphone", "Cancel"])] {
+            let mut k = message(1, "You just plugged a device into the audio jack", "Which device did you plug in?");
+            k.dress(1, &None, false, &asks.into_iter().map(String::from).collect::<Vec<_>>());
+            let h = if k.size() == SizeClass::Choices { 152 } else { 114 };
+            crate::ui::painter::shot::take(&format!("question-{name}"), 400, h, |p| draw(p, RectF { x: 0.0, y: 0.0, w: 400.0, h: h as f32 }, &k, 0, &mut Vec::new()));
+        }
     }
 
     #[test]
@@ -679,7 +906,7 @@ mod tests {
             let mut k = message(1, title, body);
             crate::ui::painter::shot::take(&format!("message-{name}"), 400, 72, |p| {
                 let who = (name == "chat" || name == "hidden").then(|| crate::ui::painter::shot::landscape(p, 88, 88, 1));
-                k.dress(1, &who, answers);
+                k.dress(1, &who, answers, &[]);
                 draw(p, RectF { x: 0.0, y: 0.0, w: 400.0, h: 72.0 }, &k, 0, &mut Vec::new());
             });
         }

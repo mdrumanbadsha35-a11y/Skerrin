@@ -17,6 +17,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_
 use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::UI::Notifications::{INotificationActivationCallback, NOTIFICATION_USER_INPUT_DATA};
 use windows::Win32::UI::Shell::PropertiesSystem::{GPS_DEFAULT, IPropertyStore, SHGetPropertyStoreFromParsingName};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_LWIN;
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::{GUID, HSTRING, PCSTR, PCWSTR, s, w};
 
@@ -48,8 +49,12 @@ pub struct Found {
 #[derive(Debug)]
 pub enum News {
     Found { id: u32, found: Option<Box<Found>> },
-    /// Who it is from, and whether it can be answered.
-    Looks { id: u32, face: Option<Pixels>, answers: bool },
+    /// Who it is from, whether it can be answered, and else what it asks: its
+    /// buttons, and what any of them gives the app.
+    Looks { id: u32, face: Option<Pixels>, answers: bool, buttons: Vec<Button>, inputs: Vec<(String, String)> },
+    /// Only Windows could pass the button on, and its banner has gone: its
+    /// notification centre was opened, where the button still is.
+    Elsewhere { id: u32 },
     /// Somebody calls: notification `id` rings.
     Rings { id: u32, found: Box<Found> },
     /// The app took the answer or button of notification `id`, or didn't.
@@ -66,8 +71,10 @@ pub fn look(id: u32, aumid: String, tx: EventSender) {
 
 fn tell_looks(id: u32, aumid: &str, toast: &Toast, tx: &EventSender) {
     let face = toast.face.as_deref().and_then(|s| picture(s, aumid, FACE_PX)).map(whole);
-    let answers = toast.field.is_some() && receiver(aumid).is_some();
-    tx.send(AppEvent::Notif(News::Looks { id, face, answers }));
+    let toast = reachable(toast.clone(), aumid);
+    let answers = toast.field.is_some();
+    let buttons = if answers { Vec::new() } else { toast.buttons.clone() };
+    tx.send(AppEvent::Notif(News::Looks { id, face, answers, buttons, inputs: toast.inputs() }));
 }
 
 /// Finds the pictures of who wrote these (number, app), which have been there
@@ -87,7 +94,11 @@ pub fn look_at_senders(all: Vec<(u32, String)>, tx: EventSender) {
 pub fn listen_for_calls(new: Vec<(u32, String)>, tx: EventSender) {
     crate::net::spawn("notification", move || {
         for (id, aumid) in new {
-            match read(id, &aumid) {
+            let toast = read(id, &aumid);
+            if toast.as_ref().is_some_and(|t| !t.buttons.is_empty()) {
+                crate::popups::banners::came();
+            }
+            match toast {
                 Some(toast) if toast.call => tx.send(AppEvent::Notif(News::Rings { id, found: Box::new(with_pictures(toast, &aumid)) })),
                 Some(toast) => tell_looks(id, &aumid, &toast, &tx),
                 None => {}
@@ -96,22 +107,40 @@ pub fn listen_for_calls(new: Vec<(u32, String)>, tx: EventSender) {
     });
 }
 
-fn with_pictures(mut toast: Toast, aumid: &str) -> Found {
-    // Buttons nobody would answer aren't shown.
-    if receiver(aumid).is_none() {
+/// An app that names nothing to call takes no words from us. Its buttons work
+/// where Windows shows them.
+fn reachable(mut toast: Toast, aumid: &str) -> Toast {
+    let by_app = toast.field.is_some() || toast.buttons.iter().any(|b| b.by == By::App);
+    if by_app && receiver(aumid).is_none() {
         toast.field = None;
-        toast.buttons.retain(|b| b.by == By::Link);
+        toast.buttons.iter_mut().filter(|b| b.by == By::App).for_each(|b| b.by = By::Banner);
     }
+    toast
+}
+
+fn with_pictures(toast: Toast, aumid: &str) -> Found {
+    let toast = reachable(toast, aumid);
     let load = |src: &Option<String>, px| src.as_deref().and_then(|s| picture(s, aumid, px));
     let (face, picture) = (load(&toast.face, FACE_PX).map(whole), load(&toast.picture, PICTURE_PX));
     Found { toast, face, picture }
 }
 
 /// Presses `button` with these inputs, as on Windows' own banner.
-pub fn press(id: u32, aumid: String, button: Button, inputs: Vec<(String, String)>, tx: EventSender) {
+/// `title`: the notification's.
+pub fn press(id: u32, (aumid, title): (String, String), button: Button, mut inputs: Vec<(String, String)>, tx: EventSender) {
     let_come_forward();
+    if let Some(c) = &button.choice {
+        inputs.iter_mut().filter(|(list, _)| *list == c.list).for_each(|(_, chosen)| chosen.clone_from(&c.id));
+    }
     crate::net::spawn("notification", move || {
-        let ok = tell(&aumid, button.by, &button.args, &inputs);
+        // The button on the banner, and what is to be picked from its list first.
+        let (label, pick) = button.choice.as_ref().map_or((&button.label, None), |c| (&c.confirm, Some(button.label.as_str())));
+        if button.by == By::Banner && !crate::popups::banners::press(&title, label, pick) {
+            // Win+N, where it can still be answered.
+            crate::controls::system::send_keys(&[VK_LWIN.0, u16::from(b'N')]);
+            return tx.send(AppEvent::Notif(News::Elsewhere { id }));
+        }
+        let ok = button.by == By::Banner || tell(&aumid, button.by, &button.args, &inputs);
         tx.send(AppEvent::Notif(News::Told { id, ok }));
     });
 }
@@ -151,7 +180,7 @@ fn tell(aumid: &str, by: By, args: &str, inputs: &[(String, String)]) -> bool {
             crate::controls::system::open(args);
             true
         }
-        By::Link => false,
+        By::Link | By::Banner => false,
         By::App => receiver(aumid).is_some_and(|class| match call(class, aumid, args, inputs) {
             Ok(()) => true,
             Err(e) => {

@@ -55,7 +55,7 @@ const BUBBLE_SHARE: f32 = 0.8;
 const BUBBLE_PAD: (f32, f32) = (11.0, 6.0);
 const PICTURE_H: f32 = 110.0;
 /// The app's buttons beside our own.
-const BUTTONS_MOST: usize = 3;
+const BUTTONS_MOST: usize = super::toast::CHOICES_MOST;
 const COPIED_MS: u64 = 1500;
 
 const GLYPH_BACK: char = '\u{E72B}';
