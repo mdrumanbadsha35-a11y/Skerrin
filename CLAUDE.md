@@ -72,16 +72,25 @@ What a tab keeps goes through `kept.rs`: a JSON file written whole or not at
 all, and put aside as `.bad` when it can't be read. Text is typed into a
 `Field` (one line) or a `TextBox` (several, with selection and undo).
 
-**Changing tabs.** The page has two surfaces (`panel`, `panel_back` in
+**Changing tabs.** Pointing at a tab opens it (`HOVER_TAB_MS`), and shows its name
+under it for a moment (`name_tab`, `IslandVisual::set_tip`): there is no room for
+names in the row. The page has two surfaces (`panel`, `panel_back` in
 `render/island.rs`). `turn_panel` swaps them before the new tab is drawn, so the
 old page can leave while the new one comes in. A tab that fills the island isn't
 on them.
 
-**Popups.** Messages (`SizeClass::Popup`) unfold and fold away at half the open
+**Popups.** Messages (`SizeClass::Popup` and `Call`) unfold and fold away at half the open
 island's speed (`MESSAGE_EASE` in `app.rs`), with their words coming down and
 going up; levels such as the volume stay quick. The Search tab closes at that
 speed too, and Start's window never takes less than `start_exit_ms`: closed by a
 key, both were gone before the eye saw them go.
+A new message shows who wrote and what (`draw_message`); their picture and whether
+it can be answered are only in Windows' own store and come a moment later
+(`News::Looks`, `PopupKind::dress`), which must not make the popup come in anew.
+While Windows' Do Not Disturb is on, messages are listed and counted but don't pop
+up (`windows_settings::quiet`); calls and Islet's own reminders do.
+The battery's popup (`popups/battery.rs`) is said on plugging in and once each at 20
+and 10 per cent. It is on at first: sleep and wake don't change it by themselves.
 
 **Music** (`music/`). Everything comes from Windows' media controls, so a
 browser's tab is a player like any other; there is nothing special for YouTube.
@@ -189,6 +198,11 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
   first), `units.rs`, and the files from Windows' index. Enter sends the words to
   the web only once nothing here is known to answer. A power switch is found by
   its name, never by a slip, and asks once more like its button.
+- **Right-clicking an app or a file** in Start or the island's Search
+  (`appmenu.rs`): one menu for both, drawn within their own window, as Start closes
+  when it loses the keyboard. It offers only what can be done: a Store app has no
+  file location, and runs as administrator only when it is a desktop program inside.
+  Pinning is the dock's (`toggle_pin_entry`, `AppEvent::TogglePin`).
 - **Jump Lists** (`jumplist.rs`): read on demand when an app is right-clicked,
   capped in file size (2 MB) and time (120 ms). Recent and Frequent items come
   from `IApplicationDocumentLists` where Windows provides them; tasks, custom
@@ -387,6 +401,9 @@ it.
   forbid it.
 - **Also declined:** progress bars on dock icons (#13), an app drawer, one switch to hide all Windows banners (#24), and anything
   built on undocumented Windows parts that break with updates.
+- **The list of notifications** has one card for each sender (an app and the title it
+  gave), low enough that three fit; closing a card closes all of theirs. The rest of
+  a long message is a click away.
 - **Notifications in full** (`notifications/detail.rs`): a click fills the island
   with one and all others of its sender, a second click within Windows'
   double-click time opens the app. The first click opens at once, so the second
@@ -406,10 +423,12 @@ it.
   ring) gets a banner of its own with the app's buttons. It goes when Windows
   takes the notification away. While it
   shows, the pointer doesn't open the island: the click would land on a tab that has
-  come under it. A message that is pointed at opens in full (`NotifAction::Peek`), but
-  doesn't take the keyboard: what is typed elsewhere would go to somebody. A click
-  within `MEANT_MS` of that was meant for the small message and presses nothing, as the
-  button to call may be under it. Not when the pointer was there before it came: then
+  come under it. A message that is pointed at opens in full (`NotifAction::Peek`), and
+  its line has the keyboard (the owner asked for that in December 2026), but only when
+  there is something to answer, and not within `TYPING_MS` of a key pressed: the rest
+  of a sentence written elsewhere would go to somebody. A click
+  within `MEANT_MS` of that was meant for the small message: it puts the cursor in the
+  line to answer and presses nothing, as the button to call may be under it. Not when the pointer was there before it came: then
   the message only stays longer (`PopupQueue::hold`).
 - **WhatsApp's calls** (`popups/calls.rs`) ring in a window of its own, without
   a notification. The one exception to not driving other apps' windows, which

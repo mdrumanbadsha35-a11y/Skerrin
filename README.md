@@ -113,10 +113,15 @@ clock. Every tab can be switched on or off there.
 
 ### Popups
 
-Volume, brightness, microphone, Caps Lock, Bluetooth devices, reminders and new
-notifications show in the island for a moment. A Wi-Fi network joined or left,
-and a Bluetooth device going away, can too. Those two are off at first, in
-**Settings, Popups**.
+Volume, brightness, microphone, Caps Lock, Bluetooth devices, the battery (when it
+starts to charge, at 20% and at 10%), reminders and new notifications show in the
+island for a moment. A Wi-Fi network joined or left, and a Bluetooth device going
+away, can too. Those two are off at first, in **Settings, Popups**.
+
+A new message shows who wrote and what. Point at it to read all of it, and write
+your answer at once. Others can see your screen? Switch **Text of
+messages** off there, and only the name shows. While Windows' Do Not Disturb is on,
+messages don't pop up; you find them in the Notifications tab.
 
 ### Music, lyrics and captions
 
@@ -270,6 +275,9 @@ goes from one kind to the next. Typing mistakes and missing accents don't matter
 and what you opened before for the same letters comes first. It also works out
 sums ("12*7") and measures ("10 km in miles"). Ctrl+Enter starts an app as
 administrator, or shows a file in its folder.
+
+**Right-clicking** an app, here or in the island's Search, offers to run it as
+administrator, open its file location, and pin it to the dock or take it off.
 
 ## File preview
 

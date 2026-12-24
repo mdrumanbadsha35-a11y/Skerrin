@@ -12,7 +12,7 @@ PC.
 | What | What for | Kept |
 |---|---|---|
 | What you copy | the clipboard history | at most 200 items unless you choose another number, until you delete them |
-| Your notifications, if Windows gives it access | to show them in the island. For one you open there, also its buttons and pictures, and for a new one whether it is a call, from the file Windows keeps notifications in | not saved |
+| Your notifications, if Windows gives it access | to show them in the island. For one you open there, also its buttons and pictures, for those listed the picture of who sent it, and for a new one whether it is a call or can be answered, from the file Windows keeps notifications in | not saved |
 | Who calls and their picture, from WhatsApp's window during a call, and where their name stands above the chat when you call from here (never the messages) | to show the call in the island, with buttons to answer or hang up | not saved |
 | How loud WhatsApp plays during a call (a number, never the sound) | to move the bars with the other one's voice | not saved |
 | An answer you write to a notification | handed to the app the notification is from, which sends it as it always does | not saved |
