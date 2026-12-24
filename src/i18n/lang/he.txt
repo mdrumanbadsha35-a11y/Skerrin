@@ -729,8 +729,6 @@ Mirror on both screens	שכפל בשני המסכים
 No matching apps	אין אפליקציות מתאימות
 Plugged in	מחובר לחשמל
 Primary display	צג ראשי
-Search apps	חפש אפליקציות
-Search results	תוצאות חיפוש
 Shut down	כיבוי
 Sign out	יציאה מהחשבון
 Sleep	שינה
@@ -751,3 +749,17 @@ Sending…	שולח…
 Sent	נשלח
 Write a reply	כתיבת תשובה
 {} didn't respond	אין תגובה מ-{}
+Incoming call	שיחה נכנסת
+Answer	מענה
+Decline	דחייה
+Apps	אפליקציות
+Best match	ההתאמה הטובה ביותר
+Copy path	העתקת הנתיב
+Nothing found	לא נמצא דבר
+Often used	בשימוש תכוף
+Power	הפעלה וכיבוי
+Remove from list	הסרה מהרשימה
+Run as administrator	הפעלה כמנהל מערכת
+Search apps, settings and files	חיפוש אפליקציות, הגדרות וקבצים
+Show in folder	הצגה בתיקייה
+Web	אינטרנט

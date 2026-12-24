@@ -4,6 +4,8 @@
 use windows::Data::Xml::Dom::{IXmlNode, XmlDocument};
 use windows::core::HSTRING;
 
+use crate::i18n::tr;
+
 /// Longer ones are no notification (Windows takes 5 KB from an app).
 const MOST_CHARS: usize = 64 * 1024;
 
@@ -17,11 +19,36 @@ pub enum By {
     Link,
 }
 
+/// What a button of a call does, for its colour and picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Does {
+    #[default]
+    Other,
+    Answer,
+    AnswerVideo,
+    Decline,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Button {
     pub label: String,
     pub args: String,
     pub by: By,
+    pub does: Does,
+}
+
+/// By the app's own colour for it, or else by its words: what an app tells
+/// itself is English in every language.
+pub fn does(style: &str, args: &str, label: &str) -> Does {
+    let words = format!("{args} {label}").to_lowercase();
+    let has = |list: &[&str]| list.iter().any(|w| words.contains(w));
+    if style.eq_ignore_ascii_case("Critical") || (style.is_empty() && has(&["decline", "reject", "hangup", "hang up", "hang_up", "ignore", "refuse", "dismiss"])) {
+        Does::Decline
+    } else if style.eq_ignore_ascii_case("Success") || has(&["accept", "answer", "join"]) {
+        if has(&["video"]) { Does::AnswerVideo } else { Does::Answer }
+    } else {
+        Does::Other
+    }
 }
 
 /// A line to write an answer in.
@@ -36,6 +63,8 @@ pub struct Field {
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Toast {
+    /// Somebody calls: it rings until it is answered.
+    pub call: bool,
     /// What a click on the notification itself tells the app.
     pub launch: String,
     pub by: By,
@@ -94,6 +123,9 @@ pub fn read(xml: &str) -> Option<Toast> {
     let root = nodes(&doc, "/toast").into_iter().next()?;
     let mut t = Toast { launch: attr(&root, "launch"), by: by(&root), ..Toast::default() };
 
+    let sound = nodes(&doc, "/toast/audio").first().map(|n| attr(n, "src").to_ascii_lowercase()).unwrap_or_default();
+    t.call = attr(&root, "scenario").eq_ignore_ascii_case("incomingCall") || sound.contains("looping.call");
+
     let mut line = None;
     for n in nodes(&doc, "/toast/actions/input") {
         let id = attr(&n, "id");
@@ -115,7 +147,14 @@ pub fn read(xml: &str) -> Option<Toast> {
             continue;
         }
         let label = Some(attr(&n, "content")).filter(|c| !c.trim().is_empty()).unwrap_or_else(|| attr(&n, "hint-toolTip"));
-        let b = Button { label: label.trim().to_string(), args: attr(&n, "arguments"), by: by(&n) };
+        let args = attr(&n, "arguments");
+        let does = if t.call { does(&attr(&n, "hint-buttonStyle"), &args, &label) } else { Does::Other };
+        let label = match does {
+            Does::Decline if label.trim().is_empty() => tr("Decline"),
+            Does::Answer | Does::AnswerVideo if label.trim().is_empty() => tr("Answer"),
+            _ => label.trim(),
+        };
+        let b = Button { label: label.to_string(), args, by: by(&n), does };
         let of = attr(&n, "hint-inputId");
         if send.is_none() && b.by == By::App && line.as_ref().is_some_and(|(id, _)| !of.is_empty() && of == *id) {
             send = Some(b);
@@ -193,6 +232,16 @@ pub fn host(url: &str) -> Option<&str> {
     (host.contains('.') && !host.contains(char::is_control)).then_some(host)
 }
 
+pub const WHATSAPP: &str = "5319275A.WhatsAppDesktop_";
+
+/// Whether a WhatsApp notification is from one person, who could be called back,
+/// read from what a click on it would tell the app. Not so for a group.
+pub fn from_a_person(launch: &str) -> bool {
+    let Some(tag) = launch.split('&').find_map(|p| p.strip_prefix("tag=")) else { return false };
+    let id = crate::taskbar::jumplist::percent_decode(tag);
+    id.split_once('@').is_some_and(|(number, kind)| (5..=20).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit()) && matches!(kind, "lid" | "c.us" | "s.whatsapp.net"))
+}
+
 /// Whether an app's link may be opened: a page or another app's, never a file
 /// or a place in Windows' shell.
 pub fn may_open(link: &str) -> bool {
@@ -218,6 +267,21 @@ mod tests {
         assert_eq!(inputs, [("words".into(), "At one".into()), ("when".into(), "15".into())]);
         assert_eq!(t.buttons.iter().map(|b| (b.label.as_str(), b.by)).collect::<Vec<_>>(), [("Like", By::App), ("Page", By::Link)], "not Windows' own");
         assert_eq!((t.face.as_deref(), t.picture.as_deref()), (Some(r"C:\Pictures\anna.png"), Some(r"C:\Pictures\menu.png")));
+    }
+
+    #[test]
+    fn a_call_is_known_and_so_is_what_its_buttons_do() {
+        let call = |how: &str, actions: &str| read(&format!("<toast {how}><visual/><actions>{actions}</actions></toast>")).unwrap();
+        let t = call(
+            "scenario='incomingCall'",
+            "<action content='Rechazar' arguments='call=7&amp;do=decline'/><action content='' arguments='acceptVideo'/><action content='Antworten' arguments='x' hint-buttonStyle='Success'/><action content='Nachricht' arguments='text'/>",
+        );
+        assert!(t.call);
+        assert_eq!(t.buttons.iter().map(|b| b.does).collect::<Vec<_>>(), [Does::Decline, Does::AnswerVideo, Does::Answer, Does::Other]);
+        assert!(!t.buttons[1].label.is_empty(), "a picture alone gets a word");
+        assert!(read("<toast><visual/><audio src='ms-winsoundevent:Notification.Looping.Call2' loop='true'/></toast>").unwrap().call, "it rings");
+        let invited = call("", "<action content='Accept' arguments='accept'/>");
+        assert!(!invited.call && invited.buttons[0].does == Does::Other, "an invitation is no call");
     }
 
     #[test]
@@ -252,6 +316,16 @@ mod tests {
         assert_eq!(link_in("no link"), None);
         assert_eq!(host("https://bank.com@evil.example/x"), Some("evil.example"));
         assert_eq!(host("https://nowhere"), None);
+    }
+
+    #[test]
+    fn a_person_on_whatsapp_can_be_called_back_but_no_group() {
+        let person = |tag: &str| from_a_person(&format!("action=open&key=false_1&tag={tag}"));
+        assert!(person("123456789012345%40lid") && person("491234567@c.us"));
+        for no in ["123456789%40g.us", "12%40lid", "12345x%40lid", "123456%26video%40lid", "123456", ""] {
+            assert!(!person(no), "{no}");
+        }
+        assert!(!from_a_person("open"));
     }
 
     #[test]

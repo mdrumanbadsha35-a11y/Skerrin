@@ -728,8 +728,6 @@ Mirror on both screens	दोनों स्क्रीन पर एक ज�
 No matching apps	कोई मेल खाता ऐप नहीं
 Plugged in	प्लग इन है
 Primary display	मुख्य डिस्प्ले
-Search apps	ऐप्स खोजें
-Search results	खोज परिणाम
 Shut down	शट डाउन करें
 Sign out	साइन आउट करें
 Sleep	स्लीप
@@ -750,3 +748,17 @@ Sending…	भेजा जा रहा है…
 Sent	भेज दिया गया
 Write a reply	जवाब लिखें
 {} didn't respond	{} ने कोई प्रतिक्रिया नहीं दी
+Incoming call	इनकमिंग कॉल
+Answer	जवाब दें
+Decline	अस्वीकार करें
+Apps	ऐप्स
+Best match	सबसे सटीक परिणाम
+Copy path	पथ कॉपी करें
+Nothing found	कुछ नहीं मिला
+Often used	अक्सर उपयोग किए गए
+Power	पावर
+Remove from list	सूची से हटाएँ
+Run as administrator	व्यवस्थापक के रूप में चलाएँ
+Search apps, settings and files	ऐप्स, सेटिंग्स और फ़ाइलें खोजें
+Show in folder	फ़ोल्डर में दिखाएँ
+Web	वेब

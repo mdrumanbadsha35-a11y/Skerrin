@@ -728,8 +728,6 @@ Mirror on both screens	Hiển thị giống nhau trên cả hai màn hình
 No matching apps	Không có ứng dụng phù hợp
 Plugged in	Đang cắm điện
 Primary display	Màn hình chính
-Search apps	Tìm ứng dụng
-Search results	Kết quả tìm kiếm
 Shut down	Tắt máy
 Sign out	Đăng xuất
 Sleep	Ngủ
@@ -750,3 +748,17 @@ Sending…	Đang gửi…
 Sent	Đã gửi
 Write a reply	Viết câu trả lời
 {} didn't respond	{} không phản hồi
+Incoming call	Cuộc gọi đến
+Answer	Trả lời
+Decline	Từ chối
+Apps	Ứng dụng
+Best match	Kết quả phù hợp nhất
+Copy path	Sao chép đường dẫn
+Nothing found	Không tìm thấy gì
+Often used	Hay dùng
+Power	Nguồn
+Remove from list	Xóa khỏi danh sách
+Run as administrator	Chạy với quyền quản trị viên
+Search apps, settings and files	Tìm ứng dụng, cài đặt và tệp
+Show in folder	Hiện trong thư mục
+Web	Web

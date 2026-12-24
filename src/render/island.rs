@@ -200,6 +200,8 @@ pub struct IslandVisual {
     /// by the compositor so the app does no per-frame work.
     bars: ContainerVisual,
     bar_sprites: Vec<(SpriteVisual, CompositionRoundedRectangleGeometry)>,
+    /// They follow a voice (`set_voice`) and don't sway by themselves.
+    bars_follow: bool,
     bars_on: bool,
     bars_visible: bool,
     hwnd: isize,
@@ -360,6 +362,17 @@ const PAGE_IN_MS: f32 = 190.0;
 /// Crisp smooth curve for exits / fade-outs.
 fn ease_exit(c: &Compositor) -> Result<CompositionEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { x: 0.40, y: 0.0 }, Vector2 { x: 0.20, y: 1.0 })?.cast()
+}
+
+/// Most of the way in the middle, but slowly enough to be followed.
+fn ease_even(c: &Compositor) -> Result<CompositionEasingFunction> {
+    c.CreateCubicBezierEasingFunction(Vector2 { x: 0.33, y: 0.0 }, Vector2 { x: 0.67, y: 1.0 })?.cast()
+}
+
+/// How long Start takes to go at `pace`. Never so short that it seems to go at
+/// once: at the quick speed it did.
+pub fn start_exit_ms(pace: f32) -> i64 {
+    if pace <= 0.0 { 1 } else { ((300.0 * pace) as i64).max(220) }
 }
 
 fn fade(c: &windows::UI::Composition::Compositor, pace: f32, to: f32, ms: i64) -> Result<windows::UI::Composition::ScalarKeyFrameAnimation> {
@@ -533,6 +546,7 @@ impl IslandVisual {
             surface,
             bars,
             bar_sprites: Vec::new(),
+            bars_follow: false,
             bars_on: false,
             bars_visible: false,
             hwnd: hwnd.0 as isize,
@@ -1013,9 +1027,9 @@ impl IslandVisual {
             self.root.StartAnimation(&HSTRING::from("Offset"), &spring3(c, self.pace, zero)?)?;
             self.root.StartAnimation(&HSTRING::from("Opacity"), &fade(c, self.pace, 1.0, 180)?)
         } else {
-            let scaled_ms = ((180.0 * self.pace) as i64).max(1);
+            let scaled_ms = start_exit_ms(self.pace);
             let dur = TimeSpan { duration: scaled_ms * 10_000 };
-            let ease = if scaled_ms <= 1 { None } else { Some(ease_exit(c)?) };
+            let ease = if scaled_ms <= 1 { None } else { Some(ease_even(c)?) };
 
             let scale_out = c.CreateVector3KeyFrameAnimation()?;
             if let Some(e) = &ease {
@@ -1035,7 +1049,14 @@ impl IslandVisual {
 
             self.root.StartAnimation(&HSTRING::from("Scale"), &scale_out)?;
             self.root.StartAnimation(&HSTRING::from("Offset"), &off_out)?;
-            self.root.StartAnimation(&HSTRING::from("Opacity"), &fade(c, self.pace, 0.0, 180)?)
+            let gone = c.CreateScalarKeyFrameAnimation()?;
+            if let Some(e) = &ease {
+                gone.InsertKeyFrameWithEasingFunction(1.0, 0.0, e)?;
+            } else {
+                gone.InsertKeyFrame(1.0, 0.0)?;
+            }
+            gone.SetDuration(dur)?;
+            self.root.StartAnimation(&HSTRING::from("Opacity"), &gone)
         }
     }
 
@@ -1222,6 +1243,29 @@ impl IslandVisual {
         self.content_motion.StartAnimation(&HSTRING::from("Offset"), &off)
     }
 
+    /// Whether the bars follow a voice; call before `set_bars_fading`.
+    pub fn bars_follow_voice(&mut self, on: bool) {
+        if self.bars_follow != on {
+            self.bars_follow = on;
+            // Put up again, moving the other way.
+            self.bars_on = false;
+        }
+    }
+
+    /// How high the bars stand (0 to 1), reached within `ms`.
+    pub fn set_voice(&self, heights: [f32; 4], ms: i64) -> Result<()> {
+        if !self.bars_follow || !self.bars_on {
+            return Ok(());
+        }
+        for ((b, _), h) in self.bar_sprites.iter().zip(heights) {
+            let a = self.dev_compositor.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(1.0, h)?;
+            a.SetDuration(TimeSpan { duration: ms * 10_000 })?;
+            b.StartAnimation(&HSTRING::from("Scale.Y"), &a)?;
+        }
+        Ok(())
+    }
+
     /// Shows animated equaliser bars at `(x, y)` (physical px, island-relative),
     /// `h` tall, in `color`; `None` hides and stops them.
     pub fn set_bars(&mut self, place: Option<(f32, f32, f32, f32, Rgba)>) -> Result<()> {
@@ -1267,7 +1311,12 @@ impl IslandVisual {
             geo.SetCornerRadius(r)?;
             b.SetOffset(Vector3 { x: i as f32 * (w + gap), y: 0.0, z: 0.0 })?;
             b.SetCenterPoint(Vector3 { x: w / 2.0, y: h / 2.0, z: 0.0 })?;
-            if !self.bars_on {
+            if !self.bars_on && self.bars_follow {
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                a.InsertKeyFrame(1.0, 0.22)?;
+                a.SetDuration(TimeSpan { duration: 200 * 10_000 })?;
+                b.StartAnimation(&HSTRING::from("Scale.Y"), &a)?;
+            } else if !self.bars_on {
                 let a = c.CreateScalarKeyFrameAnimation()?;
                 a.InsertKeyFrame(0.0, 0.3)?;
                 a.InsertKeyFrame(0.5, 1.0)?;

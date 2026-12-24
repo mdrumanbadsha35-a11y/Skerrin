@@ -1159,6 +1159,7 @@ mod tests {
 
     #[test]
     fn early_text_and_image_captures_merge_without_colliding_or_clobbering_disk() {
+        let _ui = crate::ui_thread();
         let d = temp_clip_dir("early-capture");
         let existing_png = b"existing-saved-image-bytes";
         std::fs::write(d.join("images").join("1.png"), existing_png).unwrap();

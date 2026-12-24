@@ -24,8 +24,10 @@ Alt+Space
 Always
 Animation speed
 Anime
+Answer
 App
 Appearance
+Apps
 Apps listed in the Task Manager tab
 Apps not kept
 Apps on each screen
@@ -40,6 +42,7 @@ Automatic
 Background
 Battery opens
 Behaviour
+Best match
 Black
 Bluetooth
 Bluetooth and devices
@@ -104,6 +107,7 @@ Convert files
 Converted
 Copied, and kept in the Tools tab
 Copy
+Copy path
 Copy screenshots
 Copy text, links, pictures or files and they show up here
 Copy the ICS link, then press Paste link.
@@ -124,6 +128,7 @@ Data & about
 Data folder
 Data usage
 Date and time
+Decline
 Default apps
 Delete it?
 Delete settings and history too
@@ -214,6 +219,7 @@ Image unavailable
 Images
 In Explorer and on the desktop; arrow keys go on, Space or Esc closes
 In {} days
+Incoming call
 Install
 Install and restart
 Install update
@@ -364,6 +370,7 @@ Notes
 Nothing came out of that file
 Nothing copied yet
 Nothing counted here yet
+Nothing found
 Nothing on this day
 Nothing playing
 Nothing to do
@@ -385,6 +392,7 @@ Off: the Windows key still opens Start
 Office couldn't be started
 Office couldn't convert that file
 Office took too long
+Often used
 On
 On GitHub, every 10 minutes; they are installed when you say so
 On the closed island, between the cover and the bars
@@ -431,6 +439,7 @@ Plugged in
 Pop up when Windows' banners are off
 Popup time
 Popups
+Power
 Power and battery
 Press Enter to save
 Preview files with Space
@@ -455,11 +464,13 @@ Remote Desktop
 Remove
 Remove Islet
 Remove Islet from this PC?
+Remove from list
 Removing. Windows may ask for your permission…
 Rest the pointer on the island at the top of the screen to open it. It starts with Windows; that and everything else is in its Settings.
 Restart
 Right
 Rose
+Run as administrator
 Same as Windows
 Saved as {}
 Saved just now
@@ -474,10 +485,9 @@ Screenshot key
 Screenshot taken
 Scroll over the dock to turn the volume
 Search
-Search apps
+Search apps, settings and files
 Search key
 Search on the dock
-Search results
 Search the web for “{}”
 Second screen only
 Secured
@@ -493,6 +503,7 @@ Show Windows taskbar
 Show Windows' taskbar
 Show desktop
 Show hidden icons
+Show in folder
 Show it
 Show notch
 Show notifications
@@ -645,6 +656,7 @@ Wait for this one first
 Wallpaper
 Wallpapers
 Weather
+Web
 Website
 What drops down from the island
 What the closed island shows

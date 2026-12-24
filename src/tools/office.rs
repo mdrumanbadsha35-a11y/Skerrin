@@ -171,7 +171,7 @@ impl<'a> Obj<'a> {
 }
 
 /// The running programs: number, parent's number, name.
-fn processes() -> Vec<(u32, u32, String)> {
+pub fn processes() -> Vec<(u32, u32, String)> {
     let mut out = Vec::new();
     unsafe {
         let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };

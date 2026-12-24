@@ -728,8 +728,6 @@ Mirror on both screens	両方の画面に同じ内容を表示
 No matching apps	一致するアプリはありません
 Plugged in	電源に接続中
 Primary display	メイン ディスプレイ
-Search apps	アプリを検索
-Search results	検索結果
 Shut down	シャットダウン
 Sign out	サインアウト
 Sleep	スリープ
@@ -750,3 +748,17 @@ Sending…	送信中…
 Sent	送信済み
 Write a reply	返信を入力
 {} didn't respond	{}が応答しませんでした
+Incoming call	着信
+Answer	応答
+Decline	拒否
+Apps	アプリ
+Best match	最も一致する検索結果
+Copy path	パスをコピー
+Nothing found	見つかりませんでした
+Often used	よく使うアプリ
+Power	電源
+Remove from list	リストから削除
+Run as administrator	管理者として実行
+Search apps, settings and files	アプリ、設定、ファイルを検索
+Show in folder	フォルダーで表示
+Web	ウェブ

@@ -728,8 +728,6 @@ Mirror on both screens	두 화면에 똑같이 표시
 No matching apps	일치하는 앱 없음
 Plugged in	전원 연결됨
 Primary display	주 디스플레이
-Search apps	앱 검색
-Search results	검색 결과
 Shut down	시스템 종료
 Sign out	로그아웃
 Sleep	절전
@@ -750,3 +748,17 @@ Sending…	보내는 중…
 Sent	보냄
 Write a reply	답장 쓰기
 {} didn't respond	{}이(가) 응답하지 않았습니다
+Incoming call	수신 전화
+Answer	받기
+Decline	거절
+Apps	앱
+Best match	가장 정확한 결과
+Copy path	경로 복사
+Nothing found	찾은 항목 없음
+Often used	자주 사용
+Power	전원
+Remove from list	목록에서 제거
+Run as administrator	관리자 권한으로 실행
+Search apps, settings and files	앱, 설정, 파일 검색
+Show in folder	폴더에서 보기
+Web	웹

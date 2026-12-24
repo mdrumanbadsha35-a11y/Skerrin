@@ -1,8 +1,8 @@
 //! Buttons and answers of a notification, given back to the app it is from.
 //!
 //! Windows lets us read a notification's words, but not its buttons. Those are
-//! in the file Windows keeps its notifications in, which is only read here, and
-//! only for the one that was opened. The way back is the documented one Windows
+//! in the file Windows keeps its notifications in, which is only read here: for
+//! the one that was opened, and for a new one, to see if somebody calls. The way back is the documented one Windows
 //! itself uses: the app names a COM class, `INotificationActivationCallback`.
 //! Where any of this isn't there, a notification simply has no buttons.
 
@@ -48,6 +48,8 @@ pub struct Found {
 #[derive(Debug)]
 pub enum News {
     Found { id: u32, found: Option<Box<Found>> },
+    /// Somebody calls: notification `id` rings.
+    Rings { id: u32, found: Box<Found> },
     /// The app took the answer or button of notification `id`, or didn't.
     Told { id: u32, ok: bool },
 }
@@ -55,18 +57,31 @@ pub enum News {
 /// Finds out what notification `id` has besides its words.
 pub fn look(id: u32, aumid: String, tx: EventSender) {
     crate::net::spawn("notification", move || {
-        let found = read(id, &aumid).map(|mut toast| {
-            // Buttons nobody would answer aren't shown.
-            if receiver(&aumid).is_none() {
-                toast.field = None;
-                toast.buttons.retain(|b| b.by == By::Link);
-            }
-            let load = |src: &Option<String>, px| src.as_deref().and_then(|s| picture(s, &aumid, px));
-            let (face, picture) = (load(&toast.face, FACE_PX), load(&toast.picture, PICTURE_PX));
-            Box::new(Found { toast, face, picture })
-        });
+        let found = read(id, &aumid).map(|t| Box::new(with_pictures(t, &aumid)));
         tx.send(AppEvent::Notif(News::Found { id, found }));
     });
+}
+
+/// Says so if one of these new notifications (number, app) is a call.
+pub fn listen_for_calls(new: Vec<(u32, String)>, tx: EventSender) {
+    crate::net::spawn("notification", move || {
+        for (id, aumid) in new {
+            if let Some(toast) = read(id, &aumid).filter(|t| t.call) {
+                tx.send(AppEvent::Notif(News::Rings { id, found: Box::new(with_pictures(toast, &aumid)) }));
+            }
+        }
+    });
+}
+
+fn with_pictures(mut toast: Toast, aumid: &str) -> Found {
+    // Buttons nobody would answer aren't shown.
+    if receiver(aumid).is_none() {
+        toast.field = None;
+        toast.buttons.retain(|b| b.by == By::Link);
+    }
+    let load = |src: &Option<String>, px| src.as_deref().and_then(|s| picture(s, aumid, px));
+    let (face, picture) = (load(&toast.face, FACE_PX), load(&toast.picture, PICTURE_PX));
+    Found { toast, face, picture }
 }
 
 /// Presses `button` with these inputs, as on Windows' own banner.
@@ -90,6 +105,14 @@ pub fn open(id: u32, aumid: String, then: impl FnOnce() + Send + 'static) {
         }
         then();
     });
+}
+
+/// What opens the chat this notification is about; it says whether the app was
+/// told.
+pub fn opener(aumid: String, toast: &Toast) -> impl FnOnce() -> bool + Send + use<> {
+    let_come_forward();
+    let (by, launch, inputs) = (toast.by, toast.launch.clone(), toast.inputs());
+    move || tell(&aumid, by, &launch, &inputs)
 }
 
 /// The app is another program: it may come to the front for this click.
@@ -224,9 +247,19 @@ fn picture(src: &str, aumid: &str, px: u32) -> Option<Pixels> {
     decode_pixels(&std::fs::read(&path).ok()?, px).ok()
 }
 
+/// Windows tells of a new one a moment before it has written it down.
+const LOOK_AGAIN_MS: [u64; 4] = [0, 60, 200, 600];
+
 fn read(id: u32, aumid: &str) -> Option<Toast> {
     let file = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db");
-    toast::read(&payload(&file, id, aumid)?)
+    let xml = LOOK_AGAIN_MS.iter().find_map(|ms| {
+        std::thread::sleep(std::time::Duration::from_millis(*ms));
+        payload(&file, id, aumid)
+    });
+    if xml.is_none() {
+        log::debug("notification: Windows' store doesn't have it");
+    }
+    toast::read(&xml?)
 }
 
 type Handle = *mut c_void;
@@ -261,9 +294,15 @@ fn payload(file: &Path, id: u32, aumid: &str) -> Option<String> {
         let mut db = null_mut();
         let mut row = null_mut();
         let mut out = None;
-        if open(path.as_ptr(), &mut db, READ_ONLY, std::ptr::null()) == 0 {
+        let opened = open(path.as_ptr(), &mut db, READ_ONLY, std::ptr::null());
+        if opened == 0 {
             wait(db, BUSY_MS);
-            if prepare(db, ASK.as_ptr(), -1, &mut row, null_mut()) == 0 && bind(row, 1, i64::from(id)) == 0 && step(row) == ROW {
+            let prepared = prepare(db, ASK.as_ptr(), -1, &mut row, null_mut());
+            let stepped = if prepared == 0 && bind(row, 1, i64::from(id)) == 0 { step(row) } else { 0 };
+            if stepped != ROW {
+                log::debug(&format!("notification store: prepared {prepared}, step {stepped}"));
+            }
+            if stepped == ROW {
                 let column = |n| {
                     // The length is asked for after the bytes, as SQLite wants.
                     let at = blob(row, n).cast::<u8>();
@@ -273,6 +312,9 @@ fn payload(file: &Path, id: u32, aumid: &str) -> Option<String> {
                 let (xml, app) = (column(0), column(1));
                 out = app.eq_ignore_ascii_case(aumid).then_some(xml);
             }
+        }
+        if opened != 0 {
+            log::debug(&format!("notification store: open {opened}"));
         }
         finish(row);
         close(db);

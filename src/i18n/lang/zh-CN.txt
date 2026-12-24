@@ -728,8 +728,6 @@ Mirror on both screens	在两个屏幕上显示相同内容
 No matching apps	没有匹配的应用
 Plugged in	已接通电源
 Primary display	主显示器
-Search apps	搜索应用
-Search results	搜索结果
 Shut down	关机
 Sign out	注销
 Sleep	睡眠
@@ -750,3 +748,17 @@ Sending…	正在发送…
 Sent	已发送
 Write a reply	写回复
 {} didn't respond	{} 没有响应
+Incoming call	来电
+Answer	接听
+Decline	拒绝
+Apps	应用
+Best match	最佳匹配
+Copy path	复制路径
+Nothing found	未找到任何内容
+Often used	常用
+Power	电源
+Remove from list	从列表中移除
+Run as administrator	以管理员身份运行
+Search apps, settings and files	搜索应用、设置和文件
+Show in folder	在文件夹中显示
+Web	网页

@@ -728,8 +728,6 @@ Mirror on both screens	Одинаково на обоих экранах
 No matching apps	Нет подходящих приложений
 Plugged in	От сети
 Primary display	Основной экран
-Search apps	Поиск приложений
-Search results	Результаты поиска
 Shut down	Завершить работу
 Sign out	Выйти из системы
 Sleep	Спящий режим
@@ -750,3 +748,17 @@ Sending…	Отправка…
 Sent	Отправлено
 Write a reply	Напишите ответ
 {} didn't respond	{} не отвечает
+Incoming call	Входящий звонок
+Answer	Ответить
+Decline	Отклонить
+Apps	Приложения
+Best match	Лучшее совпадение
+Copy path	Копировать путь
+Nothing found	Ничего не найдено
+Often used	Часто используемые
+Power	Питание
+Remove from list	Убрать из списка
+Run as administrator	Запуск от имени администратора
+Search apps, settings and files	Поиск приложений, параметров и файлов
+Show in folder	Показать в папке
+Web	Интернет

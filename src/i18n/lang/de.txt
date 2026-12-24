@@ -728,8 +728,6 @@ Mirror on both screens	Auf beiden Bildschirmen spiegeln
 No matching apps	Keine passenden Apps
 Plugged in	Am Netz
 Primary display	Hauptbildschirm
-Search apps	Apps suchen
-Search results	Suchergebnisse
 Shut down	Herunterfahren
 Sign out	Abmelden
 Sleep	Energie sparen
@@ -750,3 +748,17 @@ Sending…	Wird gesendet…
 Sent	Gesendet
 Write a reply	Antwort schreiben
 {} didn't respond	{} hat nicht reagiert
+Incoming call	Eingehender Anruf
+Answer	Annehmen
+Decline	Ablehnen
+Apps	Apps
+Best match	Bestes Ergebnis
+Copy path	Pfad kopieren
+Nothing found	Nichts gefunden
+Often used	Oft verwendet
+Power	Ein/Aus
+Remove from list	Aus der Liste entfernen
+Run as administrator	Als Administrator ausführen
+Search apps, settings and files	Apps, Einstellungen und Dateien suchen
+Show in folder	Im Ordner anzeigen
+Web	Web

@@ -101,6 +101,19 @@ pub enum AppEvent {
     Notifications(Vec<crate::notifications::store::NotifItem>),
     /// About the notification opened in its tab.
     Notif(crate::notifications::answer::News),
+    /// The call of this notification no longer rings.
+    CallOver(u32),
+    /// Somebody calls, in a window of the app's own.
+    WindowCall(Box<crate::popups::calls::WindowCall>),
+    /// The window of this call didn't take the press of a button.
+    CallNotTaken(u32),
+    /// Somebody answered: they talk now, until it is over.
+    TalkBegan(Box<crate::popups::calls::Talk>),
+    TalkOver(u32),
+    /// The microphone was switched off (true) or on.
+    TalkMuted(u32, bool),
+    /// How loud the other one talks right now (0 to 1).
+    Voice(f32),
     /// Windows' own banner came up: there is a new one to read.
     BannerCame,
     /// Whether Windows allowed reading notifications.

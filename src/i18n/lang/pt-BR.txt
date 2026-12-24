@@ -728,8 +728,6 @@ Mirror on both screens	Duplicar nas duas telas
 No matching apps	Nenhum aplicativo encontrado
 Plugged in	Na tomada
 Primary display	Tela principal
-Search apps	Pesquisar aplicativos
-Search results	Resultados da pesquisa
 Shut down	Desligar
 Sign out	Sair da conta
 Sleep	Suspender
@@ -750,3 +748,17 @@ Sending…	Enviando…
 Sent	Enviada
 Write a reply	Escreva uma resposta
 {} didn't respond	{} não respondeu
+Incoming call	Chamada recebida
+Answer	Atender
+Decline	Recusar
+Apps	Aplicativos
+Best match	Melhor resultado
+Copy path	Copiar caminho
+Nothing found	Nada encontrado
+Often used	Mais usados
+Power	Ligar/desligar
+Remove from list	Remover da lista
+Run as administrator	Executar como administrador
+Search apps, settings and files	Pesquisar apps, configurações e arquivos
+Show in folder	Mostrar na pasta
+Web	Web

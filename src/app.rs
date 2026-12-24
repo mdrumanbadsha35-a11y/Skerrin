@@ -34,6 +34,7 @@ use crate::monitors::{self, MonitorInfo};
 
 use crate::music::panel::MusicPanel;
 use crate::notifications::panel::NotifAction;
+use crate::notifications::toast::Does;
 use crate::panels::{Ctx, Panel, PanelId, panel_order};
 use crate::popups::sources::{self, AudioWatch, BluetoothWatch, WifiWatch};
 use crate::popups::volume_keys::{self, VolumeKeys};
@@ -127,6 +128,8 @@ const TIMER_DOCK: usize = 21;
 const DOCK_LOOK_MS: u32 = 50;
 /// Looks for the end of the sign-in screen, until it has come.
 const TIMER_FACE: usize = 22;
+/// Every second of a call.
+const TIMER_TALK: usize = 23;
 const FACE_LOOK_MS: u32 = 50;
 /// When a window is sure to get the glass. Measured: those made up to 0.7
 /// seconds after the start didn't, later ones all did, seen or not.
@@ -202,6 +205,8 @@ const MESSAGE_OUT_MS: i64 = 130;
 /// How far its words come down, and go up again (DIP).
 const MESSAGE_IN_DIP: f32 = -9.0;
 const MESSAGE_OUT_DIP: f32 = -6.0;
+/// How soon after pointing at a message a click still means the small one.
+const MEANT_MS: u64 = 700;
 const FADE_IN_MS: i64 = 140;
 const FADE_IN_DELAY_MS: i64 = 35;
 
@@ -222,6 +227,12 @@ pub struct App {
     size: SizeClass,
     presence: Presence,
     dwell: HoverDwell,
+    /// When pointing at a message opened it (`GetTickCount64`).
+    peeked_at: Option<u64>,
+    /// The press now down was a click on the small message.
+    click_spent: bool,
+    /// The next change of its shape is a slow one.
+    calm: bool,
     /// Where the window currently is (physical px).
     window_rect: RectI,
     /// Where the island is heading (physical px).
@@ -346,6 +357,9 @@ pub struct App {
     moves: Moves,
     /// The popup whose words are on the island.
     popup_shown: Option<PopupKind>,
+    talk: Option<Talking>,
+    /// Since when the pointer is off the call's card.
+    talk_left: Option<u64>,
     /// Windows lets us read notifications.
     reads_notifications: bool,
     /// Process start timestamp for lightweight `log::debug` startup timing diagnostics.
@@ -380,7 +394,7 @@ fn shape_of(island: &crate::config::IslandCfg, size: SizeClass, scale: f32) -> (
 /// How much slower than usual the island goes from one size to another.
 fn ease_between(from: SizeClass, to: SizeClass) -> f32 {
     // Opened by hand, it always answers at once.
-    let message = to == SizeClass::Popup || (from == SizeClass::Popup && to != SizeClass::Expanded);
+    let message = to.is_message() || (from.is_message() && to != SizeClass::Expanded);
     if message { MESSAGE_EASE } else { 1.0 }
 }
 
@@ -391,6 +405,25 @@ fn comes_to_front(size: SizeClass, game_holds_screen: bool) -> bool {
     !game_holds_screen && (size == SizeClass::Expanded || size.is_popup())
 }
 
+/// A call going on, as the closed island shows it.
+struct Talking {
+    id: u32,
+    who: String,
+    face: Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>,
+    /// On the app's clock (`now_ms`).
+    since: u64,
+    muted: bool,
+    /// How loud the other one was a moment ago: it falls slower than it rises.
+    voice: f32,
+}
+
+/// The green of a call.
+const TALK: crate::config::Rgba = crate::config::Rgba(0x30, 0xD1, 0x58, 0xFF);
+/// The bars reach the next height just as the next measure comes.
+const VOICE_STEP_MS: i64 = 70;
+/// How long the pointer may be off the card of a call before it folds away.
+const TALK_LEFT_MS: u64 = 350;
+
 /// What fills the closed island between the cover and the bars while
 /// something plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -398,6 +431,20 @@ enum LiveMiddle {
     Title,
     Clock,
     Empty,
+}
+
+/// How long the call has lasted, and whether the microphone is off.
+fn draw_talk_time(p: &mut Painter, area: RectF, time: &str, muted: bool) {
+    let st = TextStyle { size: IDLE_TEXT, weight: 600, color: TALK, align: Align::Center, ..TextStyle::default() };
+    let mark = if muted { 16.0 } else { 0.0 };
+    // By the width of its figures: it doesn't shake with every second.
+    let w = p.text_width(&digit_mask(time), &st).ceil() + 2.0;
+    let x = area.x + (area.w - w - mark) / 2.0;
+    if muted {
+        let color = p.theme.subtext;
+        p.icon('\u{EC54}', RectF { x, w: 12.0, ..area }, 11.0, color);
+    }
+    p.text(time, RectF { x: x + mark, w, ..area }, &st);
 }
 
 /// The wider island shows the song; the narrow one the time, if chosen (#57).
@@ -580,18 +627,16 @@ fn make_panel(id: PanelId, tx: &EventSender, cfg: &Config) -> Box<dyn Panel> {
     }
 }
 
-/// The tab the island opens on: a notification's own while one shows.
-fn tab_on_open(popup: Option<&PopupKind>, ids: &[PanelId], active: usize) -> usize {
-    match popup {
-        Some(PopupKind::Notification { .. }) => ids.iter().position(|i| *i == PanelId::Notifications).unwrap_or(active),
-        _ => active,
-    }
+/// Whether a click comes so soon after pointing at a message opened it that it
+/// was meant for the small one. A button to call somebody may be under it now.
+fn meant_for_popup(opened: u64, now: u64) -> bool {
+    now.saturating_sub(opened) < MEANT_MS
 }
 
 /// The notification a click on `popup` opens.
 fn notification_of(popup: Option<&PopupKind>) -> Option<u32> {
     match popup {
-        Some(PopupKind::Notification { id, .. }) => Some(*id),
+        Some(PopupKind::Notification { id, .. } | PopupKind::Call { id, .. } | PopupKind::Talk { id, .. }) => Some(*id),
         _ => None,
     }
 }
@@ -690,6 +735,9 @@ impl App {
             size: SizeClass::Collapsed,
             presence: Presence::Normal,
             dwell: HoverDwell::default(),
+            peeked_at: None,
+            click_spent: false,
+            calm: false,
             window_rect: RectI::default(),
             target_rect: RectI::default(),
             area: RectI::default(),
@@ -761,6 +809,8 @@ impl App {
             face: hwnd,
             moves: if signing_in { Moves::None } else { Moves::Last },
             popup_shown: None,
+            talk: None,
+            talk_left: None,
             reads_notifications: false,
             started_at,
         };
@@ -923,6 +973,8 @@ impl App {
     /// they say.
     fn sync_banners(&self) {
         let c = &self.cfg.current;
+        let listens = !self.paused && c.notifications.enabled && c.popups.notifications;
+        popup::calls::set(listens && !c.notifications.muted_apps.iter().any(|a| a == popup::calls::APP), &self.tx);
         popup::banners::set(self.reads_notifications && !self.paused && c.notifications.enabled && c.notifications.only_here && c.popups.notifications, &self.tx);
     }
 
@@ -1157,7 +1209,13 @@ impl App {
     fn push_popup(&mut self, k: PopupKind) {
         if self.paused || self.presence == Presence::Hidden || self.size == SizeClass::Expanded {
             if k.can_wait() {
+                let calls = matches!(k, PopupKind::Call { .. });
                 self.waiting.push(k);
+                // Nobody waits on the line until the island is closed, except
+                // while something is being written in it.
+                if calls && self.size == SizeClass::Expanded && !self.panels[self.active].holds_open() {
+                    self.collapse();
+                }
             } else if self.size == SizeClass::Expanded && matches!(k, PopupKind::Notification { .. }) {
                 // Windows' own banner may be hidden for it. Only the newest:
                 // the others are counted and listed.
@@ -1190,11 +1248,20 @@ impl App {
     /// none is left, returns to the closed island (or opens it if hovered).
     fn show_current_popup(&mut self) {
         let now = Self::now_ms();
+        if self.size.is_popup() && self.cursor_inside() {
+            self.popups.hold(now);
+        } else {
+            self.popups.let_go();
+        }
         let current = self.popups.current(now);
         // A notification can be clicked to open its app; the rest let
         // clicks through to what is under them.
         let clickable = notification_of(current).is_some();
         let another = current.is_some() && current != self.popup_shown.as_ref();
+        let before = self.popup_shown.clone();
+        if another && let Some(PopupKind::Call { id, .. }) = current {
+            popup::calls::put_away(*id);
+        }
         self.popup_shown = current.cloned();
         let showing = current.map(PopupKind::size);
         if self.size != SizeClass::Expanded {
@@ -1205,7 +1272,12 @@ impl App {
                 let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP);
             }
             if self.size.is_popup() {
-                if self.cursor_inside() {
+                if notification_of(before.as_ref()).is_some() {
+                    // The pointer is still where the button was, or was only
+                    // left there.
+                    self.dwell.block_until_leave();
+                    self.close_popup();
+                } else if self.cursor_inside() {
                     self.expand();
                 } else {
                     self.close_popup();
@@ -1213,6 +1285,8 @@ impl App {
             }
             return;
         };
+        // It came under a pointer that was there already: nobody points at it.
+        let came = another && matches!(self.popup_shown, Some(PopupKind::Notification { .. }));
         if self.size != size {
             let anim = self.anim_on();
             let _ = self.visual.set_content_opacity(0.0);
@@ -1226,7 +1300,7 @@ impl App {
             }
             self.redraw();
             if anim {
-                let message = size == SizeClass::Popup;
+                let message = size.is_message();
                 let (dy, ms, delay) = if message { (MESSAGE_IN_DIP, MESSAGE_IN_MS, MESSAGE_IN_DELAY_MS) } else { (-3.5, FADE_IN_MS, FADE_IN_DELAY_MS) };
                 let _ = self.visual.animate_content_enter(dy, self.monitor.scale, true);
                 let _ = self.visual.fade_content(1.0, ms, delay);
@@ -1234,7 +1308,7 @@ impl App {
                 let _ = self.visual.reset_content_motion();
                 let _ = self.visual.set_content_opacity(1.0);
             }
-        } else if another && size == SizeClass::Popup && self.anim_on() {
+        } else if another && size.is_message() && self.anim_on() {
             // The next message in the same place: its words come in anew.
             let _ = self.visual.set_content_opacity(0.0);
             self.redraw();
@@ -1242,6 +1316,9 @@ impl App {
             let _ = self.visual.fade_content(1.0, MESSAGE_IN_MS, 0);
         } else {
             self.redraw();
+        }
+        if came && self.cursor_inside() {
+            self.dwell.block_until_leave();
         }
         if let Some(deadline) = self.popups.deadline() {
             let wait = deadline.saturating_sub(now).max(1) as u32;
@@ -1259,7 +1336,7 @@ impl App {
     fn close_popup(&mut self) {
         self.popup_shown = None;
         if self.anim_on() {
-            if self.size == SizeClass::Popup {
+            if self.size.is_message() {
                 let _ = self.visual.animate_content_leave(MESSAGE_OUT_DIP, self.monitor.scale, MESSAGE_OUT_MS);
                 let _ = self.visual.fade_content(0.0, MESSAGE_OUT_MS, 0);
             } else {
@@ -1274,19 +1351,88 @@ impl App {
         }
     }
 
+    /// The banner of a call goes before the ringing does: nobody may miss it.
+    fn leave_ringing_to_its_window(&self) {
+        if let Some(PopupKind::Call { id, .. }) = &self.popup_shown {
+            popup::calls::bring_back(*id);
+        }
+    }
+
     fn hwnd(&self) -> HWND {
         self.tx.hwnd()
     }
 
     /// Whether something (music) is going on.
     fn is_live(&self) -> bool {
-        self.panels.iter().any(|p| p.live().is_some())
+        self.live().is_some()
+    }
+
+    /// What goes on, for the closed island: a call before music.
+    fn live(&self) -> Option<crate::panels::Live> {
+        match &self.talk {
+            Some(t) => Some(crate::panels::Live { art: t.face.clone(), color: TALK, playing: true, title: t.who.clone(), artist: String::new(), sung: None }),
+            None => self.panels.iter().find_map(|p| p.live()),
+        }
+    }
+
+    /// A call begins or is over: the closed island grows or shrinks for it.
+    fn set_talk(&mut self, talk: Option<Talking>) {
+        self.talk = talk;
+        self.talk_left = None;
+        unsafe {
+            if self.talk.is_some() {
+                SetTimer(Some(self.hwnd()), TIMER_TALK, 1000, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd()), TIMER_TALK);
+            }
+        }
+        self.show_talk_card(false);
+        if !self.size.is_popup() && self.size != SizeClass::Expanded {
+            self.refresh_rest();
+            self.redraw();
+        }
+        self.update_bars();
+    }
+
+    /// The card with the call's buttons, or folds it away.
+    fn show_talk_card(&mut self, on: bool) {
+        self.talk_left = None;
+        match &self.talk {
+            Some(t) if on => {
+                let k = PopupKind::Talk { id: t.id, who: t.who.clone(), face: t.face.clone(), since: t.since, muted: t.muted };
+                self.push_popup(k);
+            }
+            _ => {
+                self.popups.end_talk(Self::now_ms());
+                if self.popup_shown.as_ref().is_some_and(PopupKind::is_talk) && self.size.is_popup() {
+                    self.show_current_popup();
+                }
+            }
+        }
+    }
+
+    fn talk_does(&mut self, does: popup::TalkDoes) {
+        let Some(id) = self.talk.as_ref().map(|t| t.id) else { return };
+        match does {
+            popup::TalkDoes::HangUp => popup::calls::hang_up(id, self.tx.clone()),
+            popup::TalkDoes::Mute => {
+                // Shown at once; the window tells a moment later how it is.
+                let Some(t) = &mut self.talk else { return };
+                t.muted = !t.muted;
+                popup::calls::mute(id, t.muted, self.tx.clone());
+                self.show_talk_card(true);
+            }
+            popup::TalkDoes::Window => {
+                popup::calls::show(id);
+                self.show_talk_card(false);
+            }
+        }
     }
 
     /// Whether `SizeClass::Collapsed` uses the compact live-music pill width
     /// (artwork + equaliser bars only, without a clock filling the middle).
     fn compact_music(&self) -> bool {
-        self.is_live() && !self.cfg.current.music.clock
+        self.talk.is_none() && self.is_live() && !self.cfg.current.music.clock
     }
 
     /// Current target dimensions (DIP) for `size`, matching `rect_for`.
@@ -1301,6 +1447,10 @@ impl App {
 
     /// The size the island takes while closed.
     fn rest_size(&self) -> SizeClass {
+        if self.talk.is_some() {
+            // Also over a maximised window: a call is worth more than a line.
+            return SizeClass::Collapsed;
+        }
         let island = &self.cfg.current.island;
         let show_title = island.music_title && self.title_preview.is_active(Self::now_ms()) || self.sings();
         rest_size(self.presence, self.is_live(), island.idle, island.music_line, show_title)
@@ -1309,7 +1459,7 @@ impl App {
     /// Whether the closed island shows the lyrics of what plays. Between two
     /// verses too: it doesn't shrink and grow with them.
     fn sings(&self) -> bool {
-        self.panels.iter().find_map(|p| p.live()).is_some_and(|l| l.sung.is_some())
+        self.live().is_some_and(|l| l.sung.is_some())
     }
 
     /// Whether the title or the lyrics on the closed island still move.
@@ -1526,7 +1676,8 @@ impl App {
         let tsize = Vector2 { x: target.width() as f32, y: target.height() as f32 };
         let frame = frame_rect(area, scale, island);
         let moved = self.window_rect != frame;
-        self.visual.set_ease(ease_between(self.size, size));
+        let calm = std::mem::take(&mut self.calm);
+        self.visual.set_ease(if calm { MESSAGE_EASE } else { ease_between(self.size, size) });
         if moved {
             self.move_window(frame)?;
         } else if comes_to_front(size, crate::monitors::game_holds_screen()) {
@@ -1799,7 +1950,9 @@ impl App {
             None
         };
         let need_live = size != SizeClass::Expanded || self.cfg.current.music.tint;
-        let live = if need_live { self.panels.iter().find_map(|p| p.live()) } else { None };
+        let live = if need_live { self.live() } else { None };
+        let talk = self.talk.as_ref().map(|t| (popup::lasted(Self::now_ms().saturating_sub(t.since)), t.muted));
+        let now = Self::now_ms();
         let glow = if size == SizeClass::Slim {
             slim_glow(live.as_ref().map(|l| l.color), self.cfg.current.music.tint)
         } else {
@@ -1807,7 +1960,7 @@ impl App {
         };
         // Without a picture there is no colour of its own to take.
         if need_live {
-            self.follow_music_colour(live.as_ref().filter(|l| l.art.is_some()).map(|l| l.color));
+            self.follow_music_colour(live.as_ref().filter(|l| l.art.is_some() && talk.is_none()).map(|l| l.color));
         } else {
             self.follow_music_colour(None);
         }
@@ -1905,9 +2058,9 @@ impl App {
                     let dot = panels.iter().find_map(|p| p.strip_indicator());
                     draw_idle(p, full, &theme, dot, panels.iter().find_map(|p| p.countdown()));
                 }
-                SizeClass::Level | SizeClass::Popup if popup_kind.is_some() => {
+                SizeClass::Level | SizeClass::Popup | SizeClass::Call if popup_kind.is_some() => {
                     if let Some(k) = &popup_kind {
-                        popup::draw(p, full, k);
+                        popup::draw(p, full, k, now, &mut hits);
                     }
                 }
                 SizeClass::Collapsed | SizeClass::Music if live.is_some() => {
@@ -1915,15 +2068,20 @@ impl App {
                         let r = RectF { x: full.x + LIVE_PAD, y: (full.h - LIVE_ART) / 2.0, w: LIVE_ART, h: LIVE_ART };
                         match &l.art {
                             Some(bmp) => {
-                                p.image(bmp, r, 7.0);
+                                let round = if talk.is_some() { LIVE_ART / 2.0 } else { 7.0 };
+                                p.image(bmp, r, round);
                                 let ring = if p.is_dark() {
                                     crate::config::Rgba(0xFF, 0xFF, 0xFF, 0x26)
                                 } else {
                                     crate::config::Rgba(0x00, 0x00, 0x00, 0x1A)
                                 };
-                                p.round_rect_stroke(r, 7.0, p.hairline(), ring);
+                                p.round_rect_stroke(r, round, p.hairline(), ring);
                             }
-                            None => p.icon('\u{E8D6}', r, 13.0, l.color),
+                            None => p.icon(if talk.is_some() { '\u{E717}' } else { '\u{E8D6}' }, r, 13.0, l.color),
+                        }
+                        if let Some((time, muted)) = &talk {
+                            draw_talk_time(p, live_title_area(full), time, *muted);
+                            return;
                         }
                         match live_middle(size, clock_on) {
                             LiveMiddle::Title => {
@@ -1947,7 +2105,7 @@ impl App {
                     }
                 }
                 // A popup on its way out has nothing left to show.
-                SizeClass::Level | SizeClass::Popup => {}
+                SizeClass::Level | SizeClass::Popup | SizeClass::Call => {}
                 SizeClass::Collapsed | SizeClass::Music => {
                     let indicators: Vec<_> = panels.iter().filter_map(|p| p.strip_indicator()).collect();
                     let widths: Vec<f32> = indicators.iter().map(|i| indicator_width(p, i, 16.0).max(16.0)).collect();
@@ -2189,7 +2347,7 @@ impl App {
     /// Whether the closed island shows the time, which then moves on each
     /// minute: when idle, or beside the music (#57).
     fn shows_clock(&self) -> bool {
-        let live = self.panels.iter().any(|p| p.live().is_some());
+        let live = self.talk.is_none() && self.is_live();
         self.size == SizeClass::Idle
             || (matches!(self.size, SizeClass::Collapsed | SizeClass::Music) && live && live_middle(self.size, self.cfg.current.music.clock) == LiveMiddle::Clock)
     }
@@ -2228,11 +2386,14 @@ impl App {
 
     /// Equaliser bars on the closed pill while something plays.
     fn update_bars(&mut self) {
-        let live = self.panels.iter().find_map(|p| p.live());
+        let live = self.live();
         let show = matches!(self.size, SizeClass::Collapsed | SizeClass::Music)
             && !self.paused
             && self.presence != Presence::Hidden
             && self.pending_reveal.is_none();
+        self.visual.bars_follow_voice(self.talk.is_some());
+        popup::calls::island_shows(!self.paused && self.presence != Presence::Hidden);
+        popup::calls::voice_is_seen(show && self.talk.is_some() && self.anim_on());
         let place = match (show, live) {
             (true, Some(l)) => {
                 let (w, h) = self.island_draw_dip(self.size);
@@ -2284,6 +2445,8 @@ impl App {
         self.tab_slide = TabSlide::default();
         // Reminders behind the one showing come once it is closed again.
         self.waiting.extend(self.popups.clear());
+        self.leave_ringing_to_its_window();
+        self.popup_shown = None;
         unsafe {
             let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP);
         }
@@ -2341,10 +2504,17 @@ impl App {
         self.apply_hover();
         self.sync_scrollbar(None, false);
         let _ = self.visual.reset_content_motion();
+        // Search is closed by a key, with the eyes on it: at the pace of the
+        // others, which a pointer has left, it was gone at once.
+        let calm = self.panels[self.active].id() == PanelId::Search;
         if self.anim_on() {
-            let _ = self.visual.fade_content(0.0, FADE_OUT_MS, 0);
+            if calm {
+                let _ = self.visual.animate_content_leave(MESSAGE_OUT_DIP, self.monitor.scale, MESSAGE_OUT_MS);
+            }
+            let _ = self.visual.fade_content(0.0, if calm { MESSAGE_OUT_MS } else { FADE_OUT_MS }, 0);
         }
         self.with_active(|p, ctx| p.on_close(ctx));
+        self.calm = calm;
         if std::mem::take(&mut self.visited_music_while_open) {
             self.queue_music_return_preview();
         }
@@ -2709,6 +2879,64 @@ impl App {
             AppEvent::WifiChanged { name, connected } if self.cfg.current.popups.wifi => {
                 self.push_popup(PopupKind::Wifi { name, connected });
             }
+            AppEvent::WindowCall(call) => {
+                let popup::calls::WindowCall { id, who, video, face } = *call;
+                let answer = if video { Does::AnswerVideo } else { Does::Answer };
+                self.push_popup(PopupKind::Call {
+                    id,
+                    app: popup::calls::APP.into(),
+                    who,
+                    aumid: popup::calls::APP_ID.into(),
+                    face: crate::notifications::detail::ready(&face, &self.dev),
+                    buttons: vec![(0, answer), (1, Does::Decline)],
+                });
+            }
+            AppEvent::CallNotTaken(id) => {
+                // It still rings, in its own window.
+                if self.talk.as_ref().is_some_and(|t| t.id == id && !popup::calls::talks(id)) {
+                    self.set_talk(None);
+                }
+                // Said now, not when the pointer has left.
+                self.show_talk_card(false);
+                self.push_popup(PopupKind::not_taken(popup::calls::APP));
+            }
+            AppEvent::TalkBegan(t) => {
+                let popup::calls::Talk { id, who, face, secs } = *t;
+                let muted = self.talk.as_ref().is_some_and(|t| t.id == id && t.muted);
+                let since = Self::now_ms().saturating_sub(secs * 1000);
+                let face = crate::notifications::detail::ready(&face, &self.dev);
+                self.set_talk(Some(Talking { id, who, face, since, muted, voice: 0.0 }));
+            }
+            AppEvent::TalkOver(id) => {
+                if self.talk.as_ref().is_some_and(|t| t.id == id) {
+                    self.set_talk(None);
+                }
+            }
+            AppEvent::TalkMuted(id, muted) => {
+                if let Some(t) = self.talk.as_mut().filter(|t| t.id == id) {
+                    if std::mem::replace(&mut t.muted, muted) == muted {
+                        return;
+                    }
+                    if self.popup_shown.as_ref().is_some_and(PopupKind::is_talk) {
+                        self.show_talk_card(true);
+                    } else {
+                        self.redraw();
+                    }
+                }
+            }
+            AppEvent::Voice(level) => {
+                let Some(t) = &mut self.talk else { return };
+                t.voice = level.max(t.voice * 0.82);
+                let heights = popup::calls::dance(t.voice, (Self::now_ms() % 3_600_000) as f32 / 1000.0);
+                let _ = self.visual.set_voice(heights, VOICE_STEP_MS);
+            }
+            AppEvent::CallOver(id) => {
+                self.waiting.retain(|k| !k.is_call_of(id));
+                self.popups.end_call(id, Self::now_ms());
+                if self.size.is_popup() {
+                    self.show_current_popup();
+                }
+            }
             AppEvent::Media(_)
             | AppEvent::Lyrics { .. }
             | AppEvent::Captions(_)
@@ -2976,6 +3204,7 @@ impl App {
         let was_hidden = self.presence == Presence::Hidden;
         self.presence = new;
         if new == Presence::Hidden {
+            self.leave_ringing_to_its_window();
             self.collapse();
             // Do not let a shrink reveal timer or equaliser loop run while hidden.
             self.cancel_reveal();
@@ -2989,6 +3218,13 @@ impl App {
             self.transition_rest(self.rest_size(), !was_hidden);
         }
         self.apply_visibility();
+    }
+
+    /// Opens the island at the message that popped up, which ends the popup.
+    fn open_message(&mut self, how: NotifAction) {
+        if self.show_tab(PanelId::Notifications) {
+            self.panel_action(&Action::Notif(how));
+        }
     }
 
     /// Cursor poll: hover dwell opens the island; follows the cursor across
@@ -3023,10 +3259,35 @@ impl App {
             return;
         }
         self.set_poll_fast(inside || self.near_hot_zone(pt.x, pt.y));
-        if self.dwell.update(inside, now, delay) {
+        // The pointer on its way to answer a call doesn't open the island: the
+        // click would land on a tab that has come under it. A message opens in
+        // full, and a click meant for the small one is taken as that (`peeked_at`).
+        let to_click = self.size.is_popup() && notification_of(self.popup_shown.as_ref()).is_some();
+        if self.size.is_popup() && self.popup_shown.as_ref().is_some_and(PopupKind::is_talk) {
+            if inside {
+                self.talk_left = None;
+            } else if now.saturating_sub(*self.talk_left.get_or_insert(now)) > TALK_LEFT_MS {
+                self.show_talk_card(false);
+            }
+        }
+        let message = match &self.popup_shown {
+            Some(PopupKind::Notification { id, .. }) if self.size.is_popup() => Some(*id),
+            _ => None,
+        };
+        if (!to_click || message.is_some()) && self.dwell.update(inside, now, delay) {
             self.set_poll_fast(false);
-            let ids: Vec<PanelId> = self.panels.iter().map(|p| p.id()).collect();
-            self.active = tab_on_open(self.popups.current(now), &ids, self.active);
+            if let Some(id) = message {
+                self.open_message(NotifAction::Peek(id));
+                if self.size == SizeClass::Expanded {
+                    self.peeked_at = Some(now);
+                }
+                return;
+            }
+            if self.talk.is_some() {
+                // Its buttons first; a click beside them opens the island.
+                self.show_talk_card(true);
+                return;
+            }
             self.expand();
             return;
         }
@@ -3118,6 +3379,7 @@ impl App {
 
     /// Not at once: destroying the window frees what is running here.
     fn quit(&self) {
+        popup::calls::let_go();
         unsafe {
             let _ = PostMessageW(Some(self.hwnd()), WM_APP_QUIT, WPARAM(0), LPARAM(0));
         }
@@ -3243,6 +3505,17 @@ impl App {
                 self.run_startup_stage();
                 Some(LRESULT(0))
             }
+            WM_TIMER if wparam.0 == TIMER_TALK => {
+                let card = self.popup_shown.as_ref().is_some_and(PopupKind::is_talk);
+                if self.talk.is_none() {
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd()), TIMER_TALK);
+                    }
+                } else if card || self.size == SizeClass::Collapsed {
+                    self.redraw();
+                }
+                Some(LRESULT(0))
+            }
             WM_TIMER if wparam.0 == TIMER_FACE => {
                 self.renew_window();
                 Some(LRESULT(0))
@@ -3296,6 +3569,11 @@ impl App {
                 taskbar::on_foreground();
                 Some(LRESULT(0))
             }
+            WM_LBUTTONDOWN if self.peeked_at.take().is_some_and(|at| meant_for_popup(at, unsafe { GetTickCount64() })) => {
+                self.click_spent = true;
+                Some(LRESULT(0))
+            }
+            WM_LBUTTONUP if std::mem::take(&mut self.click_spent) => Some(LRESULT(0)),
             WM_LBUTTONDOWN if self.size == SizeClass::Expanded && self.grab_bar(lparam) => Some(LRESULT(0)),
             WM_MOUSEMOVE if self.bar_drag.is_some() => {
                 let (x, y) = self.dip_from_lparam(lparam);
@@ -3730,11 +4008,40 @@ impl App {
                 Some(LRESULT(1))
             }
             WM_LBUTTONUP if self.size.is_popup() => {
-                if let Some(id) = notification_of(self.popups.current(Self::now_ms())) {
-                    // Opening the island ends the popup.
-                    if self.show_tab(PanelId::Notifications) {
-                        self.panel_action(&Action::Notif(NotifAction::Show(id)));
+                let (x, y) = self.dip_from_lparam(lparam);
+                if let Some(Action::Notif(NotifAction::Talk(does))) = hit_test(&self.hits, x, y).map(|h| h.action.clone()) {
+                    self.talk_does(does);
+                    return Some(LRESULT(0));
+                }
+                if self.popup_shown.as_ref().is_some_and(PopupKind::is_talk) {
+                    self.expand();
+                    return Some(LRESULT(0));
+                }
+                if let Some(Action::Notif(a @ NotifAction::Ringing(id, n))) = hit_test(&self.hits, x, y).map(|h| h.action.clone()) {
+                    if popup::calls::in_window(id) {
+                        popup::calls::press(id, n == 0, self.tx.clone());
+                        // At once; the window says a moment later since when.
+                        if n == 0 && let Some(PopupKind::Call { who, face, .. }) = self.popup_shown.clone() {
+                            self.talk = Some(Talking { id, who, face, since: Self::now_ms(), muted: false, voice: 0.0 });
+                        }
+                        self.on_event(AppEvent::CallOver(id));
+                        if let Some(t) = self.talk.take() {
+                            self.set_talk(Some(t));
+                        }
+                        return Some(LRESULT(0));
                     }
+                    let ctx = &mut Ctx { cfg: &self.cfg.current, tx: &self.tx, hwnd: self.face, dev: &self.dev };
+                    if let Some(tab) = self.panels.iter_mut().find(|p| p.id() == PanelId::Notifications) {
+                        tab.on_action(&Action::Notif(a), ctx);
+                    }
+                    return Some(LRESULT(0));
+                }
+                if let Some(id) = notification_of(self.popups.current(Self::now_ms())) {
+                    if popup::calls::in_window(id) {
+                        popup::calls::show(id);
+                        return Some(LRESULT(0));
+                    }
+                    self.open_message(NotifAction::Show(id));
                 }
                 Some(LRESULT(0))
             }
@@ -4345,12 +4652,21 @@ mod tests {
     }
 
     #[test]
-    fn a_notification_showing_opens_the_island_on_its_tab() {
-        let ids = [PanelId::Music, PanelId::Notifications];
-        assert_eq!(tab_on_open(Some(&notice("a.b")), &ids, 0), 1);
-        assert_eq!(tab_on_open(Some(&PopupKind::Error("x".into())), &ids, 0), 0, "other popups keep the tab");
-        assert_eq!(tab_on_open(None, &ids, 0), 0);
-        assert_eq!(tab_on_open(Some(&notice("a.b")), &[PanelId::Music], 0), 0, "no tab to show it in");
+    #[ignore = "a picture to look at"]
+    fn picture_a_call_on_the_closed_island() {
+        for (name, time, muted) in [("short", "0:07", false), ("long", "1:02:33", true)] {
+            crate::ui::painter::shot::take(&format!("pill-{name}"), 200, 34, |p| {
+                p.icon('\u{E717}', RectF { x: LIVE_PAD, y: 6.0, w: LIVE_ART, h: LIVE_ART }, 13.0, TALK);
+                draw_talk_time(p, live_title_area(RectF { x: 0.0, y: 0.0, w: 200.0, h: 34.0 }), time, muted);
+            });
+        }
+    }
+
+    #[test]
+    fn a_call_unfolds_like_a_message() {
+        assert_eq!(ease_between(SizeClass::Popup, SizeClass::Call), MESSAGE_EASE);
+        assert_eq!(ease_between(SizeClass::Call, SizeClass::Idle), MESSAGE_EASE);
+        assert_eq!(ease_between(SizeClass::Call, SizeClass::Expanded), 1.0);
     }
 
     #[test]
@@ -4358,6 +4674,12 @@ mod tests {
         assert_eq!(notification_of(Some(&notice(""))), Some(7), "whether its app is known or not");
         assert_eq!(notification_of(Some(&PopupKind::Error("x".into()))), None);
         assert_eq!(notification_of(None), None);
+    }
+
+    #[test]
+    fn a_click_right_after_a_message_opened_under_the_pointer_presses_nothing_in_it() {
+        assert!(meant_for_popup(1000, 1000) && meant_for_popup(1000, 1500));
+        assert!(!meant_for_popup(1000, 1000 + MEANT_MS));
     }
 
     #[test]
@@ -4518,15 +4840,6 @@ mod tests {
         p.sync(None, 32_000, true, true);
         p.queue_preview(None, true);
         assert_eq!(p.activate_pending(33_000), None);
-    }
-
-    #[test]
-    fn reopening_preserves_the_last_selected_tab_including_music() {
-        let ids = [PanelId::Music, PanelId::Calendar, PanelId::Controls];
-        // No notification popup: every active tab index (including Music at 0) stays intact.
-        for active in 0..ids.len() {
-            assert_eq!(tab_on_open(None, &ids, active), active);
-        }
     }
 
     #[test]

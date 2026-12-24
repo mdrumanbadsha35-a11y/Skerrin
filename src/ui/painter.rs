@@ -308,6 +308,23 @@ impl Painter<'_> {
         self.draw_string(s, r, st.size, st.weight, fam, st.align, st.ellipsis, st.color);
     }
 
+    /// One line like `text`, with the parts `marks` (places in UTF-16) bold.
+    pub fn text_marked(&mut self, s: &str, r: RectF, st: &TextStyle, marks: &[std::ops::Range<u32>]) {
+        if marks.is_empty() {
+            return self.text(s, r, st);
+        }
+        let Some(f) = self.format(st.size, st.weight, Family::Text, st.align, st.ellipsis, right_to_left(s)) else { return };
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            let Ok(layout) = self.dwrite.CreateTextLayout(&wide, &f, r.w.max(0.0), r.h) else { return };
+            for m in marks {
+                let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT(700), windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE { startPosition: m.start, length: m.end - m.start });
+            }
+            self.set(st.color);
+            self.ctx.DrawTextLayout(Vector2 { x: r.x, y: r.y }, &layout, &self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+
     /// Like `text`, but disables pixel snapping so scrolling or animated text
 /// glides smoothly without readjusting when motion stops.
 pub fn text_smooth(&mut self, s: &str, r: RectF, st: &TextStyle) {
@@ -516,6 +533,19 @@ pub fn text_smooth(&mut self, s: &str, r: RectF, st: &TextStyle) {
                 m31: cx * (1.0 - scale),
                 m32: cy * (1.0 - scale),
             };
+            self.ctx.SetTransform(&(local * prev));
+            prev
+        }
+    }
+
+    /// Everything after it that much further on, at whole pixels: text shakes
+    /// anywhere else.
+    pub fn push_move(&mut self, dx: f32, dy: f32) -> Matrix3x2 {
+        let whole = |v: f32| (v * self.scale).round() / self.scale;
+        unsafe {
+            let mut prev = Matrix3x2::default();
+            self.ctx.GetTransform(&mut prev);
+            let local = Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: whole(dx), m32: whole(dy) };
             self.ctx.SetTransform(&(local * prev));
             prev
         }

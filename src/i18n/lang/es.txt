@@ -728,8 +728,6 @@ Mirror on both screens	Duplicar en ambas pantallas
 No matching apps	Ninguna aplicación coincide
 Plugged in	Enchufado
 Primary display	Pantalla principal
-Search apps	Buscar aplicaciones
-Search results	Resultados de búsqueda
 Shut down	Apagar
 Sign out	Cerrar sesión
 Sleep	Suspender
@@ -750,3 +748,17 @@ Sending…	Enviando…
 Sent	Enviado
 Write a reply	Escribe una respuesta
 {} didn't respond	{} no ha respondido
+Incoming call	Llamada entrante
+Answer	Responder
+Decline	Rechazar
+Apps	Aplicaciones
+Best match	Mejor resultado
+Copy path	Copiar ruta
+Nothing found	No se ha encontrado nada
+Often used	Más usadas
+Power	Inicio/apagado
+Remove from list	Quitar de la lista
+Run as administrator	Ejecutar como administrador
+Search apps, settings and files	Buscar aplicaciones, ajustes y archivos
+Show in folder	Mostrar en la carpeta
+Web	Web

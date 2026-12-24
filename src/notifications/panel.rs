@@ -10,15 +10,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyState, VIRTUAL_KEY, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_UP};
 
-use super::answer::{self, News};
+use super::answer::{self, Found, News};
 use super::detail::{self, Copied, Detail, Going, Sender, sender};
+use super::toast::Toast;
 use super::listener::{Listener, has_package_identity};
 use super::store::{NotifItem, NotifStore, is_muted, muted_with, muted_without};
 use super::swipe::{Lift, Swipe};
 use crate::clipboard::panel::relative_time;
 use crate::config::Rgba;
 use crate::events::AppEvent;
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
 use crate::layout::RectF;
 use crate::panels::{Ctx, Panel, PanelId, StripIndicator};
 use crate::popups::PopupKind;
@@ -42,6 +43,7 @@ const TEXT_END: f32 = 14.0;
 const AGES_MS: u32 = 30_000;
 const ARMED_MS: u32 = 500;
 const GAP: f32 = 6.0;
+const POPPED_MOST: usize = 20;
 /// The second click of two may land this far from the first.
 const DOUBLE_DIP: f32 = 5.0;
 const WHEEL_STEP: f32 = 48.0;
@@ -58,6 +60,8 @@ pub enum NotifAction {
     Settings,
     /// All of it, over the whole island.
     Show(u32),
+    /// The same, but only pointed at: the keyboard stays where it is.
+    Peek(u32),
     Dismiss(u32),
     DismissAll,
     /// Never pop up this item's app again, or do so again.
@@ -75,8 +79,14 @@ pub enum NotifAction {
     DismissShown,
     OpenApp,
     OpenLink,
+    /// Calls the one shown, in WhatsApp.
+    Dial { video: bool },
     /// The app's own button with this number.
     Press(usize),
+    /// That button of a call: notification, number.
+    Ringing(u32, usize),
+    /// On the card of a call going on.
+    Talk(crate::popups::TalkDoes),
     Send,
 }
 
@@ -229,6 +239,11 @@ pub struct NotifPanel {
     detail: Option<Detail>,
     /// Answers and buttons their apps haven't taken yet.
     sent: Vec<Sent>,
+    /// Whose the last popups were: an app may put another notification in the
+    /// place of the one that is then clicked.
+    popped: Vec<(u32, Sender)>,
+    /// Calls that ring: their notification, and what their buttons say.
+    ringing: Vec<(u32, Toast)>,
     /// Answers begun and not sent, until the app ends.
     drafts: HashMap<Sender, String>,
     /// What was just clicked, where and when: a second click opens its app.
@@ -262,6 +277,8 @@ impl NotifPanel {
             cards: Vec::new(),
             detail: None,
             sent: Vec::new(),
+            ringing: Vec::new(),
+            popped: Vec::new(),
             drafts: HashMap::new(),
             clicked: None,
             opening: None,
@@ -283,7 +300,20 @@ impl NotifPanel {
         if ctx.cfg.popups.notifications {
             self.popups.extend(fresh.iter().map(|i| PopupKind::Notification { id: i.id, app: i.app.clone(), title: i.title.clone(), aumid: i.aumid.clone() }));
         }
+        self.popped.extend(fresh.iter().map(|i| (i.id, sender(i))));
+        self.popped.drain(..self.popped.len().saturating_sub(POPPED_MOST));
         let ids: HashSet<u32> = items.iter().map(|i| i.id).collect();
+        if ctx.cfg.popups.notifications && !fresh.is_empty() {
+            answer::listen_for_calls(fresh.iter().map(|i| (i.id, i.aumid.clone())).collect(), ctx.tx.clone());
+        }
+        // Answered elsewhere, or given up: Windows takes the notification away.
+        self.ringing.retain(|(id, _)| {
+            let still = ids.contains(id);
+            if !still {
+                ctx.tx.send(AppEvent::CallOver(*id));
+            }
+            still
+        });
         let fresh: Vec<u32> = fresh.iter().map(|i| i.id).collect();
         self.unread = unread_after(&self.unread, &fresh, &ids, self.is_open);
         self.tall = None;
@@ -312,8 +342,9 @@ impl NotifPanel {
     }
 
     /// Shows notification `id` in full, with the others of its sender.
-    fn show(&mut self, id: u32, ctx: &Ctx) -> bool {
-        let Some(who) = self.store.items.iter().find(|i| i.id == id).map(sender) else { return false };
+    fn show(&mut self, id: u32, keyboard: bool, ctx: &Ctx) -> bool {
+        let here = self.store.items.iter().find(|i| i.id == id).map(sender);
+        let Some(who) = here.or_else(|| self.popped.iter().rev().find(|(p, _)| *p == id).map(|(_, who)| who.clone())) else { return false };
         let all: Vec<&NotifItem> = self.store.items.iter().filter(|i| sender(i) == who).collect();
         let Some(mut d) = Detail::new(&all) else { return false };
         let was_open = self.detail.as_ref().is_some_and(|d| !d.is_closing());
@@ -324,11 +355,23 @@ impl NotifPanel {
         if let Some(begun) = self.drafts.remove(&who) {
             d.reply.set(&begun);
         }
-        // For Escape and the arrows too, and to write at once.
-        d.reply.keys.focus(ctx.hwnd);
+        // For Escape and the arrows too, and to write at once. Not when only
+        // pointed at: what is typed elsewhere would go to somebody.
+        if keyboard {
+            d.reply.keys.focus(ctx.hwnd);
+        }
         self.detail = Some(d);
         self.look(ctx);
         true
+    }
+
+    /// Shows `id` in the place of the one shown, coming from that side.
+    fn turn_to(&mut self, id: u32, by: i32, ctx: &Ctx) -> bool {
+        let shown = self.show(id, true, ctx);
+        if let Some(d) = self.detail.as_mut().filter(|_| shown) {
+            d.turn(by);
+        }
+        shown
     }
 
     /// What was begun is there again when this sender's is opened next.
@@ -365,7 +408,7 @@ impl NotifPanel {
         let Some(d) = &self.detail else { return false };
         let all = self.senders();
         let at = all.iter().position(|(w, _)| *w == d.sender);
-        step(at, all.len(), by).filter(|to| Some(*to) != at).is_some_and(|to| self.show(all[to].1, ctx))
+        step(at, all.len(), by).filter(|to| Some(*to) != at).is_some_and(|to| self.turn_to(all[to].1, by, ctx))
     }
 
     /// Opens the app that sent `id`, there where it is about, and it is read:
@@ -400,6 +443,39 @@ impl NotifPanel {
         true
     }
 
+    /// Puts what is known of notification `id` on its page.
+    fn found(&mut self, id: u32, found: &Found, ctx: &Ctx) -> bool {
+        // Another may be shown by now.
+        let Some(d) = self.detail.as_mut().filter(|d| !d.is_closing() && d.newest() == Some(id)) else { return false };
+        d.found(found, ctx.dev);
+        true
+    }
+
+    fn rings(&mut self, id: u32, found: &Found, ctx: &Ctx) {
+        // Over before we knew.
+        let Some(i) = self.store.items.iter().find(|i| i.id == id) else { return };
+        self.popups.push(PopupKind::Call {
+            id,
+            app: i.app.clone(),
+            who: headline(&i.title, &i.app).to_string(),
+            aumid: i.aumid.clone(),
+            face: detail::ready(&found.face, ctx.dev),
+            buttons: found.toast.buttons.iter().enumerate().map(|(n, b)| (n, b.does)).collect(),
+        });
+        self.ringing.push((id, found.toast.clone()));
+    }
+
+    /// Button `n` of the call of notification `id`.
+    fn pick_up(&mut self, id: u32, n: usize, ctx: &Ctx) -> bool {
+        let Some(at) = self.ringing.iter().position(|(r, _)| *r == id) else { return false };
+        let (_, toast) = self.ringing.remove(at);
+        let (Some(i), Some(b)) = (self.store.items.iter().find(|i| i.id == id), toast.buttons.get(n)) else { return false };
+        self.sent.push(Sent { id, who: sender(i), app: i.app.clone(), text: None, ids: vec![id] });
+        answer::press(id, i.aumid.clone(), b.clone(), toast.inputs(), ctx.tx.clone());
+        ctx.tx.send(AppEvent::CallOver(id));
+        true
+    }
+
     /// The app took what was sent for notification `id`, or didn't.
     fn told(&mut self, id: u32, ok: bool) -> bool {
         let Some(at) = self.sent.iter().position(|s| s.id == id) else { return false };
@@ -418,11 +494,20 @@ impl NotifPanel {
             }
         } else if !is_shown {
             // Left in the meantime: say so, and keep the words for next time.
-            self.popups.push(PopupKind::Error(trf("{} didn't respond", &[&sent.app])));
+            self.popups.push(PopupKind::not_taken(&sent.app));
             if let Some(text) = sent.text {
                 self.drafts.entry(sent.who).or_insert(text);
             }
         }
+        true
+    }
+
+    /// Calls the one shown, from their chat.
+    fn dial(&mut self, video: bool, ctx: &Ctx) -> bool {
+        let Some(d) = self.detail.as_ref().filter(|d| d.can_call()) else { return false };
+        let Some(toast) = &d.toast else { return false };
+        crate::popups::calls::dial(&d.sender.1, video, answer::opener(d.sender.0.clone(), toast));
+        ctx.tx.send(AppEvent::CloseIsland);
         true
     }
 
@@ -459,7 +544,7 @@ impl NotifPanel {
             d.reply.set("");
         }
         self.drafts.remove(&who);
-        if !next.is_some_and(|id| self.show(id, ctx)) {
+        if !next.is_some_and(|id| self.turn_to(id, 1, ctx)) {
             self.back();
         }
         true
@@ -697,8 +782,9 @@ impl Panel for NotifPanel {
         match *a {
             NotifAction::Show(id) => {
                 self.clicked = Some((id, None, tick_ms()));
-                return self.show(id, ctx);
+                return self.show(id, true, ctx);
             }
+            NotifAction::Peek(id) => return self.show(id, false, ctx),
             NotifAction::Dismiss(id) => self.dismiss(id),
             NotifAction::Mute(id) => {
                 let Some(app) = self.store.items.iter().find(|i| i.id == id).map(|i| i.app.clone()) else { return false };
@@ -708,7 +794,7 @@ impl Panel for NotifPanel {
                 let Some(app) = self.detail.as_ref().map(|d| d.app.clone()) else { return false };
                 return self.mute(&app);
             }
-            NotifAction::Words => return false,
+            NotifAction::Words | NotifAction::Talk(_) => return false,
             NotifAction::Back => self.back(),
             NotifAction::Step(by) => return self.go(by, ctx),
             NotifAction::CopyText => return self.copy(Copied::Text, ctx),
@@ -725,7 +811,9 @@ impl Panel for NotifPanel {
                     ctx.tx.send(AppEvent::CloseIsland);
                 }
             }
+            NotifAction::Dial { video } => return self.dial(video, ctx),
             NotifAction::Press(n) => return self.press(n, ctx),
+            NotifAction::Ringing(id, n) => return self.pick_up(id, n, ctx),
             NotifAction::Send => return self.send(ctx),
             NotifAction::Settings => {
                 crate::controls::system::open(if self.access == Access::Denied { "ms-settings:privacy-notifications" } else { "ms-settings:notifications" });
@@ -765,13 +853,14 @@ impl Panel for NotifPanel {
     }
 
     fn on_char(&mut self, c: char, ctx: &mut Ctx) -> bool {
-        let Some(d) = self.detail.as_mut().filter(|d| !d.is_closing() && d.can_answer() && d.reply.keys.active()) else { return false };
+        let Some(d) = self.detail.as_mut().filter(|d| !d.is_closing()) else { return false };
+        let Some(line) = d.line().filter(|l| l.keys.active()) else { return false };
         match c {
             '\u{1b}' => false,
             // Shift and Enter begin a new line, as in every chat.
             '\r' if unsafe { GetKeyState(VK_SHIFT.0.into()) } >= 0 => self.send(ctx),
             _ => {
-                d.reply.on_char(c, ctx.hwnd);
+                line.on_char(c, ctx.hwnd);
                 true
             }
         }
@@ -806,6 +895,11 @@ impl Panel for NotifPanel {
                 true
             }
             AppEvent::Notif(News::Told { id, ok }) => self.told(*id, *ok),
+            AppEvent::Notif(News::Found { id, found: Some(f) }) => self.found(*id, f, ctx),
+            AppEvent::Notif(News::Rings { id, found }) => {
+                self.rings(*id, found, ctx);
+                false
+            }
             AppEvent::BannerCame => {
                 if let Some(l) = &self.listener {
                     l.refresh();
@@ -869,9 +963,9 @@ impl Panel for NotifPanel {
             if self.opening.is_some() {
                 return true;
             }
-            let written = d.can_answer() && d.reply.press(x, y);
-            if written {
-                d.reply.keys.focus(ctx.hwnd);
+            let written = d.line().is_some_and(|l| l.press(x, y));
+            if let Some(line) = d.line().filter(|_| written) {
+                line.keys.focus(ctx.hwnd);
             }
             return written;
         }
@@ -882,7 +976,9 @@ impl Panel for NotifPanel {
     fn on_press_move(&mut self, x: f32, y: f32) {
         if let Some(d) = &mut self.detail {
             if self.opening.is_none() {
-                d.reply.drag(x, y);
+                if let Some(line) = d.line() {
+                    line.drag(x, y);
+                }
             }
             return;
         }
@@ -906,7 +1002,7 @@ impl Panel for NotifPanel {
             match s.end() {
                 Lift::Tap(id) => {
                     self.clicked = Some((id, Some(self.pressed_at), tick_ms()));
-                    self.show(id, ctx);
+                    self.show(id, true, ctx);
                 }
                 Lift::Dismiss(id) => self.dismiss(id),
                 Lift::Back => {}
@@ -1009,11 +1105,62 @@ mod tests {
         let _ui = crate::ui_thread();
         with_panel(|panel, ctx| {
             panel.take_list(&[n(1, "Mail"), n(2, "Mail"), n(3, "Chat")], ctx);
-            assert!(panel.show(1, ctx) && panel.full_island());
+            assert!(panel.show(1, true, ctx) && panel.full_island());
             assert_eq!(panel.detail.as_ref().unwrap().ids(), panel.store.items.iter().filter(|i| i.aumid == panel.store.items.iter().find(|i| i.id == 1).unwrap().aumid).map(|i| i.id).collect::<Vec<_>>());
-            assert!(!panel.show(9, ctx), "gone meanwhile");
+            assert!(!panel.show(9, true, ctx), "gone meanwhile");
             assert!(panel.on_key(VK_ESCAPE, ctx));
             assert!(panel.detail.as_ref().is_none_or(Detail::is_closing));
+        });
+    }
+
+    fn found(xml: &str) -> Box<Found> {
+        Box::new(Found { toast: super::super::toast::read(xml).unwrap(), face: Some((1, 1, vec![9, 9, 9, 255])), picture: None })
+    }
+
+    #[test]
+    fn what_windows_knows_of_the_shown_one_gives_it_a_line_to_answer_in() {
+        let _ui = crate::ui_thread();
+        with_panel(|panel, ctx| {
+            panel.take_list(&[n(1, "Mail"), NotifItem { title: "Someone else".into(), ..n(2, "Chat") }], ctx);
+            panel.show(1, true, ctx);
+            assert!(!panel.detail.as_ref().unwrap().can_answer());
+            let xml = "<toast><visual/><actions><input id='a' type='text'/><action content='Send' arguments='r' hint-inputId='a'/></actions></toast>";
+            let news = |id| AppEvent::Notif(News::Found { id, found: Some(found(xml)) });
+            assert!(!panel.on_event(&news(2), ctx), "not the one shown");
+            assert!(!panel.detail.as_ref().unwrap().can_answer());
+            assert!(panel.on_event(&news(1), ctx), "drawn again");
+            assert!(panel.detail.as_ref().unwrap().can_answer());
+        });
+    }
+
+    #[test]
+    fn a_call_pops_up_and_is_forgotten_when_it_stops_ringing() {
+        let _ui = crate::ui_thread();
+        with_panel(|panel, ctx| {
+            panel.take_list(&[n(1, "Chat")], ctx);
+            let xml = "<toast scenario='incomingCall'><visual/><actions><action content='No' arguments='decline'/></actions></toast>";
+            let news = |id| AppEvent::Notif(News::Rings { id, found: found(xml) });
+            panel.on_event(&news(5), ctx);
+            assert!(panel.popups.is_empty(), "over before we knew");
+            panel.on_event(&news(1), ctx);
+            assert!(matches!(&panel.popups[..], [k] if k.is_call_of(1)));
+            assert!(!panel.pick_up(1, 7, ctx) && panel.sent.is_empty(), "no such button");
+            panel.on_event(&news(1), ctx);
+            panel.take_list(&[n(2, "Chat")], ctx);
+            assert!(panel.ringing.is_empty(), "nothing left to pick up");
+        });
+    }
+
+    #[test]
+    fn a_clicked_popup_opens_its_sender_though_the_app_has_changed_it() {
+        let _ui = crate::ui_thread();
+        with_panel(|panel, ctx| {
+            panel.take_list(&[n(1, "Chat")], ctx);
+            panel.take_list(&[n(1, "Chat"), n(2, "Chat")], ctx);
+            // The app put a third in the place of the second.
+            panel.take_list(&[n(1, "Chat"), n(3, "Chat")], ctx);
+            assert!(panel.show(2, true, ctx), "not the list");
+            assert_eq!(panel.detail.as_ref().unwrap().newest(), Some(3));
         });
     }
 
@@ -1026,9 +1173,9 @@ mod tests {
             let sent = |text: Option<&str>| Sent { id: 1, ids: vec![1], who: who.clone(), app: "Mail".into(), text: text.map(Into::into) };
             panel.sent.push(sent(Some("On my way")));
             assert!(panel.told(1, false));
-            assert!(matches!(panel.popups.last(), Some(PopupKind::Error(_))));
+            assert_eq!(panel.popups.last(), Some(&PopupKind::not_taken("Mail")));
             assert_eq!(panel.store.items.len(), 1, "still to be answered");
-            assert!(panel.show(1, ctx));
+            assert!(panel.show(1, true, ctx));
             assert_eq!(panel.detail.as_ref().unwrap().reply.text(), "On my way");
             panel.sent.push(sent(Some("On my way")));
             assert!(panel.told(1, true));
@@ -1122,6 +1269,10 @@ mod tests {
             panel.access = Access::Allowed;
             let mut d = Detail::new(&items.iter().collect::<Vec<_>>()).unwrap().already_open();
             d.toast = xml.and_then(super::super::toast::read);
+            if name == "chat" {
+                d.sender.0 = format!("{}x!App", super::super::toast::WHATSAPP);
+                d.toast.as_mut().unwrap().launch = "tag=123456789%40lid".into();
+            }
             d.reply.set(begun);
             if name == "failed" {
                 d.going = Going::Failed;

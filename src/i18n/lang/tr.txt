@@ -728,8 +728,6 @@ Mirror on both screens	İki ekranda da aynısını göster
 No matching apps	Eşleşen uygulama yok
 Plugged in	Prize takılı
 Primary display	Ana ekran
-Search apps	Uygulama ara
-Search results	Arama sonuçları
 Shut down	Bilgisayarı kapat
 Sign out	Oturumu kapat
 Sleep	Uyku
@@ -750,3 +748,17 @@ Sending…	Gönderiliyor…
 Sent	Gönderildi
 Write a reply	Yanıt yazın
 {} didn't respond	{} yanıt vermedi
+Incoming call	Gelen arama
+Answer	Yanıtla
+Decline	Reddet
+Apps	Uygulamalar
+Best match	En iyi eşleşme
+Copy path	Yolu kopyala
+Nothing found	Hiçbir şey bulunamadı
+Often used	Sık kullanılanlar
+Power	Güç
+Remove from list	Listeden kaldır
+Run as administrator	Yönetici olarak çalıştır
+Search apps, settings and files	Uygulama, ayar ve dosya ara
+Show in folder	Klasörde göster
+Web	Web

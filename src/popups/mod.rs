@@ -3,6 +3,7 @@
 //! the rest at `SizeClass::Popup`.
 
 pub mod banners;
+pub mod calls;
 pub mod osd;
 pub mod sources;
 pub mod volume_keys;
@@ -10,9 +11,14 @@ pub mod volume_keys;
 use std::collections::VecDeque;
 use std::mem::discriminant;
 
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
+
 use crate::i18n::{tr, trf};
 use crate::config::Rgba;
 use crate::layout::{RectF, SizeClass};
+use crate::notifications::panel::NotifAction;
+use crate::notifications::toast::Does;
+use crate::ui::hit::{Action, HitRegion};
 use crate::ui::painter::{Align, Painter, TextStyle};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +40,11 @@ pub enum PopupKind {
     /// `aumid`: the app it came from (empty: unknown); `id`: Windows' number
     /// for it, to open it by a click.
     Notification { id: u32, app: String, title: String, aumid: String },
+    /// Somebody calls: notification `id`, with the buttons (their numbers)
+    /// that answer or decline it.
+    Call { id: u32, app: String, who: String, aumid: String, face: Option<ID2D1Bitmap1>, buttons: Vec<(usize, Does)> },
+    /// A call going on since `since` (the app's clock), pointed at.
+    Talk { id: u32, who: String, face: Option<ID2D1Bitmap1>, since: u64, muted: bool },
     /// Something the Tools tab has done (or couldn't do).
     Note { glyph: char, title: String, detail: String },
 }
@@ -42,14 +53,35 @@ const ERROR_MS: u64 = 5000;
 const TIMER_MS: u64 = 8000;
 const REMINDER_MS: u64 = 12_000;
 const LONG_MS: u64 = 3000;
+/// A message being pointed at stays: it is about to be clicked. Looked at this
+/// often, and no longer than that, should the pointer only have been left there.
+const HOLD_MS: u64 = 700;
+const HOLD_MOST_MS: u64 = 20_000;
+/// It ends with the ringing; this is for an app that forgets to say so.
+const CALL_MS: u64 = 90_000;
+/// Longer than any call: no timer takes more than some 24 days.
+const TALK_CARD_MS: u64 = 24 * 3_600_000;
+/// The buttons of a call.
+const CALL_BUTTON: f32 = 44.0;
+const CALL_GAP: f32 = 12.0;
+const ANSWER: Rgba = Rgba(0x30, 0xD1, 0x58, 0xFF);
+const DECLINE: Rgba = Rgba(0xFF, 0x45, 0x3A, 0xFF);
 
 impl PopupKind {
+    /// `app` didn't take an answer or the press of a button.
+    pub fn not_taken(app: &str) -> PopupKind {
+        PopupKind::Note { glyph: '\u{E783}', title: app.into(), detail: trf("{} didn't respond", &[&app]) }
+    }
+
     /// How long this kind shows; `configured` is `popups.duration_ms`.
     fn duration(&self, configured: u64) -> u64 {
         match self {
             PopupKind::Error(_) => ERROR_MS,
             PopupKind::Timer { .. } => TIMER_MS,
             PopupKind::Reminder { .. } => REMINDER_MS,
+            PopupKind::Call { .. } => CALL_MS,
+            // For as long as the pointer is on it.
+            PopupKind::Talk { .. } => TALK_CARD_MS,
             PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => LONG_MS,
             _ => configured,
         }
@@ -62,6 +94,7 @@ impl PopupKind {
             PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Error(_) | PopupKind::Timer { .. } | PopupKind::Reminder { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => {
                 SizeClass::Popup
             },
+            PopupKind::Call { .. } | PopupKind::Talk { .. } => SizeClass::Call,
         }
     }
 
@@ -72,7 +105,19 @@ impl PopupKind {
 
     /// Waits until it can be seen, when the island is hidden or open.
     pub fn can_wait(&self) -> bool {
-        matches!(self, PopupKind::Reminder { .. })
+        matches!(self, PopupKind::Reminder { .. } | PopupKind::Call { .. })
+    }
+
+    fn is_call(&self) -> bool {
+        matches!(self, PopupKind::Call { .. })
+    }
+
+    pub fn is_talk(&self) -> bool {
+        matches!(self, PopupKind::Talk { .. })
+    }
+
+    pub fn is_call_of(&self, notification: u32) -> bool {
+        matches!(self, PopupKind::Call { id, .. } if *id == notification)
     }
 
     /// `other` takes its place; two reminders both show.
@@ -88,11 +133,26 @@ impl PopupKind {
 pub struct PopupQueue {
     showing: Option<(PopupKind, u64)>,
     waiting: VecDeque<(PopupKind, u64)>,
+    /// Since when the showing one is held by the pointer.
+    held: Option<u64>,
 }
 
 impl PopupQueue {
     pub fn push(&mut self, k: PopupKind, now_ms: u64, duration_ms: u64) {
         let dur = k.duration(duration_ms);
+        let calling = self.showing.as_ref().is_some_and(|(s, _)| s.is_call());
+        if k.is_call() && !calling {
+            // Nobody waits on the line for a message to end.
+            if let Some((was, _)) = self.showing.replace((k, now_ms + dur)).filter(|(w, _)| w.can_wait()) {
+                let again = was.duration(duration_ms);
+                self.waiting.push_front((was, again));
+            }
+            return;
+        }
+        if calling && !k.can_wait() {
+            // Old by the time the call has ended.
+            return;
+        }
         if let Some((cur, deadline)) = &mut self.showing {
             if cur.same_variant(&k) {
                 *cur = k;
@@ -110,6 +170,20 @@ impl PopupQueue {
         }
     }
 
+    /// The pointer is on the showing popup: a message stays a little longer.
+    pub fn hold(&mut self, now_ms: u64) {
+        let Some((PopupKind::Notification { .. }, deadline)) = &mut self.showing else { return };
+        let since = *self.held.get_or_insert(now_ms);
+        if now_ms.saturating_sub(since) < HOLD_MOST_MS {
+            *deadline = (*deadline).max(now_ms + HOLD_MS);
+        }
+    }
+
+    /// The pointer has left it.
+    pub fn let_go(&mut self) {
+        self.held = None;
+    }
+
     /// The popup to show at `now_ms`, advancing past expired ones.
     pub fn current(&mut self, now_ms: u64) -> Option<&PopupKind> {
         while let Some((_, deadline)) = self.showing {
@@ -119,6 +193,22 @@ impl PopupQueue {
             self.showing = self.waiting.pop_front().map(|(k, d)| (k, deadline + d));
         }
         self.showing.as_ref().map(|(k, _)| k)
+    }
+
+    /// The call of `notification` no longer rings.
+    pub fn end_call(&mut self, notification: u32, now_ms: u64) {
+        self.waiting.retain(|(k, _)| !k.is_call_of(notification));
+        if self.showing.as_ref().is_some_and(|(k, _)| k.is_call_of(notification)) {
+            self.showing = self.waiting.pop_front().map(|(k, d)| (k, now_ms + d));
+        }
+    }
+
+    /// The pointer has left the card of the call, or the call is over.
+    pub fn end_talk(&mut self, now_ms: u64) {
+        self.waiting.retain(|(k, _)| !k.is_talk());
+        if self.showing.as_ref().is_some_and(|(k, _)| k.is_talk()) {
+            self.showing = self.waiting.pop_front().map(|(k, d)| (k, now_ms + d));
+        }
     }
 
     /// When the showing popup ends (for arming a one-shot timer).
@@ -184,6 +274,8 @@ pub fn popup_content(k: &PopupKind) -> PopupContent {
         PopupKind::Timer { minutes } => ('\u{E916}', tr("Time's up").into(), trf("Your {} minute timer", &[minutes]), None),
         PopupKind::Reminder { what, when } => ('\u{E787}', what.clone(), when.clone(), None),
         PopupKind::Notification { app, title, .. } => ('\u{EA8F}', app.clone(), title.clone(), None),
+        PopupKind::Call { app, who, .. } => (GLYPH_CALL, who.clone(), format!("{}  ·  {app}", tr("Incoming call")), None),
+        PopupKind::Talk { who, .. } => (GLYPH_CALL, who.clone(), String::new(), None),
         PopupKind::Note { glyph, title, detail } => (*glyph, title.clone(), detail.clone(), None),
     };
     let muted = matches!(k, PopupKind::Volume { muted: true, .. });
@@ -216,8 +308,114 @@ fn draw_small(p: &mut Painter, r: RectF, c: &PopupContent) {
     }
 }
 
+const GLYPH_CALL: char = '\u{E717}';
+const GLYPH_VIDEO: char = '\u{E714}';
+const GLYPH_HANG_UP: char = '\u{E778}';
+
+/// Where a call's buttons are, from the right edge inwards: answering is
+/// outermost, as on a phone. What a button does isn't known: it has no place
+/// here, but on the page a click on the banner opens.
+fn call_buttons(r: RectF, buttons: &[(usize, Does)]) -> Vec<(RectF, usize, Does)> {
+    let order = |d: Does| match d {
+        Does::Answer => 0,
+        Does::AnswerVideo => 1,
+        _ => 2,
+    };
+    let mut known: Vec<(usize, Does)> = buttons.iter().copied().filter(|(_, d)| *d != Does::Other).collect();
+    known.sort_by_key(|(_, d)| order(*d));
+    known.dedup_by_key(|(_, d)| *d);
+    let at = |i: usize| RectF { x: r.x + r.w - 14.0 - CALL_BUTTON - i as f32 * (CALL_BUTTON + CALL_GAP), y: r.y + (r.h - CALL_BUTTON) / 2.0, w: CALL_BUTTON, h: CALL_BUTTON };
+    known.into_iter().enumerate().map(|(i, (n, d))| (at(i), n, d)).collect()
+}
+
+/// What the buttons of a call going on do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TalkDoes {
+    HangUp,
+    Mute,
+    /// Shows the app's own window.
+    Window,
+}
+
+/// Minutes and seconds, as every phone writes them.
+pub fn lasted(ms: u64) -> String {
+    let s = ms / 1000;
+    if s < 3600 { format!("{}:{:02}", s / 60, s % 60) } else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
+}
+
+fn draw_who(p: &mut Painter, r: RectF, face: &Option<ID2D1Bitmap1>, aumid: &str) -> RectF {
+    let pic = RectF { x: r.x + 14.0, y: r.y + (r.h - 44.0) / 2.0, w: 44.0, h: 44.0 };
+    match (face, crate::ui::app_icons::get(aumid)) {
+        (Some(who), app) => {
+            p.image(who, pic, 22.0);
+            if let Some(app) = app {
+                p.scaled_image(&app, RectF { x: pic.x + 28.0, y: pic.y + 28.0, w: 18.0, h: 18.0 });
+            }
+        }
+        (None, Some(app)) => p.scaled_image(&app, pic.inset(3.0)),
+        (None, None) => {
+            p.round_rect(pic, 22.0, Rgba(ANSWER.0, ANSWER.1, ANSWER.2, 0x2E));
+            p.icon(GLYPH_CALL, pic, 19.0, ANSWER);
+        }
+    }
+    pic
+}
+
+fn draw_words(p: &mut Painter, r: RectF, x: f32, right: f32, title: &str, detail: &str, detail_color: Rgba) {
+    let color = p.theme.text;
+    let w = (right - x).max(0.0);
+    let mid = r.y + r.h / 2.0;
+    p.text(title, RectF { x, y: mid - 20.0, w, h: 20.0 }, &TextStyle { size: 14.0, weight: 700, color, ..TextStyle::default() });
+    p.text(detail, RectF { x, y: mid + 1.0, w, h: 18.0 }, &TextStyle { size: 12.0, color: detail_color, ..TextStyle::default() });
+}
+
+/// The card of a call going on, at `now` on the app's clock.
+fn draw_talk(p: &mut Painter, r: RectF, k: &PopupKind, now: u64, hits: &mut Vec<HitRegion>) {
+    let PopupKind::Talk { who, face, since, muted, .. } = k else { return };
+    let theme = p.theme.clone();
+    let pic = draw_who(p, r, face, calls::APP_ID);
+    let faint = Rgba(theme.text.0, theme.text.1, theme.text.2, 0x1C);
+    let mut b = RectF { x: r.x + r.w - 14.0 - CALL_BUTTON, y: r.y + (r.h - CALL_BUTTON) / 2.0, w: CALL_BUTTON, h: CALL_BUTTON };
+    let white = Rgba(0xFF, 0xFF, 0xFF, 0xFF);
+    let microphone = if *muted { ('\u{EC54}', white, Rgba(0x10, 0x10, 0x12, 0xFF)) } else { ('\u{E720}', faint, theme.text) };
+    for ((glyph, back, ink), does) in [((GLYPH_HANG_UP, DECLINE, white), TalkDoes::HangUp), (microphone, TalkDoes::Mute), (('\u{E8A7}', faint, theme.text), TalkDoes::Window)] {
+        p.round_rect(b, CALL_BUTTON / 2.0, back);
+        p.icon(glyph, b, 17.0, ink);
+        hits.push(HitRegion { rect: b, action: Action::Notif(NotifAction::Talk(does)), drag: false });
+        b.x -= CALL_BUTTON + 9.0;
+    }
+    draw_words(p, r, pic.x + pic.w + 12.0, b.x + CALL_BUTTON - 1.0, who, &lasted(now.saturating_sub(*since)), ANSWER);
+}
+
+fn draw_call(p: &mut Painter, r: RectF, k: &PopupKind, hits: &mut Vec<HitRegion>) {
+    let PopupKind::Call { id, aumid, face, buttons, .. } = k else { return };
+    let c = popup_content(k);
+    let sub = p.theme.subtext;
+    let pic = draw_who(p, r, face, aumid);
+    let mut right = r.x + r.w - 16.0;
+    for (b, n, does) in call_buttons(r, buttons) {
+        let (glyph, color) = match does {
+            Does::Decline => (GLYPH_HANG_UP, DECLINE),
+            Does::AnswerVideo => (GLYPH_VIDEO, ANSWER),
+            _ => (GLYPH_CALL, ANSWER),
+        };
+        p.round_rect(b, CALL_BUTTON / 2.0, color);
+        p.icon(glyph, b, 18.0, Rgba(0xFF, 0xFF, 0xFF, 0xFF));
+        hits.push(HitRegion { rect: b, action: Action::Notif(NotifAction::Ringing(*id, n)), drag: false });
+        right = b.x - 10.0;
+    }
+    draw_words(p, r, pic.x + pic.w + 12.0, right, &c.title, &c.detail, sub);
+}
+
 /// Draws a popup filling `r` (the island at the popup's size).
-pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind) {
+/// `now`: the app's clock, for a call going on.
+pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind, now: u64, hits: &mut Vec<HitRegion>) {
+    if k.is_talk() {
+        return draw_talk(p, r, k, now, hits);
+    }
+    if k.is_call() {
+        return draw_call(p, r, k, hits);
+    }
     let c = popup_content(k);
     if k.size() == SizeClass::Level {
         return draw_small(p, r, &c);
@@ -310,6 +508,64 @@ mod tests {
         assert_eq!(q.current(2600), None);
     }
 
+    fn call(id: u32) -> PopupKind {
+        PopupKind::Call { id, app: "Chat".into(), who: "Anna".into(), aumid: String::new(), face: None, buttons: vec![(0, Does::Answer), (1, Does::Decline)] }
+    }
+
+    #[test]
+    fn a_call_takes_the_place_of_a_message_and_rings_until_it_is_over() {
+        let reminder = PopupKind::Reminder { what: "Tea".into(), when: "now".into() };
+        let mut q = PopupQueue::default();
+        q.push(reminder.clone(), 0, 1000);
+        q.push(call(7), 100, 1000);
+        q.push(PopupKind::Caps(true), 200, 1000);
+        assert_eq!(q.current(60_000), Some(&call(7)));
+        q.push(call(8), 60_000, 1000);
+        q.end_call(9, 60_000);
+        assert_eq!(q.current(60_001), Some(&call(7)), "another one ended");
+        q.end_call(7, 60_002);
+        assert_eq!(q.current(60_003), Some(&reminder), "it still has to be seen; the key isn't news any more");
+        q.end_call(8, 60_004);
+        assert_eq!(q.current(60_004 + REMINDER_MS), None, "a call that ended while it waited never shows");
+    }
+
+    #[test]
+    fn the_card_of_a_call_stays_until_it_is_left_and_gives_way_to_another_call() {
+        let talk = PopupKind::Talk { id: 1, who: "Anna".into(), face: None, since: 0, muted: false };
+        let mut q = PopupQueue::default();
+        q.push(talk.clone(), 0, 1000);
+        assert_eq!(q.current(3_600_000), Some(&talk));
+        q.end_talk(3_600_000);
+        assert_eq!(q.current(3_600_001), None);
+        q.push(talk, 0, 1000);
+        q.push(call(7), 10, 1000);
+        assert_eq!(q.current(20), Some(&call(7)));
+    }
+
+    #[test]
+    fn a_call_counts_minutes_and_hours() {
+        assert_eq!((lasted(3_400).as_str(), lasted(83_000).as_str(), lasted(3_723_000).as_str()), ("0:03", "1:23", "1:02:03"));
+    }
+
+    #[test]
+    fn answering_is_outermost_and_buttons_never_touch() {
+        let r = RectF { x: 0.0, y: 0.0, w: 400.0, h: 72.0 };
+        let b = call_buttons(r, &[(0, Does::Decline), (1, Does::Other), (2, Does::AnswerVideo), (3, Does::Answer), (4, Does::Answer)]);
+        assert_eq!(b.iter().map(|(_, n, _)| *n).collect::<Vec<_>>(), [3, 2, 0]);
+        assert!(b.windows(2).all(|w| w[1].0.x + w[1].0.w < w[0].0.x));
+        assert!(call_buttons(r, &[(0, Does::Other)]).is_empty());
+    }
+
+    #[test]
+    #[ignore = "a picture to look at"]
+    fn picture_a_call() {
+        let long = PopupKind::Call { id: 1, app: "An app with a long name".into(), who: "Somebody whose name goes on for longer than there is room".into(), aumid: String::new(), face: None, buttons: vec![(0, Does::Answer), (1, Does::AnswerVideo), (2, Does::Decline)] };
+        let talk = |who: &str, muted| PopupKind::Talk { id: 1, who: who.into(), face: None, since: 0, muted };
+        for (name, k) in [("call", call(1)), ("call-long", long), ("call-talk", talk("Anna", false)), ("call-talk-muted", talk("Somebody whose name goes on for longer", true))] {
+            crate::ui::painter::shot::take(name, 400, 72, |p| draw(p, RectF { x: 0.0, y: 0.0, w: 400.0, h: 72.0 }, &k, 83_000, &mut Vec::new()));
+        }
+    }
+
     #[test]
     fn different_kind_queues_fifo() {
         let mut q = PopupQueue::default();
@@ -318,6 +574,27 @@ mod tests {
         assert_eq!(q.current(200), Some(&PopupKind::Caps(true)));
         assert_eq!(q.current(1600), Some(&PopupKind::Mic(true)));
         assert_eq!(q.current(3200), None);
+    }
+
+    #[test]
+    fn a_message_waits_for_the_pointer_on_it_but_not_for_ever() {
+        let n = PopupKind::Notification { id: 1, app: "Chat".into(), title: "Anna".into(), aumid: String::new() };
+        let mut q = PopupQueue::default();
+        q.push(n.clone(), 0, 1000);
+        let mut at = LONG_MS;
+        while at < 15_000 {
+            q.hold(at);
+            assert_eq!(q.current(at), Some(&n), "at {at}");
+            at += HOLD_MS;
+        }
+        q.let_go();
+        assert_eq!(q.current(at + HOLD_MS), None);
+        q.push(n.clone(), 100_000, 1000);
+        (0..60).for_each(|i| q.hold(100_000 + i * HOLD_MS));
+        assert_eq!(q.current(100_000 + 60 * HOLD_MS), None, "the pointer was only left there");
+        q.push(PopupKind::Caps(true), 200_000, 1000);
+        q.hold(200_900);
+        assert_eq!(q.current(201_001), None, "nothing to click there");
     }
 
     #[test]

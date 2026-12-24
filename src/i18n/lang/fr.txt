@@ -728,8 +728,6 @@ Mirror on both screens	Dupliquer sur les deux écrans
 No matching apps	Aucune application trouvée
 Plugged in	Branché
 Primary display	Écran principal
-Search apps	Rechercher une application
-Search results	Résultats de recherche
 Shut down	Arrêter
 Sign out	Se déconnecter
 Sleep	Mettre en veille
@@ -750,3 +748,17 @@ Sending…	Envoi…
 Sent	Envoyé
 Write a reply	Écrire une réponse
 {} didn't respond	{} n'a pas répondu
+Incoming call	Appel entrant
+Answer	Répondre
+Decline	Refuser
+Apps	Applications
+Best match	Meilleur résultat
+Copy path	Copier le chemin
+Nothing found	Aucun résultat
+Often used	Souvent utilisées
+Power	Marche/Arrêt
+Remove from list	Retirer de la liste
+Run as administrator	Exécuter en tant qu'administrateur
+Search apps, settings and files	Rechercher applications, paramètres et fichiers
+Show in folder	Afficher dans le dossier
+Web	Web
