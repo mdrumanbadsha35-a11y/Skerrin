@@ -7,7 +7,6 @@ use std::cell::Cell;
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, PROPERTYKEY, RECT, WPARAM};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
@@ -15,9 +14,9 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     DeregisterShellHookWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, EnumWindows, FindWindowExW, GA_ROOT,
-    GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW,
+    GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, OBJID_WINDOW, PostMessageW,
-    IsIconic, IsWindowArranged, IsZoomed, RegisterShellHookWindow, RegisterWindowMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    IsIconic, IsZoomed, RegisterShellHookWindow, RegisterWindowMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
     GetWindowRect, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_TOPMOST, SetWindowPos, SwitchToThisWindow, GW_HWNDNEXT, GetTopWindow, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW,
 };
@@ -247,26 +246,14 @@ fn uncover(h: isize) {
 pub fn bring_forward(h: isize) {
     let hwnd = HWND(h as *mut _);
     unsafe {
-        let iconic = IsIconic(hwnd).as_bool();
         let zoomed = IsZoomed(hwnd).as_bool();
-        let arranged = IsWindowArranged(hwnd).as_bool();
         let parked = is_parked(hwnd);
-        let method = if iconic || parked {
-            let maximised = parked && zoomed;
+        if IsIconic(hwnd).as_bool() || parked {
             let _ = ShowWindow(hwnd, SW_RESTORE);
-            if maximised {
+            if parked && zoomed {
                 let _ = ShowWindow(hwnd, SW_MAXIMIZE);
-                "ShowWindow(SW_RESTORE)+ShowWindow(SW_MAXIMIZE)"
-            } else {
-                "ShowWindow(SW_RESTORE)"
             }
-        } else {
-            "none(not_iconic)"
-        };
-        crate::log::debug(&format!(
-            "restorediag: activate hwnd=0x{:X} iconic={iconic} zoomed={zoomed} arranged={arranged} parked={parked} method={method}",
-            h as usize
-        ));
+        }
         if SetForegroundWindow(hwnd).as_bool() {
             return;
         }
@@ -351,16 +338,6 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 pub fn minimize(h: isize) {
     let hwnd = HWND(h as *mut _);
     unsafe {
-        let t = GetTickCount64();
-        let iconic = IsIconic(hwnd).as_bool();
-        let zoomed = IsZoomed(hwnd).as_bool();
-        let arranged = IsWindowArranged(hwnd).as_bool();
-        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-        let exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        crate::log::debug(&format!(
-            "restorediag: t={t}ms minimize hwnd=0x{:X} iconic={iconic} zoomed={zoomed} arranged={arranged} style=0x{style:08X} exstyle=0x{exstyle:08X} method=ShowWindow(SW_MINIMIZE)",
-            h as usize
-        ));
         let _ = ShowWindow(hwnd, SW_MINIMIZE);
     }
 }

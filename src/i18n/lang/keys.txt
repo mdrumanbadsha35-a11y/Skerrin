@@ -11,6 +11,7 @@ About this PC
 Accent colour
 Accessibility
 Activation
+Add a reminder
 Add a reminder, e.g. Meeting 15:30
 Add a task, e.g. Pay rent friday
 Add a time, like 6pm or tomorrow
@@ -40,6 +41,8 @@ Auto
 Auto-hide
 Automatic
 Background
+Battery
+Battery low
 Battery opens
 Behaviour
 Best match
@@ -160,6 +163,7 @@ File shelf
 Files
 Find an app
 Find “Calendar Subscription URL” (or a project's “Project calendar feed”).
+Finds apps, settings and files
 Fit
 Fitted to its apps, or along the whole edge like Windows' taskbar
 Floating
@@ -388,6 +392,7 @@ Ocean
 Of the words in the island, the dock and Settings
 Off
 Off: nothing is counted. It never leaves your PC.
+Off: only who wrote, for when others see your screen
 Off: the Windows key still opens Start
 Office couldn't be started
 Office couldn't convert that file
@@ -413,11 +418,11 @@ Open after hovering
 Open config file
 Open corners
 Open data folder
+Open file location
 Open height
 Open network
 Open width
 Open {}
-Opens Windows' search
 Opens the Search tab from any app
 Or copy a website's link or a program's path, then press Paste link.
 Over maximised windows
@@ -551,6 +556,7 @@ Taskbar settings
 Tasks
 Temperature
 Text
+Text of messages
 Text size
 That PDF can't be read
 That calendar is here already.
@@ -663,6 +669,7 @@ What the closed island shows
 What you copy, kept for later
 Whatever you start shows up here
 When a network connects or disconnects
+When it starts to charge, and when it runs low
 When nothing is playing
 When several apps have music, the island shows this one
 Where Islet goes

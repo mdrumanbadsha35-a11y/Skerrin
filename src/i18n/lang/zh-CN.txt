@@ -344,7 +344,6 @@ Open data folder	打开数据文件夹
 Open height	展开时高度
 Open width	展开时宽度
 Open {}	打开 {}
-Opens Windows' search	打开 Windows 搜索
 Opens the Search tab from any app	在任何应用中打开“搜索”标签页
 Over maximised windows	窗口最大化时
 PC screen only	仅电脑屏幕
@@ -762,3 +761,11 @@ Run as administrator	以管理员身份运行
 Search apps, settings and files	搜索应用、设置和文件
 Show in folder	在文件夹中显示
 Web	网页
+Add a reminder	添加提醒
+Battery	电池
+Battery low	电量低
+Finds apps, settings and files	查找应用、设置和文件
+Off: only who wrote, for when others see your screen	关闭：仅显示发送者，适合他人能看到屏幕时
+Text of messages	消息内容
+When it starts to charge, and when it runs low	开始充电时和电量不足时
+Open file location	打开文件位置

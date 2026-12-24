@@ -273,10 +273,14 @@ impl WidgetsPanel {
             let side = if wide { CARD_SIDE } else { CARD_SIDE_NARROW };
             let top = card.y + (card.h - LINE_H) / 2.0;
             let line = RectF { x: card.x + side, y: top, w: card.w - 2.0 * side, h: 16.0 };
-            let name = if wide { trf("Drive {}", &[&d.letter]) } else { d.letter.to_string() };
-            let free = if wide { trf("{} free", &[&d.free]) } else { d.free.clone() };
-            p.text(&name, line, &style(11.5, 400, theme.text));
-            p.text(&free, line, &right);
+            let left = style(11.5, 400, theme.text);
+            // As many words as there is room for beside each other.
+            let (named, letter) = (trf("Drive {}", &[&d.letter]), d.letter.to_string());
+            let said = [(&named, trf("{} free", &[&d.free])), (&named, d.free.clone()), (&letter, d.free.clone())];
+            let fits = |(name, free): &&(&String, String)| p.text_width(name, &left) + p.text_width(free, &right) + 8.0 <= line.w;
+            let (name, free) = said.iter().find(fits).unwrap_or(&said[2]);
+            p.text(name, line, &left);
+            p.text(free, line, &right);
             p.progress(RectF { y: top + LINE_H - 6.0, h: 4.0, ..line }, d.value, theme.accent);
         }
     }

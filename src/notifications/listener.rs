@@ -115,6 +115,7 @@ fn run(tx: &EventSender, rx: &Receiver<Cmd>, refresh: Sender<Cmd>) -> windows::c
         tx.send(AppEvent::NotificationAccess(false));
         return Ok(());
     }
+    super::windows_settings::watch_quiet();
     tx.send(AppEvent::NotificationAccess(true));
     // Change events are the cheap path; many desktop apps don't get them,
     // so fall back to polling while the island is on screen.

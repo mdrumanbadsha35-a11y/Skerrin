@@ -344,7 +344,6 @@ Open data folder	Ouvrir le dossier de données
 Open height	Hauteur (ouvert)
 Open width	Largeur (ouvert)
 Open {}	Ouvrir {}
-Opens Windows' search	Ouvre la recherche Windows
 Opens the Search tab from any app	Ouvre l'onglet Recherche depuis n'importe quelle application
 Over maximised windows	Sur les fenêtres agrandies
 PC screen only	Écran du PC uniquement
@@ -762,3 +761,11 @@ Run as administrator	Exécuter en tant qu'administrateur
 Search apps, settings and files	Rechercher applications, paramètres et fichiers
 Show in folder	Afficher dans le dossier
 Web	Web
+Add a reminder	Ajouter un rappel
+Battery	Batterie
+Battery low	Batterie faible
+Finds apps, settings and files	Trouve applications, paramètres et fichiers
+Off: only who wrote, for when others see your screen	Désactivé : seulement qui écrit, si d'autres voient votre écran
+Text of messages	Texte des messages
+When it starts to charge, and when it runs low	Quand elle commence à charger et quand elle est faible
+Open file location	Ouvrir l'emplacement du fichier

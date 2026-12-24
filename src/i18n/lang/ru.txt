@@ -344,7 +344,6 @@ Open data folder	Открыть папку данных
 Open height	Высота в открытом виде
 Open width	Ширина в открытом виде
 Open {}	Открыть {}
-Opens Windows' search	Открывает поиск Windows
 Opens the Search tab from any app	Открывает вкладку «Поиск» из любого приложения
 Over maximised windows	Над развернутыми окнами
 PC screen only	Только экран компьютера
@@ -762,3 +761,11 @@ Run as administrator	Запуск от имени администратора
 Search apps, settings and files	Поиск приложений, параметров и файлов
 Show in folder	Показать в папке
 Web	Интернет
+Add a reminder	Добавить напоминание
+Battery	Батарея
+Battery low	Низкий заряд
+Finds apps, settings and files	Находит приложения, параметры и файлы
+Off: only who wrote, for when others see your screen	Выкл.: только кто написал, если экран видят другие
+Text of messages	Текст сообщений
+When it starts to charge, and when it runs low	Когда начинается зарядка и когда заряд низкий
+Open file location	Открыть расположение файла

@@ -344,7 +344,6 @@ Open data folder	Datenordner öffnen
 Open height	Höhe (offen)
 Open width	Breite (offen)
 Open {}	{} öffnen
-Opens Windows' search	Öffnet die Windows-Suche
 Opens the Search tab from any app	Öffnet den Tab „Suche“ aus jeder App
 Over maximised windows	Über maximierten Fenstern
 PC screen only	Nur PC-Bildschirm
@@ -762,3 +761,11 @@ Run as administrator	Als Administrator ausführen
 Search apps, settings and files	Apps, Einstellungen und Dateien suchen
 Show in folder	Im Ordner anzeigen
 Web	Web
+Add a reminder	Erinnerung hinzufügen
+Battery	Akku
+Battery low	Akku schwach
+Finds apps, settings and files	Findet Apps, Einstellungen und Dateien
+Off: only who wrote, for when others see your screen	Aus: nur wer schreibt, falls andere deinen Bildschirm sehen
+Text of messages	Text der Nachrichten
+When it starts to charge, and when it runs low	Wenn er zu laden beginnt und wenn er fast leer ist
+Open file location	Dateipfad öffnen

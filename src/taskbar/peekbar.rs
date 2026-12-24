@@ -142,7 +142,6 @@ impl Host {
         // The dock stayed as it was for them (see `on_bar_left`).
         let left = self.bars.get(bar).is_some_and(|b| !pointer_in(b.on_screen()));
         if left && self.hover.is_none() {
-            log::debug(&format!("dockanim: close_peek bar={} zoom_cfg={}", bar, self.cfg.zoom));
             self.bars[bar].show_hover(None, &self.theme);
             self.move_lens(bar, None);
             if self.cfg.zoom {
@@ -157,17 +156,10 @@ impl Host {
     /// forgotten all the same, so coming back to the button tracks it again.
     pub(super) fn on_bar_left(&mut self, i: usize) {
         if self.peek.as_ref().is_some_and(|p| p.bar == i) {
-            log::debug(&format!("dockanim: on_bar_left bar={i} deferred_by_peek=true"));
             self.hover = None;
             self.tip.hide();
             return;
         }
-        log::debug(&format!(
-            "dockanim: on_bar_left bar={i} lens_on={} lens_s={:.2} has_anim={}",
-            self.bars[i].lens.on,
-            self.bars[i].lens.strength,
-            self.bars[i].has_animations()
-        ));
         self.set_hover(i, None);
         self.move_lens(i, None);
         if self.cfg.zoom {

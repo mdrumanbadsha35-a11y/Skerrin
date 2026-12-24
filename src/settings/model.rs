@@ -263,7 +263,9 @@ pub fn pages() -> Vec<Page> {
                 row(k!("Bluetooth devices"), "", toggle("popups", "bluetooth", |c| c.popups.bluetooth)),
                 row(k!("Bluetooth devices disconnecting"), "", toggle("popups", "bluetooth_gone", |c| c.popups.bluetooth_gone)),
                 row(k!("Wi-Fi"), k!("When a network connects or disconnects"), toggle("popups", "wifi", |c| c.popups.wifi)),
+                row(k!("Battery"), k!("When it starts to charge, and when it runs low"), toggle("popups", "battery", |c| c.popups.battery)),
                 row(k!("Notifications"), k!("New notifications drop down from the island"), toggle("popups", "notifications", |c| c.popups.notifications)),
+                row(k!("Text of messages"), k!("Off: only who wrote, for when others see your screen"), toggle("popups", "message_text", |c| c.popups.message_text)),
             ],
         },
         Page {
@@ -390,7 +392,7 @@ pub fn pages() -> Vec<Page> {
                     },
                 ),
                 row(k!("Start on the dock"), k!("Off: the Windows key still opens Start"), toggle("taskbar", "start", |c| c.taskbar.start)),
-                row(k!("Search on the dock"), k!("Opens Windows' search"), toggle("taskbar", "search", |c| c.taskbar.search)),
+                row(k!("Search on the dock"), k!("Finds apps, settings and files"), toggle("taskbar", "search", |c| c.taskbar.search)),
                 row(k!("Microphone on the dock"), k!("Shows when it's muted or in use; a click opens its settings"), toggle("taskbar", "mic", |c| c.taskbar.mic)),
                 row(k!("Network on the dock"), k!("Wi-Fi or cable; a click shows how fast it is"), toggle("taskbar", "network", |c| c.taskbar.network)),
                 row(k!("Network speed always shown"), k!("Down and up beside the icon, every second"), toggle("taskbar", "net_speed", |c| c.taskbar.net_speed)),

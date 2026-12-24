@@ -344,7 +344,6 @@ Open data folder	डेटा फ़ोल्डर खोलें
 Open height	खुलने पर ऊँचाई
 Open width	खुलने पर चौड़ाई
 Open {}	{} खोलें
-Opens Windows' search	Windows खोज खोलता है
 Opens the Search tab from any app	किसी भी ऐप से खोज टैब खोलता है
 Over maximised windows	अधिकतम विंडो पर
 PC screen only	केवल PC स्क्रीन
@@ -762,3 +761,11 @@ Run as administrator	व्यवस्थापक के रूप में �
 Search apps, settings and files	ऐप्स, सेटिंग्स और फ़ाइलें खोजें
 Show in folder	फ़ोल्डर में दिखाएँ
 Web	वेब
+Add a reminder	रिमाइंडर जोड़ें
+Battery	बैटरी
+Battery low	बैटरी कम है
+Finds apps, settings and files	ऐप्स, सेटिंग्स और फ़ाइलें खोजता है
+Off: only who wrote, for when others see your screen	बंद: सिर्फ़ किसने लिखा, जब दूसरे आपकी स्क्रीन देखते हों
+Text of messages	संदेशों का टेक्स्ट
+When it starts to charge, and when it runs low	जब चार्ज होना शुरू हो और जब बैटरी कम हो
+Open file location	फ़ाइल का स्थान खोलें

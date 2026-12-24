@@ -10,7 +10,7 @@ use windows::Win32::UI::Shell::{
     BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SHGetIDListFromObject, SHOpenFolderAndSelectItems, SIGDN, ShellExecuteW,
     SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, SW_SHOWNORMAL};
 use windows::core::{HSTRING, Result, w};
 
 use super::{AppItem, News};
@@ -136,13 +136,30 @@ pub fn look_for_apps() {
 
 /// Starts app `id` as administrator; Windows asks first.
 pub fn run_as_admin(id: &str) {
-    if !valid_app_id(id) {
+    if valid_app_id(id) {
+        run_entry_as_admin(&format!("shell:AppsFolder\\{id}"));
+    }
+}
+
+/// The same for a pin's entry. On a thread of its own: it takes until Windows'
+/// question is answered.
+pub fn run_entry_as_admin(entry: &str) {
+    if entry.chars().any(char::is_control) {
         return;
     }
-    let item = HSTRING::from(format!("shell:AppsFolder\\{id}"));
-    let done = unsafe { ShellExecuteW(None, w!("runas"), &item, None, None, SW_SHOWNORMAL) };
-    if done.0 as isize <= 32 {
-        log::debug("an app didn't start as administrator");
+    let item = HSTRING::from(entry);
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    let spawned = std::thread::Builder::new().name("run-as-admin".into()).spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let done = ShellExecuteW(None, w!("runas"), &item, None, None, SW_SHOWNORMAL);
+        if done.0 as isize <= 32 {
+            log::debug("an app didn't start as administrator");
+        }
+    });
+    if let Err(e) = spawned {
+        log::debug(&format!("starting as administrator failed: {e}"));
     }
 }
 

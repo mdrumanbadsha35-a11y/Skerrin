@@ -23,7 +23,8 @@ use crate::ui::painter::{Align, Painter, TextStyle};
 use crate::{kept, log, tools};
 
 const HEAD: f32 = 26.0;
-const TILE_H: f32 = 81.0;
+/// Two rows of them fill the tab at its usual height.
+const TILE_H: f32 = 79.0;
 /// Tiles are at least this wide; they share what is left.
 const TILE_MIN: f32 = 80.0;
 const GAP: f32 = 6.0;

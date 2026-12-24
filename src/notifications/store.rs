@@ -1,4 +1,4 @@
-//! The notifications Windows currently holds, grouped by app.
+//! The notifications Windows currently holds, grouped by who sent them.
 
 use std::collections::HashSet;
 
@@ -41,15 +41,16 @@ impl NotifStore {
         self.items.drain(..).map(|i| i.id).collect()
     }
 
-    /// Items per app, newest first; apps ordered by their newest item.
-    pub fn grouped(&self) -> Vec<(String, Vec<&NotifItem>)> {
+    /// Those of one sender (an app and the title it gave) together, newest
+    /// first, and the senders by their newest.
+    pub fn by_sender(&self) -> Vec<Vec<&NotifItem>> {
         let mut sorted: Vec<&NotifItem> = self.items.iter().collect();
         sorted.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then(b.id.cmp(&a.id)));
-        let mut out: Vec<(String, Vec<&NotifItem>)> = Vec::new();
+        let mut out: Vec<Vec<&NotifItem>> = Vec::new();
         for i in sorted {
-            match out.iter_mut().find(|(app, _)| *app == i.app) {
-                Some((_, v)) => v.push(i),
-                None => out.push((i.app.clone(), vec![i])),
+            match out.iter_mut().find(|v| v[0].aumid == i.aumid && v[0].title == i.title) {
+                Some(v) => v.push(i),
+                None => out.push(vec![i]),
             }
         }
         out
@@ -97,14 +98,14 @@ mod tests {
     }
 
     #[test]
-    fn grouped_orders_apps_by_newest() {
+    fn one_senders_are_together_and_the_newest_come_first() {
         let mut s = NotifStore::default();
-        for x in [n(1, "Mail", 10), n(2, "Chat", 30), n(3, "Mail", 20)] {
+        let from = |id, app: &str, who: &str, at| NotifItem { title: who.into(), ..n(id, app, at) };
+        for x in [from(1, "Chat", "Anna", 10), from(2, "Mail", "Anna", 30), from(3, "Chat", "Anna", 20), from(4, "Chat", "Mira", 15)] {
             s.upsert(x);
         }
-        let g = s.grouped();
-        assert_eq!(g.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>(), ["Chat", "Mail"]);
-        assert_eq!(g[1].1.iter().map(|i| i.id).collect::<Vec<_>>(), [3, 1]);
+        let ids: Vec<Vec<u32>> = s.by_sender().iter().map(|v| v.iter().map(|i| i.id).collect()).collect();
+        assert_eq!(ids, [vec![2], vec![3, 1], vec![4]], "the same name in another app is somebody else");
     }
 
     #[test]

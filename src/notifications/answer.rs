@@ -48,6 +48,8 @@ pub struct Found {
 #[derive(Debug)]
 pub enum News {
     Found { id: u32, found: Option<Box<Found>> },
+    /// Who it is from, and whether it can be answered.
+    Looks { id: u32, face: Option<Pixels>, answers: bool },
     /// Somebody calls: notification `id` rings.
     Rings { id: u32, found: Box<Found> },
     /// The app took the answer or button of notification `id`, or didn't.
@@ -62,12 +64,33 @@ pub fn look(id: u32, aumid: String, tx: EventSender) {
     });
 }
 
-/// Says so if one of these new notifications (number, app) is a call.
+fn tell_looks(id: u32, aumid: &str, toast: &Toast, tx: &EventSender) {
+    let face = toast.face.as_deref().and_then(|s| picture(s, aumid, FACE_PX)).map(whole);
+    let answers = toast.field.is_some() && receiver(aumid).is_some();
+    tx.send(AppEvent::Notif(News::Looks { id, face, answers }));
+}
+
+/// Finds the pictures of who wrote these (number, app), which have been there
+/// for a while.
+pub fn look_at_senders(all: Vec<(u32, String)>, tx: EventSender) {
+    crate::net::spawn("notification", move || {
+        for (id, aumid) in all {
+            if let Some(toast) = read_now(id, &aumid) {
+                tell_looks(id, &aumid, &toast, &tx);
+            }
+        }
+    });
+}
+
+/// Says of each of these new notifications (number, app) whether it is a call,
+/// or else how it looks.
 pub fn listen_for_calls(new: Vec<(u32, String)>, tx: EventSender) {
     crate::net::spawn("notification", move || {
         for (id, aumid) in new {
-            if let Some(toast) = read(id, &aumid).filter(|t| t.call) {
-                tx.send(AppEvent::Notif(News::Rings { id, found: Box::new(with_pictures(toast, &aumid)) }));
+            match read(id, &aumid) {
+                Some(toast) if toast.call => tx.send(AppEvent::Notif(News::Rings { id, found: Box::new(with_pictures(toast, &aumid)) })),
+                Some(toast) => tell_looks(id, &aumid, &toast, &tx),
+                None => {}
             }
         }
     });
@@ -80,7 +103,7 @@ fn with_pictures(mut toast: Toast, aumid: &str) -> Found {
         toast.buttons.retain(|b| b.by == By::Link);
     }
     let load = |src: &Option<String>, px| src.as_deref().and_then(|s| picture(s, aumid, px));
-    let (face, picture) = (load(&toast.face, FACE_PX), load(&toast.picture, PICTURE_PX));
+    let (face, picture) = (load(&toast.face, FACE_PX).map(whole), load(&toast.picture, PICTURE_PX));
     Found { toast, face, picture }
 }
 
@@ -247,11 +270,49 @@ fn picture(src: &str, aumid: &str, px: u32) -> Option<Pixels> {
     decode_pixels(&std::fs::read(&path).ok()?, px).ok()
 }
 
+/// Pictures of who wrote are shown round. One with a shape of its own, as a
+/// file's icon, gets as much room around it as it takes to stay whole.
+fn whole(p: Pixels) -> Pixels {
+    let (w, h, px) = &p;
+    let (w, h) = (*w as usize, *h as usize);
+    let seen = |x: usize, y: usize| px[(y * w + x) * 4 + 3] >= 16;
+    if w == 0 || h == 0 || [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].into_iter().any(|(x, y)| seen(x, y)) {
+        return p;
+    }
+    let all = || (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|(x, y)| seen(*x, *y));
+    let Some((left, top, right, bottom)) = all().fold(None, |b: Option<(usize, usize, usize, usize)>, (x, y)| {
+        Some(b.map_or((x, y, x, y), |(l, t, r, m)| (l.min(x), t.min(y), r.max(x), m.max(y))))
+    }) else {
+        return p;
+    };
+    let (cx, cy) = ((left + right + 1) as f32 / 2.0, (top + bottom + 1) as f32 / 2.0);
+    let far = all().map(|(x, y)| (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy)).fold(0.0, f32::max);
+    let side = (2.0 * far).ceil() as usize + 2;
+    let (dx, dy) = ((side as f32 / 2.0 - cx).round() as isize, (side as f32 / 2.0 - cy).round() as isize);
+    let mut out = vec![0u8; side * side * 4];
+    for (x, y) in all() {
+        let (tx, ty) = (x as isize + dx, y as isize + dy);
+        if (0..side as isize).contains(&tx) && (0..side as isize).contains(&ty) {
+            let (from, to) = ((y * w + x) * 4, (ty as usize * side + tx as usize) * 4);
+            out[to..to + 4].copy_from_slice(&px[from..from + 4]);
+        }
+    }
+    (side as u32, side as u32, out)
+}
+
 /// Windows tells of a new one a moment before it has written it down.
 const LOOK_AGAIN_MS: [u64; 4] = [0, 60, 200, 600];
 
+fn store() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db"))
+}
+
+fn read_now(id: u32, aumid: &str) -> Option<Toast> {
+    toast::read(&payload(&store()?, id, aumid)?)
+}
+
 fn read(id: u32, aumid: &str) -> Option<Toast> {
-    let file = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db");
+    let file = store()?;
     let xml = LOOK_AGAIN_MS.iter().find_map(|ms| {
         std::thread::sleep(std::time::Duration::from_millis(*ms));
         payload(&file, id, aumid)
@@ -337,6 +398,23 @@ mod tests {
         assert_eq!(guid(&id), Some(GUID::from_u128(0xbebd6a5e_1b14_4a57_a195_c772d28b6d15)));
         assert_eq!(packaged(m, "Other"), None);
         assert_eq!(guid("nonsense"), None);
+    }
+
+    #[test]
+    fn a_files_icon_stays_whole_in_the_circle_and_a_photo_fills_it() {
+        // A page, taller than wide, in a see-through square.
+        let icon = |x: usize, y: usize| (12..36).contains(&x) && (4..44).contains(&y);
+        let made = |solid: &dyn Fn(usize, usize) -> bool| (48u32, 48u32, (0..48 * 48).flat_map(|i| if solid(i % 48, i / 48) { [9, 9, 9, 255] } else { [0; 4] }).collect::<Vec<u8>>());
+        let (w, h, px) = whole(made(&icon));
+        assert_eq!(w, h);
+        let r = w as f32 / 2.0;
+        let kept: Vec<usize> = (0..(w * h) as usize).filter(|i| px[i * 4 + 3] == 255).collect();
+        assert_eq!(kept.len(), 24 * 40, "all of it");
+        assert!(kept.iter().all(|i| ((i % w as usize) as f32 + 0.5 - r).hypot((i / w as usize) as f32 + 0.5 - r) <= r), "within the circle");
+        let photo = made(&|_, _| true);
+        assert_eq!(whole(photo.clone()), photo);
+        let nothing = made(&|_, _| false);
+        assert_eq!(whole(nothing.clone()), nothing);
     }
 
     #[test]

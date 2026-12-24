@@ -42,6 +42,19 @@ impl Keyboard {
         }
     }
 
+    /// The same without a click to go by, which Windows doesn't always grant:
+    /// then nothing changes.
+    pub fn focus_unasked(&mut self, hwnd: HWND) {
+        let before = unsafe { GetForegroundWindow() };
+        if self.has_keyboard() || !crate::taskbar::take_front(hwnd) || unsafe { GetForegroundWindow() } != hwnd {
+            return;
+        }
+        (self.active, self.own) = (true, hwnd.0 as isize);
+        if before != hwnd && !before.is_invalid() {
+            self.prev = Some(before.0 as isize);
+        }
+    }
+
     /// Whether what is typed comes here: the user may have clicked into
     /// another window since.
     pub fn has_keyboard(&self) -> bool {
@@ -176,6 +189,32 @@ fn caret_x(field_x: f32, field_w: f32, text_w: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window like the island's, in a program nobody has clicked in.
+    #[test]
+    #[ignore = "takes the keyboard for a moment"]
+    fn live_the_keyboard_comes_without_a_click_and_goes_back() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE};
+        let before = unsafe { GetForegroundWindow() };
+        let h = unsafe { CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, windows::core::w!("STATIC"), None, WS_POPUP | WS_VISIBLE, 4, 4, 4, 4, None, None, None, None) }.unwrap();
+        let mut k = Keyboard::default();
+        k.focus_unasked(h);
+        let had = k.has_keyboard();
+        k.release();
+        // Handing over needs messages to be taken, as the app always does.
+        for _ in 0..20 {
+            let mut m = MSG::default();
+            while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&m) };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let now = unsafe { GetForegroundWindow() };
+        let back = now == before;
+        let _ = unsafe { DestroyWindow(h) };
+        println!("had it: {had}, given back: {back}");
+        assert!(had && back);
+    }
 
     #[test]
     fn caret_sits_after_the_text_and_never_past_the_field() {

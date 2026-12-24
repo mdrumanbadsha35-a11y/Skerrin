@@ -702,7 +702,6 @@ Which assistants the AI tab shows	Thẻ AI hiện những trợ lý nào
 Pop up when Windows' banners are off	Vẫn bật lên khi biểu ngữ của Windows đã tắt
 Turn off an app's banners in Windows to see it only here	Tắt biểu ngữ của một ứng dụng trong Windows để chỉ thấy nó ở đây
 Search on the dock	Tìm kiếm trên thanh dock
-Opens Windows' search	Mở tìm kiếm của Windows
 Support PixelPerch	Ủng hộ PixelPerch
 Start on the dock	Start trên dock
 Off: the Windows key still opens Start	Tắt: phím Windows vẫn mở Start
@@ -762,3 +761,11 @@ Run as administrator	Chạy với quyền quản trị viên
 Search apps, settings and files	Tìm ứng dụng, cài đặt và tệp
 Show in folder	Hiện trong thư mục
 Web	Web
+Add a reminder	Thêm lời nhắc
+Battery	Pin
+Battery low	Pin yếu
+Finds apps, settings and files	Tìm ứng dụng, cài đặt và tệp
+Off: only who wrote, for when others see your screen	Tắt: chỉ hiện ai đã viết, khi người khác nhìn thấy màn hình
+Text of messages	Nội dung tin nhắn
+When it starts to charge, and when it runs low	Khi bắt đầu sạc và khi pin yếu
+Open file location	Mở vị trí tệp

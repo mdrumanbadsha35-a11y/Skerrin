@@ -14,7 +14,6 @@ use std::cell::Cell;
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromRect, MonitorFromWindow};
-use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect,
@@ -182,12 +181,6 @@ unsafe extern "system" fn on_event(
         return;
     }
     if event == EVENT_SYSTEM_MINIMIZESTART || event == EVENT_SYSTEM_MINIMIZEEND {
-        let name = if event == EVENT_SYSTEM_MINIMIZESTART { "MINIMIZESTART" } else { "MINIMIZEEND" };
-        let (t, iconic) = unsafe { (GetTickCount64(), !hwnd.is_invalid() && IsIconic(hwnd).as_bool()) };
-        crate::log::debug(&format!(
-            "restorediag: t={t}ms winevent={name} hwnd=0x{:X} iconic={iconic} id_obj={id_object} id_child={id_child}",
-            hwnd.0 as usize
-        ));
         post();
         return;
     }

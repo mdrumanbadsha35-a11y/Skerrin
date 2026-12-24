@@ -12,11 +12,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_BACK, VK_CONTROL, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, IsIconic, IsZoomed, KillTimer, SHELLHOOKINFO, SetTimer, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    ASFW_ANY, AllowSetForegroundWindow, KillTimer, SHELLHOOKINFO, SetTimer, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER,
 };
 
 use super::bar::{BarHit, ICON, TaskCell};
+use super::appmenu::{AppMenu, Line};
 use super::flyout::{self, Flyout, FlyoutKind, MenuOf, MenuRowKind, RowHit};
 use super::geometry;
 use super::jumplist::{self, JumpAction};
@@ -1043,16 +1044,7 @@ impl Host {
 
     /// Puts `open` up in place of any flyout showing (which fades away).
     pub(super) fn replace_flyout(&mut self, open: OpenFlyout) {
-        let new_hwnd = open.flyout.hwnd;
         if let Some(old) = self.flyout.replace(open) {
-            log::debug(&format!(
-                "startdiag: t={}ms replace_flyout old={:?} new={:?} fading={} {}",
-                flyout::diag_tick(),
-                old.flyout.hwnd.0,
-                new_hwnd.0,
-                self.fading.len(),
-                flyout::diag_fg_summary()
-            ));
             self.fade(old.flyout);
         }
     }
@@ -1061,15 +1053,6 @@ impl Host {
     /// after doesn't reopen it.
     pub(super) fn close_flyout(&mut self) {
         if let Some(f) = self.flyout.take() {
-            let hwnd = f.flyout.hwnd;
-            log::debug(&format!(
-                "startdiag: t={}ms close_flyout.enter hwnd={:?} kind={:?} fading={} {}",
-                flyout::diag_tick(),
-                hwnd.0,
-                f.flyout.kind,
-                self.fading.len(),
-                flyout::diag_fg_summary()
-            ));
             let was_tray = f.is_overflow();
             let bar = f.bar;
             self.last_close = Some((f.flyout.kind.clone(), bar, now_ms()));
@@ -1078,13 +1061,6 @@ impl Host {
             if was_tray && bar < self.bars.len() {
                 self.redraw(bar);
             }
-            log::debug(&format!(
-                "startdiag: t={}ms close_flyout.exit hwnd={:?} fading={} {}",
-                flyout::diag_tick(),
-                hwnd.0,
-                self.fading.len(),
-                flyout::diag_fg_summary()
-            ));
         }
     }
 
@@ -1102,14 +1078,6 @@ impl Host {
 
     /// The fade is over: the closed flyouts' windows go.
     pub(super) fn drop_faded(&mut self) {
-        if !self.fading.is_empty() {
-            log::debug(&format!(
-                "startdiag: t={}ms drop_faded count={} {}",
-                flyout::diag_tick(),
-                self.fading.len(),
-                flyout::diag_fg_summary()
-            ));
-        }
         self.fading.clear();
         if let Some(b) = self.bars.first() {
             unsafe {
@@ -1138,13 +1106,6 @@ impl Host {
     }
 
     fn toggle_start_as(&mut self, i: usize, mut debounce: bool, search: bool) {
-        let cur = self.flyout.as_ref().map(|f| (f.flyout.hwnd.0, &f.flyout.kind, f.bar));
-        log::debug(&format!(
-            "startdiag: t={}ms toggle_start bar={i} debounce={debounce} current_flyout={cur:?} fading={} {}",
-            flyout::diag_tick(),
-            self.fading.len(),
-            flyout::diag_fg_summary()
-        ));
         let kind = FlyoutKind::Start;
         if let Some(f) = self.flyout.as_ref().filter(|f| f.flyout.kind == kind) {
             let same = f.bar == i && f.start.as_ref().is_some_and(|s| s.search_first == search);
@@ -1157,11 +1118,6 @@ impl Host {
         }
         let last = self.last_close.as_ref().filter(|(_, b, _)| *b == i).map(|(k, _, t)| (k, *t));
         if !flyout::should_reopen_for(last, &kind, now_ms(), debounce) {
-            log::debug(&format!(
-                "startdiag: t={}ms toggle_start suppressed_by_should_reopen {}",
-                flyout::diag_tick(),
-                flyout::diag_fg_summary()
-            ));
             return;
         }
         let anchor = self.bars[i].part_on_screen(if search { BarHit::Search } else { BarHit::Start }).unwrap_or_else(|| {
@@ -1289,6 +1245,50 @@ impl Host {
         }
     }
 
+    fn start_state(&mut self) -> Option<&mut StartState> {
+        self.flyout.as_mut()?.start.as_mut()
+    }
+
+    /// Line `i` of the right-click menu in Start was clicked.
+    fn run_app_menu(&mut self, i: usize) {
+        let hwnd = self.flyout.as_ref().map(|f| f.flyout.hwnd).unwrap_or_default();
+        let Some(state) = self.start_state() else { return };
+        let Some((menu, line)) = state.menu.take().and_then(|m| m.line(i).map(|l| (m, l))) else { return };
+        if matches!(line, Line::Open | Line::Admin)
+            && let (Some(f), Some(finder)) = (&menu.found, &mut state.finder)
+        {
+            finder.used(f);
+        }
+        if matches!(line, Line::Pin | Line::Unpin) {
+            self.toggle_pin_entry(&menu.entry);
+        } else {
+            unsafe {
+                // What opens may come to the front.
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+            }
+            if AppMenu::run(&menu, line, hwnd) {
+                return self.close_flyout();
+            }
+        }
+        self.draw_start_flyout();
+    }
+
+    /// Pins an app that has no button yet, or takes it off again.
+    pub(super) fn toggle_pin_entry(&mut self, entry: &str) {
+        let list = self.cfg.pinned.clone().unwrap_or_default();
+        let slot = pins::slot_of(&list, entry);
+        let unpinned = slot.and_then(|s| list.get(s).cloned());
+        self.set_pinned(slot.map_or_else(|| pins::pinned_with(&list, entry), |s| pins::pinned_without(&list, s)));
+        let list = self.cfg.pinned.clone().unwrap_or_default();
+        if let Some(s) = self.start_state() {
+            s.set_pinned(&list);
+        }
+        // As with a button's own menu (#38).
+        if let Some(entry) = unpinned {
+            pins::unpin_from_windows(&entry);
+        }
+    }
+
     fn on_start_flyout(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         match msg {
             msg if msg == startmenu::WM_START_TICK => {
@@ -1341,6 +1341,8 @@ impl Host {
            WM_MOUSEWHEEL => {
     let delta = (wp.0 >> 16) as u16 as i16;
     if let Some(s) = self.flyout.as_mut().and_then(|f| f.start.as_mut()) {
+        // Its app would scroll away from under it.
+        s.close_menu();
         s.scroll_by_delta(delta);
     }
 }
@@ -1364,6 +1366,9 @@ impl Host {
             }
             WM_KEYDOWN => {
                 let vk = wp.0 as u16;
+                if self.start_state().is_some_and(StartState::close_menu) {
+                    self.draw_start_flyout();
+                }
                 if vk == VK_BACK.0 {
                     if self.flyout.as_mut().and_then(|f| f.start.as_mut()).is_some_and(StartState::backspace) {
                         self.draw_start_flyout();
@@ -1415,6 +1420,13 @@ impl Host {
                     f.start.as_mut().and_then(|s| s.hit(x, y)).map(|(h, _)| h)
                 };
                 match hit {
+                    Some(StartHit::Menu(Some(i))) => self.run_app_menu(i),
+                    Some(StartHit::Menu(None)) => {}
+                    Some(StartHit::MenuAway) => {
+                        if self.start_state().is_some_and(StartState::close_menu) {
+                            self.draw_start_flyout();
+                        }
+                    }
                     Some(StartHit::Settings) => {
     self.close_flyout();
     startmenu::open_settings();
@@ -1461,6 +1473,16 @@ Some(StartHit::Scrollbar) => {}
                     }
                 }
             }
+            WM_RBUTTONUP => {
+                let pins = self.cfg.pinned.clone().unwrap_or_default();
+                let f = self.flyout.as_mut()?;
+                let (px, py) = point(lp);
+                let (x, y) = f.flyout.to_dip(px, py);
+                if f.start.as_mut().is_some_and(|s| s.open_menu(x, y, &pins)) {
+                    self.draw_start_flyout();
+                }
+            }
+            WM_CLOSE if wp.0 == 1 && self.start_state().is_some_and(StartState::close_menu) => self.draw_start_flyout(),
             WM_CLOSE => self.on_flyout_left(),
             _ => return None,
         }
@@ -1558,23 +1580,12 @@ Some(StartHit::Scrollbar) => {}
     }
 }
 
-/// Owned lookup outcome for `HSHELL_GETMINRECT`, so any thread-local cache
-/// borrow can be released before touching `SHELLHOOKINFO` or Win32 APIs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum MinRectLookup {
-    NoBars,
-    NoGroup,
-    NoRect { mon: String, part: BarHit },
-    Found { mon: String, part: BarHit, rect: RectI },
-}
-
 /// Pure, reentrancy-safe snapshot of bar-0's task button geometry and window
 /// group indices, allowing `HSHELL_GETMINRECT` to be serviced synchronously
 /// even while `HOST` is mutably borrowed (`BUSY == true`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct MinRectCache {
     pub bar_hwnds: Vec<isize>,
-    pub monitor_id: Option<String>,
     pub shown_tasks: usize,
     pub task_rects: Vec<Option<RectI>>,
     pub more_rect: Option<RectI>,
@@ -1586,80 +1597,29 @@ impl MinRectCache {
         self.bar_hwnds.contains(&hwnd)
     }
 
-    pub(super) fn lookup(&self, hwnd: isize) -> MinRectLookup {
-        let Some(mon) = self.monitor_id.as_deref() else {
-            return MinRectLookup::NoBars;
-        };
-        let Some(&g) = self.window_groups.get(&hwnd) else {
-            return MinRectLookup::NoGroup;
-        };
-        let part = if g < self.shown_tasks { BarHit::Task(g) } else { BarHit::More };
-        let rect = match part {
-            BarHit::Task(idx) => self.task_rects.get(idx).copied().flatten(),
-            BarHit::More => self.more_rect,
-            _ => None,
-        };
-        match rect {
-            Some(rect) => MinRectLookup::Found { mon: mon.to_owned(), part, rect },
-            None => MinRectLookup::NoRect { mon: mon.to_owned(), part },
-        }
+    /// Where the button of `hwnd`'s app is on the screen.
+    pub(super) fn lookup(&self, hwnd: isize) -> Option<RectI> {
+        let g = *self.window_groups.get(&hwnd)?;
+        if g < self.shown_tasks { self.task_rects.get(g).copied().flatten() } else { self.more_rect }
     }
 }
 
 /// Shared synchronous `HSHELL_GETMINRECT` handler used by both idle
 /// (`Host::min_rect`) and `BUSY == true` (`MIN_RECTS` cache) paths.
-pub(super) fn apply_min_rect(lp: isize, source: &str, lookup: impl FnOnce(isize) -> MinRectLookup) -> LRESULT {
-    let t = unsafe { GetTickCount64() };
+pub(super) fn apply_min_rect(lp: isize, lookup: impl FnOnce(isize) -> Option<RectI>) -> LRESULT {
     let info = lp as *mut SHELLHOOKINFO;
     if info.is_null() {
-        log::debug(&format!("restorediag: t={t}ms min_rect({source}) null SHELLHOOKINFO -> LRESULT(0)"));
         return LRESULT(0);
     }
     // SAFETY: for HSHELL_GETMINRECT, lParam is a SHELLHOOKINFO Windows
-    // keeps alive for this synchronous call.
-    let (raw_hwnd, in_rc) = unsafe { ((*info).hwnd, (*info).rc) };
-    let hwnd = raw_hwnd.0 as isize;
-    let (iconic, zoomed, style, exstyle) = unsafe {
-        (
-            IsIconic(raw_hwnd).as_bool(),
-            IsZoomed(raw_hwnd).as_bool(),
-            GetWindowLongPtrW(raw_hwnd, GWL_STYLE) as u32,
-            GetWindowLongPtrW(raw_hwnd, GWL_EXSTYLE) as u32,
-        )
-    };
-    match lookup(hwnd) {
-        MinRectLookup::NoBars => {
-            log::debug(&format!(
-                "restorediag: t={t}ms min_rect({source}) hwnd=0x{:X} iconic={iconic} zoomed={zoomed} in_rc=({},{},{},{}) style=0x{style:08X} exstyle=0x{exstyle:08X} no bars -> LRESULT(0)",
-                hwnd as usize, in_rc.left, in_rc.top, in_rc.right, in_rc.bottom
-            ));
-            LRESULT(0)
-        }
-        MinRectLookup::NoGroup => {
-            log::debug(&format!(
-                "restorediag: t={t}ms min_rect({source}) hwnd=0x{:X} iconic={iconic} zoomed={zoomed} in_rc=({},{},{},{}) style=0x{style:08X} exstyle=0x{exstyle:08X} no group -> LRESULT(0)",
-                hwnd as usize, in_rc.left, in_rc.top, in_rc.right, in_rc.bottom
-            ));
-            LRESULT(0)
-        }
-        MinRectLookup::NoRect { mon, part } => {
-            log::debug(&format!(
-                "restorediag: t={t}ms min_rect({source}) hwnd=0x{:X} iconic={iconic} zoomed={zoomed} in_rc=({},{},{},{}) style=0x{style:08X} exstyle=0x{exstyle:08X} bar=0 mon={mon} part={part:?} no rect -> LRESULT(0)",
-                hwnd as usize, in_rc.left, in_rc.top, in_rc.right, in_rc.bottom
-            ));
-            LRESULT(0)
-        }
-        MinRectLookup::Found { mon, part, rect: r } => {
-            unsafe {
-                (*info).rc = RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-            }
-            log::debug(&format!(
-                "restorediag: t={t}ms min_rect({source}) hwnd=0x{:X} iconic={iconic} zoomed={zoomed} in_rc=({},{},{},{}) style=0x{style:08X} exstyle=0x{exstyle:08X} bar=0 mon={mon} part={part:?} rc=({},{},{},{}) -> LRESULT(1)",
-                hwnd as usize, in_rc.left, in_rc.top, in_rc.right, in_rc.bottom, r.left, r.top, r.right, r.bottom
-            ));
-            LRESULT(1)
-        }
+    // keeps alive for this synchronous call. `lookup` has let go of any borrow
+    // by the time it is written to.
+    let hwnd = unsafe { (*info).hwnd }.0 as isize;
+    let Some(r) = lookup(hwnd) else { return LRESULT(0) };
+    unsafe {
+        (*info).rc = RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
     }
+    LRESULT(1)
 }
 
 impl Host {
@@ -1676,7 +1636,6 @@ impl Host {
         let Some(bar) = self.bars.first() else {
             return MinRectCache {
                 bar_hwnds,
-                monitor_id: None,
                 shown_tasks: 0,
                 task_rects: Vec::new(),
                 more_rect: None,
@@ -1688,7 +1647,6 @@ impl Host {
         let more_rect = bar.part_on_screen(BarHit::More);
         MinRectCache {
             bar_hwnds,
-            monitor_id: Some(bar.monitor.id.clone()),
             shown_tasks,
             task_rects,
             more_rect,
@@ -1699,18 +1657,10 @@ impl Host {
     /// `HSHELL_GETMINRECT`: a window is minimising; it animates into its
     /// app's button on the first dock (or into "more").
     pub(super) fn min_rect(&self, lp: isize) -> LRESULT {
-        apply_min_rect(lp, "live", |hwnd| {
-            let Some(bar) = self.bars.first() else {
-                return MinRectLookup::NoBars;
-            };
-            let Some(g) = self.tasks.group_of(hwnd) else {
-                return MinRectLookup::NoGroup;
-            };
-            let part = if g < bar.shown_tasks() { BarHit::Task(g) } else { BarHit::More };
-            match bar.part_on_screen(part) {
-                Some(rect) => MinRectLookup::Found { mon: bar.monitor.id.clone(), part, rect },
-                None => MinRectLookup::NoRect { mon: bar.monitor.id.clone(), part },
-            }
+        apply_min_rect(lp, |hwnd| {
+            let bar = self.bars.first()?;
+            let g = self.tasks.group_of(hwnd)?;
+            bar.part_on_screen(if g < bar.shown_tasks() { BarHit::Task(g) } else { BarHit::More })
         })
     }
 

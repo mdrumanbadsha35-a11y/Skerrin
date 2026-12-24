@@ -3,6 +3,7 @@
 //! the rest at `SizeClass::Popup`.
 
 pub mod banners;
+pub mod battery;
 pub mod calls;
 pub mod osd;
 pub mod sources;
@@ -16,7 +17,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use crate::i18n::{tr, trf};
 use crate::config::Rgba;
 use crate::layout::{RectF, SizeClass};
-use crate::notifications::panel::NotifAction;
+use crate::notifications::panel::{GLYPH_NOTE, NotifAction, headline};
 use crate::notifications::toast::Does;
 use crate::ui::hit::{Action, HitRegion};
 use crate::ui::painter::{Align, Painter, TextStyle};
@@ -38,8 +39,11 @@ pub enum PopupKind {
     /// A reminder from the Calendar tab.
     Reminder { what: String, when: String },
     /// `aumid`: the app it came from (empty: unknown); `id`: Windows' number
-    /// for it, to open it by a click.
-    Notification { id: u32, app: String, title: String, aumid: String },
+    /// for it, to open it by a click. `body` is empty when it isn't to be shown.
+    /// The face, and whether it can be answered, are known a moment later (`dress`).
+    Notification { id: u32, app: String, title: String, aumid: String, body: String, face: Option<ID2D1Bitmap1>, answers: bool },
+    /// It starts to charge, or runs low.
+    Battery { percent: u8, plugged: bool },
     /// Somebody calls: notification `id`, with the buttons (their numbers)
     /// that answer or decline it.
     Call { id: u32, app: String, who: String, aumid: String, face: Option<ID2D1Bitmap1>, buttons: Vec<(usize, Does)> },
@@ -53,6 +57,8 @@ const ERROR_MS: u64 = 5000;
 const TIMER_MS: u64 = 8000;
 const REMINDER_MS: u64 = 12_000;
 const LONG_MS: u64 = 3000;
+/// A message has more to read.
+const MESSAGE_MS: u64 = 5000;
 /// A message being pointed at stays: it is about to be clicked. Looked at this
 /// often, and no longer than that, should the pointer only have been left there.
 const HOLD_MS: u64 = 700;
@@ -82,7 +88,8 @@ impl PopupKind {
             PopupKind::Call { .. } => CALL_MS,
             // For as long as the pointer is on it.
             PopupKind::Talk { .. } => TALK_CARD_MS,
-            PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => LONG_MS,
+            PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Battery { .. } | PopupKind::Note { .. } => LONG_MS,
+            PopupKind::Notification { .. } => MESSAGE_MS,
             _ => configured,
         }
     }
@@ -90,11 +97,11 @@ impl PopupKind {
     /// The island's size for it.
     pub fn size(&self) -> SizeClass {
         match self {
-            PopupKind::Volume { .. } | PopupKind::Brightness(_) | PopupKind::Mic(_) | PopupKind::Caps(_) => SizeClass::Level,
-            PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Error(_) | PopupKind::Timer { .. } | PopupKind::Reminder { .. } | PopupKind::Notification { .. } | PopupKind::Note { .. } => {
+            PopupKind::Volume { .. } | PopupKind::Brightness(_) | PopupKind::Mic(_) | PopupKind::Caps(_) | PopupKind::Battery { .. } => SizeClass::Level,
+            PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Error(_) | PopupKind::Timer { .. } | PopupKind::Reminder { .. } | PopupKind::Note { .. } => {
                 SizeClass::Popup
             },
-            PopupKind::Call { .. } | PopupKind::Talk { .. } => SizeClass::Call,
+            PopupKind::Notification { .. } | PopupKind::Call { .. } | PopupKind::Talk { .. } => SizeClass::Call,
         }
     }
 
@@ -118,6 +125,20 @@ impl PopupKind {
 
     pub fn is_call_of(&self, notification: u32) -> bool {
         matches!(self, PopupKind::Call { id, .. } if *id == notification)
+    }
+
+    /// What was found out about notification `of` since it came; whether it is
+    /// this one.
+    pub fn dress(&mut self, of: u32, who: &Option<ID2D1Bitmap1>, can_answer: bool) -> bool {
+        let PopupKind::Notification { id, face, answers, .. } = self else { return false };
+        if *id != of {
+            return false;
+        }
+        if who.is_some() {
+            face.clone_from(who);
+        }
+        *answers = can_answer;
+        true
     }
 
     /// `other` takes its place; two reminders both show.
@@ -193,6 +214,12 @@ impl PopupQueue {
             self.showing = self.waiting.pop_front().map(|(k, d)| (k, deadline + d));
         }
         self.showing.as_ref().map(|(k, _)| k)
+    }
+
+    /// See `PopupKind::dress`; whether it is the one showing.
+    pub fn dress(&mut self, of: u32, who: &Option<ID2D1Bitmap1>, can_answer: bool) -> bool {
+        self.waiting.iter_mut().for_each(|(k, _)| _ = k.dress(of, who, can_answer));
+        self.showing.as_mut().is_some_and(|(k, _)| k.dress(of, who, can_answer))
     }
 
     /// The call of `notification` no longer rings.
@@ -273,7 +300,18 @@ pub fn popup_content(k: &PopupKind) -> PopupContent {
         PopupKind::Error(msg) => ('\u{E783}', tr("Settings error").into(), msg.clone(), None),
         PopupKind::Timer { minutes } => ('\u{E916}', tr("Time's up").into(), trf("Your {} minute timer", &[minutes]), None),
         PopupKind::Reminder { what, when } => ('\u{E787}', what.clone(), when.clone(), None),
-        PopupKind::Notification { app, title, .. } => ('\u{EA8F}', app.clone(), title.clone(), None),
+        PopupKind::Notification { app, title, body, .. } => {
+            let detail = if body.trim().is_empty() { app } else { body };
+            (GLYPH_NOTE, headline(title, app).to_string(), detail.trim().to_string(), None)
+        }
+        PopupKind::Battery { percent, plugged } => {
+            let title = match (plugged, percent) {
+                (false, _) => tr("Battery low"),
+                (true, 100..) => tr("Plugged in"),
+                (true, _) => tr("Charging"),
+            };
+            ('\u{E83F}', title.into(), format!("{percent}%"), None)
+        }
         PopupKind::Call { app, who, .. } => (GLYPH_CALL, who.clone(), format!("{}  ·  {app}", tr("Incoming call")), None),
         PopupKind::Talk { who, .. } => (GLYPH_CALL, who.clone(), String::new(), None),
         PopupKind::Note { glyph, title, detail } => (*glyph, title.clone(), detail.clone(), None),
@@ -283,12 +321,15 @@ pub fn popup_content(k: &PopupKind) -> PopupContent {
 }
 
 /// The small pill: an icon, then a bar and its number, or a name and a word.
-fn draw_small(p: &mut Painter, r: RectF, c: &PopupContent) {
+fn draw_small(p: &mut Painter, r: RectF, c: &PopupContent, battery: Option<(u8, bool)>) {
     let theme = p.theme.clone();
     let dark = p.is_dark();
-    let icon = RectF { x: r.x + 12.0, y: r.y, w: 20.0, h: r.h };
+    let icon = RectF { x: r.x + 12.0, y: r.y, w: if battery.is_some() { crate::ui::battery::WIDTH } else { 20.0 }, h: r.h };
     let icon_color = if c.muted { theme.subtext } else { theme.text };
-    p.icon(c.glyph, icon, 15.0, icon_color);
+    match battery {
+        Some((percent, plugged)) => crate::ui::battery::draw(p, icon, percent, plugged),
+        None => p.icon(c.glyph, icon, 15.0, icon_color),
+    }
     let word_color = if c.muted { theme.subtext } else { theme.text };
     let word = TextStyle { size: 12.5, weight: 600, color: word_color, align: Align::Right, ..TextStyle::default() };
     let (left, right) = (icon.x + icon.w + 10.0, r.x + r.w - 14.0);
@@ -343,7 +384,9 @@ pub fn lasted(ms: u64) -> String {
     if s < 3600 { format!("{}:{:02}", s / 60, s % 60) } else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
 }
 
-fn draw_who(p: &mut Painter, r: RectF, face: &Option<ID2D1Bitmap1>, aumid: &str) -> RectF {
+/// Their picture with the app's on its corner, or what there is of the two;
+/// with neither, `sign`.
+fn draw_who(p: &mut Painter, r: RectF, face: &Option<ID2D1Bitmap1>, aumid: &str, sign: (char, Rgba)) -> RectF {
     let pic = RectF { x: r.x + 14.0, y: r.y + (r.h - 44.0) / 2.0, w: 44.0, h: 44.0 };
     match (face, crate::ui::app_icons::get(aumid)) {
         (Some(who), app) => {
@@ -354,8 +397,9 @@ fn draw_who(p: &mut Painter, r: RectF, face: &Option<ID2D1Bitmap1>, aumid: &str)
         }
         (None, Some(app)) => p.scaled_image(&app, pic.inset(3.0)),
         (None, None) => {
-            p.round_rect(pic, 22.0, Rgba(ANSWER.0, ANSWER.1, ANSWER.2, 0x2E));
-            p.icon(GLYPH_CALL, pic, 19.0, ANSWER);
+            let (glyph, c) = sign;
+            p.round_rect(pic, 22.0, Rgba(c.0, c.1, c.2, 0x2E));
+            p.icon(glyph, pic, 19.0, c);
         }
     }
     pic
@@ -373,7 +417,7 @@ fn draw_words(p: &mut Painter, r: RectF, x: f32, right: f32, title: &str, detail
 fn draw_talk(p: &mut Painter, r: RectF, k: &PopupKind, now: u64, hits: &mut Vec<HitRegion>) {
     let PopupKind::Talk { who, face, since, muted, .. } = k else { return };
     let theme = p.theme.clone();
-    let pic = draw_who(p, r, face, calls::APP_ID);
+    let pic = draw_who(p, r, face, calls::APP_ID, (GLYPH_CALL, ANSWER));
     let faint = Rgba(theme.text.0, theme.text.1, theme.text.2, 0x1C);
     let mut b = RectF { x: r.x + r.w - 14.0 - CALL_BUTTON, y: r.y + (r.h - CALL_BUTTON) / 2.0, w: CALL_BUTTON, h: CALL_BUTTON };
     let white = Rgba(0xFF, 0xFF, 0xFF, 0xFF);
@@ -391,7 +435,7 @@ fn draw_call(p: &mut Painter, r: RectF, k: &PopupKind, hits: &mut Vec<HitRegion>
     let PopupKind::Call { id, aumid, face, buttons, .. } = k else { return };
     let c = popup_content(k);
     let sub = p.theme.subtext;
-    let pic = draw_who(p, r, face, aumid);
+    let pic = draw_who(p, r, face, aumid, (GLYPH_CALL, ANSWER));
     let mut right = r.x + r.w - 16.0;
     for (b, n, does) in call_buttons(r, buttons) {
         let (glyph, color) = match does {
@@ -407,6 +451,40 @@ fn draw_call(p: &mut Painter, r: RectF, k: &PopupKind, hits: &mut Vec<HitRegion>
     draw_words(p, r, pic.x + pic.w + 12.0, right, &c.title, &c.detail, sub);
 }
 
+const GLYPH_REPLY: char = '\u{E97A}';
+const REPLY_SIZE: f32 = 32.0;
+
+/// Somebody writes: who, in which app, and up to two lines of what.
+fn draw_message(p: &mut Painter, r: RectF, k: &PopupKind) {
+    let PopupKind::Notification { app, aumid, face, answers, .. } = k else { return };
+    let theme = p.theme.clone();
+    let c = popup_content(k);
+    let pic = draw_who(p, r, face, aumid, (c.glyph, theme.accent));
+    let x = pic.x + pic.w + 12.0;
+    let mut right = r.x + r.w - 16.0;
+    if *answers {
+        // Pointed at, all of it opens, with a line to answer in: this says so.
+        let b = RectF { x: right - REPLY_SIZE + 2.0, y: r.y + (r.h - REPLY_SIZE) / 2.0, w: REPLY_SIZE, h: REPLY_SIZE };
+        p.round_rect(b, REPLY_SIZE / 2.0, Rgba(theme.text.0, theme.text.1, theme.text.2, 0x18));
+        p.icon(GLYPH_REPLY, b, 13.0, theme.text);
+        right = b.x - 12.0;
+    }
+    let w = (right - x).max(0.0);
+    let text = TextStyle { size: 12.0, color: theme.subtext, ..TextStyle::default() };
+    let lines = p.fitted(&c.detail, w, 34.0, &text);
+    let below = lines.as_ref().map_or(0.0, |l| Painter::lines_height(l).ceil());
+    let top = r.y + ((r.h - 19.0 - below) / 2.0).round();
+    // The app only where it says something new.
+    let small = TextStyle { size: 11.0, align: Align::Right, ..text };
+    let aw = if c.title == *app || c.detail == *app { 0.0 } else { (p.text_width(app, &small).ceil() + 2.0).min(w * 0.35) };
+    p.text(app, RectF { x: right - aw, y: top + 1.0, w: aw, h: 17.0 }, &small);
+    let title = TextStyle { size: 13.0, weight: 700, color: theme.text, ..TextStyle::default() };
+    p.text(&c.title, RectF { x, y: top, w: (w - aw - if aw > 0.0 { 10.0 } else { 0.0 }).max(0.0), h: 18.0 }, &title);
+    if let Some(l) = lines {
+        p.draw_lines(&l, x, top + 19.0, theme.subtext);
+    }
+}
+
 /// Draws a popup filling `r` (the island at the popup's size).
 /// `now`: the app's clock, for a call going on.
 pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind, now: u64, hits: &mut Vec<HitRegion>) {
@@ -416,38 +494,26 @@ pub fn draw(p: &mut Painter, r: RectF, k: &PopupKind, now: u64, hits: &mut Vec<H
     if k.is_call() {
         return draw_call(p, r, k, hits);
     }
+    if matches!(k, PopupKind::Notification { .. }) {
+        return draw_message(p, r, k);
+    }
     let c = popup_content(k);
     if k.size() == SizeClass::Level {
-        return draw_small(p, r, &c);
+        let battery = if let PopupKind::Battery { percent, plugged } = k { Some((*percent, *plugged)) } else { None };
+        return draw_small(p, r, &c, battery);
     }
     let theme = p.theme.clone();
     let dark = p.is_dark();
     let hair = p.hairline();
     let accent = if matches!(k, PopupKind::Error(_)) { Rgba(0xFF, 0x6B, 0x6B, 0xFF) } else { theme.accent };
     let tile = RectF { x: r.x + 12.0, y: r.y + (r.h - 40.0) / 2.0, w: 40.0, h: 40.0 };
-    // A notification shows its app's own picture once it is ready (#24).
-    let app = match k {
-        PopupKind::Notification { aumid, .. } => crate::ui::app_icons::get(aumid),
-        _ => None,
-    };
-    match app {
-        Some(bmp) => {
-            let well_bg = Rgba(theme.text.0, theme.text.1, theme.text.2, if dark { 0x10 } else { 0x0A });
-            let well_border = if dark { Rgba(0xFF, 0xFF, 0xFF, 0x1A) } else { Rgba(0x00, 0x00, 0x00, 0x14) };
-            p.round_rect(tile, 12.0, well_bg);
-            p.round_rect_stroke(tile, 12.0, hair, well_border);
-            p.scaled_image(&bmp, RectF { x: tile.x + 4.0, y: tile.y + 4.0, w: 32.0, h: 32.0 });
-        }
-        None => {
-            let fill_a = if dark { 0x2E } else { 0x22 };
-            p.round_rect(tile, 12.0, Rgba(accent.0, accent.1, accent.2, fill_a));
-            if dark {
-                p.sheen(tile, 12.0, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 14);
-            }
-            p.round_rect_stroke(tile, 12.0, hair, Rgba(accent.0, accent.1, accent.2, if dark { 0x52 } else { 0x48 }));
-            p.icon(c.glyph, tile, 18.0, accent);
-        }
+    let fill_a = if dark { 0x2E } else { 0x22 };
+    p.round_rect(tile, 12.0, Rgba(accent.0, accent.1, accent.2, fill_a));
+    if dark {
+        p.sheen(tile, 12.0, Rgba(0xFF, 0xFF, 0xFF, 0xFF), 14);
     }
+    p.round_rect_stroke(tile, 12.0, hair, Rgba(accent.0, accent.1, accent.2, if dark { 0x52 } else { 0x48 }));
+    p.icon(c.glyph, tile, 18.0, accent);
 
     let text_x = tile.x + tile.w + 12.0;
     let text_w = (r.x + r.w - 16.0 - text_x).max(0.0);
@@ -576,12 +642,58 @@ mod tests {
         assert_eq!(q.current(3200), None);
     }
 
+    fn message(id: u32, title: &str, body: &str) -> PopupKind {
+        PopupKind::Notification { id, app: "Chat".into(), title: title.into(), aumid: String::new(), body: body.into(), face: None, answers: false }
+    }
+
+    #[test]
+    fn a_message_says_who_wrote_and_what_or_else_in_which_app() {
+        let said = |k: &PopupKind| {
+            let c = popup_content(k);
+            (c.title, c.detail)
+        };
+        assert_eq!(said(&message(1, "Anna", "Lunch?\nAt one")), ("Anna".into(), "Lunch?\nAt one".into()));
+        assert_eq!(said(&message(1, "Anna", " ")), ("Anna".into(), "Chat".into()), "its text isn't to be shown");
+        assert_eq!(said(&message(1, "", "Backup done")), ("Chat".into(), "Backup done".into()));
+    }
+
+    #[test]
+    fn what_is_found_out_about_a_message_reaches_it_shown_or_waiting() {
+        let answers = |k: Option<&PopupKind>| matches!(k, Some(PopupKind::Notification { answers: true, .. }));
+        let mut q = PopupQueue::default();
+        q.push(message(1, "Anna", "Lunch?"), 0, 1000);
+        assert!(!q.dress(2, &None, true) && !answers(q.current(1)), "another one");
+        assert!(q.dress(1, &None, true) && answers(q.current(2)));
+        let mut q = PopupQueue::default();
+        q.push(PopupKind::Caps(true), 0, 1000);
+        q.push(message(1, "Anna", "Lunch?"), 0, 1000);
+        assert!(!q.dress(1, &None, true), "not the one that shows");
+        assert!(answers(q.current(1001)));
+    }
+
+    #[test]
+    #[ignore = "a picture to look at"]
+    fn picture_a_message() {
+        let long = "I could be at the lighthouse at one, if the bus is on time for once. Bring the book, and the umbrella you left here last week!";
+        for (name, title, body, answers) in [("chat", "Anna", "Are we still on for lunch?", true), ("long", "Somebody whose name goes on for longer than there is room", long, true), ("hidden", "Anna", "", true), ("mail", "Your tickets for Saturday", "Two seats, row F. Doors open at 19:30.", false)] {
+            let mut k = message(1, title, body);
+            crate::ui::painter::shot::take(&format!("message-{name}"), 400, 72, |p| {
+                let who = (name == "chat" || name == "hidden").then(|| crate::ui::painter::shot::landscape(p, 88, 88, 1));
+                k.dress(1, &who, answers);
+                draw(p, RectF { x: 0.0, y: 0.0, w: 400.0, h: 72.0 }, &k, 0, &mut Vec::new());
+            });
+        }
+        for (name, percent, plugged) in [("low", 18, false), ("charging", 62, true), ("full", 100, true)] {
+            crate::ui::painter::shot::take(&format!("battery-{name}"), 230, 38, |p| draw(p, RectF { x: 0.0, y: 0.0, w: 230.0, h: 38.0 }, &PopupKind::Battery { percent, plugged }, 0, &mut Vec::new()));
+        }
+    }
+
     #[test]
     fn a_message_waits_for_the_pointer_on_it_but_not_for_ever() {
-        let n = PopupKind::Notification { id: 1, app: "Chat".into(), title: "Anna".into(), aumid: String::new() };
+        let n = message(1, "Anna", "Lunch?");
         let mut q = PopupQueue::default();
         q.push(n.clone(), 0, 1000);
-        let mut at = LONG_MS;
+        let mut at = MESSAGE_MS;
         while at < 15_000 {
             q.hold(at);
             assert_eq!(q.current(at), Some(&n), "at {at}");

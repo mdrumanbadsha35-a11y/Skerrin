@@ -1,5 +1,5 @@
-//! The Notifications tab: what Windows' notification centre holds, grouped
-//! by app. Click shows one in full (`detail`), a double click opens the app,
+//! The Notifications tab: what Windows' notification centre holds, a card for
+//! each sender. Click shows one in full (`detail`), a double click opens the app,
 //! × dismisses (in Windows too).
 
 use std::collections::{HashMap, HashSet};
@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use super::windows_settings::{self, Allowed};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyState, VIRTUAL_KEY, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_UP};
 
@@ -28,13 +29,9 @@ use crate::ui::hit::{Action, HitRegion};
 use crate::ui::painter::{Align, Painter, TextStyle};
 
 const HEAD_H: f32 = 24.0;
-const GROUP_H: f32 = 22.0;
-const ITEM_H: f32 = 54.0;
-/// A card whose text takes a second line.
-const TALL_H: f32 = 70.0;
-/// One and two lines of a card's text.
+/// Three of them fit the tab at its usual height.
+const ITEM_H: f32 = 48.0;
 const BODY_H: f32 = 17.0;
-const BODY_TWO_H: f32 = 34.0;
 /// Where a card's text starts, and what it keeps free at its end.
 const TEXT_X: f32 = 12.0 + APP_ICON + 10.0;
 const TEXT_END: f32 = 14.0;
@@ -44,8 +41,12 @@ const AGES_MS: u32 = 30_000;
 const ARMED_MS: u32 = 500;
 const GAP: f32 = 6.0;
 const POPPED_MOST: usize = 20;
+/// Pictures kept of people, and looked for at once.
+const FACES_MOST: usize = 60;
 /// The second click of two may land this far from the first.
 const DOUBLE_DIP: f32 = 5.0;
+/// Who has pressed a key this recently is typing.
+const TYPING_MS: u64 = 1500;
 const WHEEL_STEP: f32 = 48.0;
 const CLEAR_CONFIRM_MS: u64 = 3000;
 pub const DANGER: Rgba = Rgba(0xFF, 0x45, 0x3A, 0xFF);
@@ -60,7 +61,8 @@ pub enum NotifAction {
     Settings,
     /// All of it, over the whole island.
     Show(u32),
-    /// The same, but only pointed at: the keyboard stays where it is.
+    /// The same, but only pointed at: the keyboard comes once it is known
+    /// that there is something to answer.
     Peek(u32),
     Dismiss(u32),
     DismissAll,
@@ -188,17 +190,15 @@ fn card_buttons(r: RectF) -> [RectF; 2] {
     [at(58.0), at(30.0)]
 }
 
-/// Total height of the grouped list; `tall` are the cards with two lines.
-pub fn list_height(groups: &[(String, Vec<&NotifItem>)], tall: &HashSet<u32>) -> f32 {
-    groups.iter().map(|(_, v)| GROUP_H + v.iter().map(|i| card_height(i.id, tall) + GAP).sum::<f32>()).sum()
-}
-
-fn card_height(id: u32, tall: &HashSet<u32>) -> f32 {
-    if tall.contains(&id) { TALL_H } else { ITEM_H }
+/// How high the list with `n` cards is.
+pub fn list_height(n: usize) -> f32 {
+    (n as f32 * (ITEM_H + GAP) - GAP).max(0.0)
 }
 
 /// The sending app's picture in a notification's row (DIP).
 const APP_ICON: f32 = 28.0;
+/// The app's beside the picture of who wrote.
+const APP_SMALL: f32 = 13.0;
 /// Shown until the app's picture is ready, or when it has none.
 pub const GLYPH_NOTE: char = '\u{EA8F}';
 
@@ -225,8 +225,8 @@ pub struct NotifPanel {
     gone: HashSet<u32>,
     /// The apps that don't pop up, as last known.
     muted: Vec<String>,
-    /// The cards with two lines of text, at this width of the list.
-    tall: Option<(f32, HashSet<u32>)>,
+    /// Pictures of who wrote; None: there is none, or it is being looked for.
+    faces: HashMap<Sender, Option<ID2D1Bitmap1>>,
     is_open: bool,
     scroll: f32,
     clear_armed: Option<u64>,
@@ -237,6 +237,8 @@ pub struct NotifPanel {
     cards: Vec<Card>,
     /// The one shown in full.
     detail: Option<Detail>,
+    /// It was pointed at, and its line waits for the keyboard.
+    pointed: Option<u32>,
     /// Answers and buttons their apps haven't taken yet.
     sent: Vec<Sent>,
     /// Whose the last popups were: an app may put another notification in the
@@ -268,7 +270,7 @@ impl NotifPanel {
             unread: HashSet::new(),
             gone: HashSet::new(),
             muted: Vec::new(),
-            tall: None,
+            faces: HashMap::new(),
             is_open: false,
             scroll: 0.0,
             clear_armed: None,
@@ -276,6 +278,7 @@ impl NotifPanel {
             swipe: None,
             cards: Vec::new(),
             detail: None,
+            pointed: None,
             sent: Vec::new(),
             ringing: Vec::new(),
             popped: Vec::new(),
@@ -298,7 +301,16 @@ impl NotifPanel {
         let known: HashSet<u32> = self.store.items.iter().map(|i| i.id).collect();
         let fresh = new_popups(&known, items, &ctx.cfg.notifications.muted_apps, self.primed, &|i| banners.contains(&i.id));
         if ctx.cfg.popups.notifications {
-            self.popups.extend(fresh.iter().map(|i| PopupKind::Notification { id: i.id, app: i.app.clone(), title: i.title.clone(), aumid: i.aumid.clone() }));
+            let text = ctx.cfg.popups.message_text;
+            self.popups.extend(fresh.iter().filter(|_| !windows_settings::quiet()).map(|i| PopupKind::Notification {
+                id: i.id,
+                app: i.app.clone(),
+                title: i.title.clone(),
+                aumid: i.aumid.clone(),
+                body: if text { i.body.clone() } else { String::new() },
+                face: self.faces.get(&sender(i)).cloned().flatten(),
+                answers: false,
+            }));
         }
         self.popped.extend(fresh.iter().map(|i| (i.id, sender(i))));
         self.popped.drain(..self.popped.len().saturating_sub(POPPED_MOST));
@@ -316,18 +328,31 @@ impl NotifPanel {
         });
         let fresh: Vec<u32> = fresh.iter().map(|i| i.id).collect();
         self.unread = unread_after(&self.unread, &fresh, &ids, self.is_open);
-        self.tall = None;
         self.store.sync(&ids);
         for i in items {
             self.store.upsert(i.clone());
         }
         self.primed = true;
+        if self.is_open {
+            self.look_for_faces(ctx);
+        }
         if let Some(d) = self.detail.as_mut().filter(|d| !d.is_closing()) {
             let more: Vec<&NotifItem> = self.store.items.iter().filter(|i| sender(i) == d.sender).collect();
             // Another message is answered now: its buttons are its own.
             if d.follow(&more) {
                 self.look(ctx);
             }
+        }
+    }
+
+    /// Looks for the pictures of senders in the list not looked for yet.
+    fn look_for_faces(&mut self, ctx: &Ctx) {
+        let senders = self.senders();
+        self.faces.retain(|who, _| senders.iter().any(|(w, _)| w == who));
+        let new: Vec<(Sender, u32)> = senders.into_iter().filter(|(who, _)| !who.0.is_empty() && !self.faces.contains_key(who)).take(FACES_MOST).collect();
+        self.faces.extend(new.iter().map(|(who, _)| (who.clone(), None)));
+        if !new.is_empty() {
+            answer::look_at_senders(new.into_iter().map(|(who, id)| (id, who.0)).collect(), ctx.tx.clone());
         }
     }
 
@@ -345,6 +370,11 @@ impl NotifPanel {
     fn show(&mut self, id: u32, keyboard: bool, ctx: &Ctx) -> bool {
         let here = self.store.items.iter().find(|i| i.id == id).map(sender);
         let Some(who) = here.or_else(|| self.popped.iter().rev().find(|(p, _)| *p == id).map(|(_, who)| who.clone())) else { return false };
+        // Pointed at first, and now clicked: only to write is new.
+        if keyboard && let Some(d) = self.detail.as_mut().filter(|d| !d.is_closing() && d.sender == who) {
+            d.reply.keys.focus(ctx.hwnd);
+            return true;
+        }
         let all: Vec<&NotifItem> = self.store.items.iter().filter(|i| sender(i) == who).collect();
         let Some(mut d) = Detail::new(&all) else { return false };
         let was_open = self.detail.as_ref().is_some_and(|d| !d.is_closing());
@@ -355,8 +385,9 @@ impl NotifPanel {
         if let Some(begun) = self.drafts.remove(&who) {
             d.reply.set(&begun);
         }
-        // For Escape and the arrows too, and to write at once. Not when only
-        // pointed at: what is typed elsewhere would go to somebody.
+        self.pointed = d.newest().filter(|_| !keyboard);
+        // For Escape and the arrows too, and to write at once. When only
+        // pointed at, see `found`.
         if keyboard {
             d.reply.keys.focus(ctx.hwnd);
         }
@@ -394,14 +425,7 @@ impl NotifPanel {
 
     /// The newest of each sender, in the list's order.
     fn senders(&self) -> Vec<(Sender, u32)> {
-        let mut out: Vec<(Sender, u32)> = Vec::new();
-        for i in self.store.grouped().into_iter().flat_map(|(_, v)| v) {
-            let who = sender(i);
-            if !out.iter().any(|(w, _)| *w == who) {
-                out.push((who, i.id));
-            }
-        }
-        out
+        self.store.by_sender().iter().map(|v| (sender(v[0]), v[0].id)).collect()
     }
 
     fn go(&mut self, by: i32, ctx: &Ctx) -> bool {
@@ -448,6 +472,11 @@ impl NotifPanel {
         // Another may be shown by now.
         let Some(d) = self.detail.as_mut().filter(|d| !d.is_closing() && d.newest() == Some(id)) else { return false };
         d.found(found, ctx.dev);
+        // Not from somebody in the middle of a sentence elsewhere: the rest of
+        // it would go into the answer.
+        if self.pointed.take() == Some(id) && d.can_answer() && !crate::taskbar::numkeys::typed_within(TYPING_MS) {
+            d.reply.keys.focus_unasked(ctx.hwnd);
+        }
         true
     }
 
@@ -574,17 +603,10 @@ impl NotifPanel {
         }
     }
 
-    /// The cards whose text needs a second line in a list `w` wide.
-    fn tall_cards(&mut self, p: &Painter, w: f32) -> HashSet<u32> {
-        if let Some((at, tall)) = &self.tall
-            && *at == w
-        {
-            return tall.clone();
-        }
-        let two = |i: &&NotifItem| p.lines(&i.body, w - TEXT_X - TEXT_END, &body_style(p.theme.subtext)).is_some_and(|l| Painter::lines_height(&l) > BODY_H + 4.0);
-        let tall: HashSet<u32> = self.store.items.iter().filter(two).map(|i| i.id).collect();
-        self.tall = Some((w, tall.clone()));
-        tall
+    /// A card stands for all that its sender wrote.
+    fn dismiss_card(&mut self, id: u32) {
+        let all: Vec<u32> = self.store.by_sender().iter().find(|v| v[0].id == id).map_or_else(|| vec![id], |v| v.iter().map(|i| i.id).collect());
+        all.into_iter().for_each(|id| self.dismiss(id));
     }
 
     fn draw_all_off(&self, p: &mut Painter, list: RectF, hits: &mut Vec<HitRegion>) {
@@ -628,7 +650,9 @@ impl NotifPanel {
         hits.push(HitRegion { rect: b, action: Action::Notif(NotifAction::DismissAll), drag: false });
     }
 
-    fn draw_item(&self, p: &mut Painter, r: RectF, it: &NotifItem, now: i64, hits: &mut Vec<HitRegion>) {
+    /// All of one sender, the newest first.
+    fn draw_card(&self, p: &mut Painter, r: RectF, items: &[&NotifItem], now: i64, hits: &mut Vec<HitRegion>) {
+        let it = items[0];
         let theme = p.theme.clone();
         // A card being swiped follows the pointer.
         let r = match self.swipe.filter(|s| s.id() == it.id) {
@@ -639,9 +663,16 @@ impl NotifPanel {
         hits.push(HitRegion { rect: r, action: Action::Notif(NotifAction::Show(it.id)), drag: false });
         // The app's own picture says who sent it (#24).
         let pic = RectF { x: r.x + 12.0, y: r.y + (r.h - APP_ICON) / 2.0, w: APP_ICON, h: APP_ICON };
-        match crate::ui::app_icons::get(&it.aumid) {
-            Some(bmp) => p.scaled_image(&bmp, pic),
-            None => p.icon(GLYPH_NOTE, pic, 16.0, theme.subtext),
+        let app = crate::ui::app_icons::get(&it.aumid);
+        match (self.faces.get(&sender(it)).and_then(Option::as_ref), app) {
+            (Some(who), app) => {
+                p.image(who, pic, APP_ICON / 2.0);
+                if let Some(app) = app {
+                    p.scaled_image(&app, RectF { x: pic.x + APP_ICON - APP_SMALL + 2.0, y: pic.y + APP_ICON - APP_SMALL + 2.0, w: APP_SMALL, h: APP_SMALL });
+                }
+            }
+            (None, Some(app)) => p.scaled_image(&app, pic),
+            (None, None) => p.icon(GLYPH_NOTE, pic, 16.0, theme.subtext),
         }
         let x = r.x + TEXT_X;
         let [mute, close] = card_buttons(r);
@@ -649,13 +680,33 @@ impl NotifPanel {
         let age = TextStyle { size: 11.0, color: theme.subtext, align: Align::Right, ..TextStyle::default() };
         let ago = relative_time(now, it.at_ms);
         let aw = p.text_width(&ago, &age).ceil() + 2.0;
-        let at = RectF { x: mute.x - 6.0 - aw, y: r.y + 8.0, w: aw, h: 18.0 };
+        let at = RectF { x: mute.x - 6.0 - aw, y: r.y + 6.0, w: aw, h: 18.0 };
         p.text(&ago, at, &age);
         let title = TextStyle { size: 12.5, weight: 700, color: theme.text, ..TextStyle::default() };
-        p.text(headline(&it.title, &it.app), RectF { x, y: r.y + 8.0, w: at.x - 10.0 - x, h: 18.0 }, &title);
-        let h = if r.h > ITEM_H { BODY_TWO_H } else { BODY_H };
-        if let Some(l) = p.fitted(&it.body, r.x + r.w - TEXT_END - x, h, &body_style(theme.subtext)) {
-            p.draw_lines(&l, x, r.y + 28.0, theme.subtext);
+        let who = headline(&it.title, &it.app);
+        let room = at.x - 10.0 - x;
+        let tw = (p.text_width(who, &title).ceil() + 2.0).min(room);
+        p.text(who, RectF { x, y: r.y + 6.0, w: tw, h: 18.0 }, &title);
+        // Beside the name: how many there are of theirs, and the app.
+        let small = TextStyle { size: 11.0, color: theme.subtext, ..TextStyle::default() };
+        let mut end = x + tw + 7.0;
+        if items.len() > 1 {
+            let n = items.len().to_string();
+            let count = TextStyle { size: 10.5, weight: 700, align: Align::Center, ..small };
+            let b = RectF { x: end, y: r.y + 8.0, w: (p.text_width(&n, &count).ceil() + 10.0).max(16.0), h: 15.0 };
+            if b.x + b.w <= x + room {
+                p.round_rect(b, b.h / 2.0, Rgba(theme.text.0, theme.text.1, theme.text.2, 0x20));
+                p.text(&n, b, &count);
+                end = b.x + b.w + 7.0;
+            }
+        }
+        // Without words of its own, the app is named in their place.
+        let bare = it.body.trim().is_empty() && who != it.app;
+        if !bare && who != it.app && end + p.text_width(&it.app, &small).ceil() + 2.0 <= x + room {
+            p.text(&it.app, RectF { x: end, y: r.y + 6.0, w: x + room - end, h: 18.0 }, &small);
+        }
+        if let Some(l) = p.fitted(&if bare { it.app.clone() } else { it.body.replace('\n', " ") }, r.x + r.w - TEXT_END - x, BODY_H, &body_style(theme.subtext)) {
+            p.draw_lines(&l, x, r.y + 25.0, theme.subtext);
         }
         // Lit while its app is muted; one more click lets it pop up again.
         let quiet = is_muted(&it.app, &self.muted);
@@ -674,6 +725,7 @@ impl Panel for NotifPanel {
     fn on_open(&mut self, ctx: &mut Ctx) {
         self.is_open = true;
         self.unread.clear();
+        self.look_for_faces(ctx);
         self.muted.clone_from(&ctx.cfg.notifications.muted_apps);
         // Perhaps it was allowed in Windows' settings since.
         if self.access == Access::Denied {
@@ -733,36 +785,28 @@ impl Panel for NotifPanel {
             }
             Access::Waiting | Access::Allowed => {}
         }
-        let tall = self.tall_cards(p, area.w);
-        let groups = self.store.grouped();
+        let cards = self.store.by_sender();
         self.draw_head(p, RectF { h: HEAD_H, ..area }, self.store.items.len(), hits);
         let list = RectF { y: area.y + HEAD_H + 8.0, h: area.h - HEAD_H - 8.0, ..area };
-        if groups.is_empty() && windows_settings::all_off() {
+        if cards.is_empty() && windows_settings::all_off() {
             return self.draw_all_off(p, list, hits);
         }
-        if groups.is_empty() {
+        if cards.is_empty() {
             return self.draw_message(p, list, tr("You're all caught up"), tr("New notifications from your apps show up here"));
         }
-        let long = list_height(&groups, &tall);
+        let long = list_height(cards.len());
         self.scroll = self.scroll.clamp(0.0, (long - list.h).max(0.0));
         crate::ui::scroll::report(list, self.scroll, long, false, WHEEL_STEP);
         let now = now_unix_ms();
-        let theme = p.theme.clone();
         p.push_clip(list);
         let mut y = list.y - self.scroll;
-        for (app, items) in &groups {
-            let st = TextStyle { size: 11.5, weight: 600, color: theme.subtext, ..TextStyle::default() };
-            let named = if is_muted(app, &self.muted) { format!("{app}  ·  {}", tr("Muted")) } else { app.clone() };
-            p.text(&named, RectF { x: list.x + 4.0, y, w: list.w - 8.0, h: GROUP_H }, &st);
-            y += GROUP_H;
-            for it in items {
-                let r = RectF { x: list.x, y, w: list.w, h: card_height(it.id, &tall) };
-                if let Some(seen) = shown_part(r, list) {
-                    self.draw_item(p, r, it, now, hits);
-                    self.cards.push(Card { id: it.id, whole: r, seen });
-                }
-                y += r.h + GAP;
+        for items in &cards {
+            let r = RectF { x: list.x, y, w: list.w, h: ITEM_H };
+            if let Some(seen) = shown_part(r, list) {
+                self.draw_card(p, r, items, now, hits);
+                self.cards.push(Card { id: items[0].id, whole: r, seen });
             }
+            y += ITEM_H + GAP;
         }
         p.pop_clip();
         // Only the part in view takes clicks: a card scrolled halfway out lies
@@ -785,7 +829,7 @@ impl Panel for NotifPanel {
                 return self.show(id, true, ctx);
             }
             NotifAction::Peek(id) => return self.show(id, false, ctx),
-            NotifAction::Dismiss(id) => self.dismiss(id),
+            NotifAction::Dismiss(id) => self.dismiss_card(id),
             NotifAction::Mute(id) => {
                 let Some(app) = self.store.items.iter().find(|i| i.id == id).map(|i| i.app.clone()) else { return false };
                 return self.mute(&app);
@@ -896,6 +940,15 @@ impl Panel for NotifPanel {
             }
             AppEvent::Notif(News::Told { id, ok }) => self.told(*id, *ok),
             AppEvent::Notif(News::Found { id, found: Some(f) }) => self.found(*id, f, ctx),
+            AppEvent::Notif(News::Looks { id, face, .. }) => {
+                let Some(who) = self.store.items.iter().find(|i| i.id == *id).map(sender) else { return false };
+                let face = detail::ready(face, ctx.dev);
+                // A later one without a picture doesn't take it away.
+                if face.is_some() || !self.faces.contains_key(&who) {
+                    self.faces.insert(who, face);
+                }
+                self.is_open
+            }
             AppEvent::Notif(News::Rings { id, found }) => {
                 self.rings(*id, found, ctx);
                 false
@@ -1004,7 +1057,7 @@ impl Panel for NotifPanel {
                     self.clicked = Some((id, Some(self.pressed_at), tick_ms()));
                     self.show(id, true, ctx);
                 }
-                Lift::Dismiss(id) => self.dismiss(id),
+                Lift::Dismiss(id) => self.dismiss_card(id),
                 Lift::Back => {}
             }
         }
@@ -1230,11 +1283,21 @@ mod tests {
     }
 
     #[test]
-    fn list_height_counts_headers_and_rows() {
-        let (a, b) = (n(1, "A"), n(2, "A"));
-        let g = vec![("A".to_string(), vec![&a, &b])];
-        assert_eq!(list_height(&g, &HashSet::new()), GROUP_H + 2.0 * (ITEM_H + GAP));
-        assert_eq!(list_height(&g, &HashSet::from([2])), GROUP_H + ITEM_H + TALL_H + 2.0 * GAP);
+    fn three_cards_fit_the_tab_as_it_is_at_first() {
+        assert_eq!((list_height(0), list_height(1)), (0.0, ITEM_H));
+        let area = crate::config::Config::default().island.expanded_h - crate::ui::tabs::TAB_ROW_HEIGHT - 6.0 - 16.0;
+        assert!(list_height(3) <= area - HEAD_H - 8.0);
+    }
+
+    #[test]
+    fn closing_a_card_closes_all_of_its_sender_and_nobody_elses() {
+        let _ui = crate::ui_thread();
+        with_panel(|panel, ctx| {
+            let from = |id, who: &str| NotifItem { title: who.into(), ..n(id, "Chat") };
+            panel.take_list(&[from(1, "Anna"), from(2, "Mira"), from(3, "Anna")], ctx);
+            panel.on_action(&Action::Notif(NotifAction::Dismiss(3)), ctx);
+            assert_eq!(panel.store.items.iter().map(|i| i.id).collect::<Vec<_>>(), [2]);
+        });
     }
 
     #[test]
@@ -1298,7 +1361,7 @@ mod tests {
         let now = now_unix_ms();
         let item = |id, app: &str, title: &str, body: &str| NotifItem { title: title.into(), body: body.into(), at_ms: now - id as i64 * 3_000_000, ..n(id, app) };
         panel.store.items = vec![
-            item(1, "Chat", "A title that goes on and on until there is no room left for it on the card, however wide", "Two lines are shown of a long message, so that most of them can be read here without opening the app that sent it, and the rest of it ends in dots when there is still more to say about it all."),
+            item(1, "Chat", "A title that goes on and on until there is no room left for it on the card, however wide", "One line is shown of a long message, and the rest of it ends in dots: a click shows all of it, and what else the same sender has written."),
             item(2, "Chat", "", "No title"),
             item(3, "Mail", "Two lines", "Lunch?\nAt one"),
         ];
@@ -1318,6 +1381,21 @@ mod tests {
             item(2, "Mail", "Book club", "Shall we take the one about the lighthouse next?"),
             item(3, "Calendar", "Dentist", "Tomorrow at 10:15"),
         ];
-        crate::ui::painter::shot::tab(PanelId::Notifications, |p, area, hits| panel.draw(p, area, hits));
+        crate::ui::painter::shot::tab_as("tab-notif-plain", PanelId::Notifications, |p, area, hits| panel.draw(p, area, hits));
+        // With people: their pictures, and several of one together.
+        panel.store.items = vec![
+            item(1, "Chat", "Anna", "Bring the book!"),
+            item(2, "Chat", "Anna", "Are we still on for lunch?"),
+            item(3, "Mail", "Your tickets for Saturday", "Two seats, row F. Doors open at 19:30."),
+            item(4, "Chat", "Mira", "The guest house has a room left, shall I take it for the two nights we talked about?"),
+            item(5, "Chat", "Book club", "Shall we take the one about the lighthouse next?"),
+        ];
+        crate::ui::painter::shot::tab(PanelId::Notifications, |p, area, hits| {
+            for (i, who) in ["Anna", "Mira", "Book club"].into_iter().enumerate() {
+                let face = crate::ui::painter::shot::landscape(p, 88, 88, i);
+                panel.faces.insert((String::new(), who.into()), Some(face));
+            }
+            panel.draw(p, area, hits);
+        });
     }
 }

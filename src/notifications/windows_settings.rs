@@ -1,6 +1,11 @@
 //! What Windows' own notification settings allow for an app, so what the
 //! person turned off there stays off on the island too.
 
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use windows::Foundation::TypedEventHandler;
+use windows::UI::Notifications::{ToastNotificationManager, ToastNotificationManagerForUser, ToastNotificationMode};
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::controls::registry::read_number;
@@ -52,6 +57,38 @@ pub fn for_app(aumid: &str) -> Allowed {
 /// is even sent, and there is nothing to list.
 pub fn all_off() -> bool {
     read_number(w!(r"Software\Microsoft\Windows\CurrentVersion\PushNotifications"), w!("ToastEnabled")) == Some(0)
+}
+
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+/// Whether Windows' Do Not Disturb is on, as it last said (`watch_quiet`).
+/// Messages are then listed and counted, and don't pop up.
+pub fn quiet() -> bool {
+    QUIET.load(Ordering::Relaxed)
+}
+
+/// Hears of Do Not Disturb from now on. Windows before 22H2 doesn't tell: there
+/// it counts as off. Not to be called on the UI thread.
+pub fn watch_quiet() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let watch = || -> windows::core::Result<()> {
+            let user = ToastNotificationManager::GetDefault()?;
+            note_mode(&user)?;
+            user.NotificationModeChanged(&TypedEventHandler::<ToastNotificationManagerForUser, _>::new(|user, _| user.as_ref().map_or(Ok(()), note_mode)))?;
+            // Its events end with it.
+            std::mem::forget(user);
+            Ok(())
+        };
+        if let Err(e) = watch() {
+            crate::log::debug(&format!("Do Not Disturb can't be read: {e}"));
+        }
+    });
+}
+
+fn note_mode(user: &ToastNotificationManagerForUser) -> windows::core::Result<()> {
+    QUIET.store(user.NotificationMode()? != ToastNotificationMode::Unrestricted, Ordering::Relaxed);
+    Ok(())
 }
 
 fn number(key: &HSTRING, name: PCWSTR) -> Option<u32> {

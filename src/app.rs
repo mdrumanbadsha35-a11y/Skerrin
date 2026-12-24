@@ -33,6 +33,7 @@ use crate::log;
 use crate::monitors::{self, MonitorInfo};
 
 use crate::music::panel::MusicPanel;
+use crate::notifications::answer::News as MessageNews;
 use crate::notifications::panel::NotifAction;
 use crate::notifications::toast::Does;
 use crate::panels::{Ctx, Panel, PanelId, panel_order};
@@ -49,7 +50,7 @@ use crate::taskbar::{self, clock};
 use crate::tools::{self, News, capture, picker::{self, Picked, Picker}};
 use crate::ui::hit::{Action, HitRegion, drag_action, drag_out, hit_test};
 use crate::ui::painter::{Align, Painter, TextCache, TextStyle, draw_on};
-use crate::ui::tabs::{TAB_ROW_HEIGHT, TabSlide, TabWheel, draw_tabs_with_press, draw_update, step_tab};
+use crate::ui::tabs::{TAB_ROW_HEIGHT, TIP_H, TIP_ROOM, TIP_Y, TabSlide, TabWheel, draw_tabs_with_press, draw_tip, draw_update, step_tab};
 use crate::ui::touch::{self, Lift, TouchDrag};
 use crate::update::{self, Finished, Status};
 use crate::window::tray::{Tray, TrayCommand};
@@ -227,8 +228,8 @@ pub struct App {
     size: SizeClass,
     presence: Presence,
     dwell: HoverDwell,
-    /// When pointing at a message opened it (`GetTickCount64`).
-    peeked_at: Option<u64>,
+    /// When pointing at a message opened it (`GetTickCount64`), and which.
+    peeked_at: Option<(u64, u32)>,
     /// The press now down was a click on the small message.
     click_spent: bool,
     /// The next change of its shape is a slow one.
@@ -290,6 +291,8 @@ pub struct App {
     /// A tab pressed in the top row: which, where, and whether it has moved.
     tab_drag: Option<(PanelId, f32, bool)>,
     hover_tab: Option<PanelId>,
+    /// The tab whose name shows, or was shown last while it is pointed at.
+    named_tab: Option<PanelId>,
     /// Suppresses hover-to-switch-tab right after opening until the entrance
     /// settles and the pointer deliberately moves.
     open_hover_guard: Option<OpenHoverGuard>,
@@ -335,6 +338,7 @@ pub struct App {
     brightness: Option<windows::Win32::System::Power::HPOWERNOTIFY>,
     /// The first brightness broadcast after registering is the current value.
     brightness_primed: bool,
+    battery: Option<popup::battery::BatteryWatch>,
     caps_registered: bool,
     hotkeys: Hotkeys,
     refused: Refused,
@@ -773,6 +777,7 @@ impl App {
             recheck_looks: 0,
             tab_drag: None,
             hover_tab: None,
+            named_tab: None,
             open_hover_guard: None,
             pending_reveal: None,
             title_preview: TitlePreview::default(),
@@ -795,6 +800,7 @@ impl App {
             held_until: None,
             brightness: None,
             brightness_primed: false,
+            battery: None,
             caps_registered: false,
             hotkeys: Hotkeys::default(),
             refused: Refused::default(),
@@ -1009,6 +1015,11 @@ impl App {
             if let Some(h) = self.brightness.take() {
                 sources::unregister_brightness(h);
             }
+        }
+        if !p.battery {
+            self.battery = None;
+        } else if self.battery.is_none() {
+            self.battery = Some(popup::battery::BatteryWatch::new(hwnd));
         }
         if p.bluetooth || p.bluetooth_gone {
             if self.bluetooth.is_none() {
@@ -2483,6 +2494,7 @@ impl App {
         self.dwell.block_until_leave();
         self.end_tab_drag();
         self.cancel_hover_tab();
+        self.name_tab(None);
         self.open_hover_guard = None;
         self.dragging = None;
         self.bar_drag = None;
@@ -2571,6 +2583,26 @@ impl App {
         let to = step_tab(self.active, self.panels.len(), step);
         if to != self.active {
             self.select_tab(self.panels[to].id());
+        }
+    }
+
+    /// Shows the name of the tab pointed at under it, for a moment.
+    fn name_tab(&mut self, id: Option<PanelId>) {
+        if self.named_tab == id {
+            return;
+        }
+        self.named_tab = id;
+        let tab = id.and_then(|id| self.hits.iter().find(|h| h.action == Action::SelectTab(id)).map(|h| (id, h.rect)));
+        let (theme, s, w) = (self.cfg.current.active_theme().clone(), self.monitor.scale, self.size_dip(SizeClass::Expanded).0);
+        let (dev, text) = (&self.dev, &self.text);
+        let tip = tab.map(|(id, r)| {
+            // At a whole pixel, or its letters blur.
+            let left = ((r.x + r.w / 2.0 - TIP_ROOM / 2.0) * s).round() / s;
+            let place = RectF { x: left * s, y: (TIP_Y * s).round(), w: (TIP_ROOM * s).ceil(), h: (TIP_H * s).ceil() };
+            (place, move |to: &_| draw_on(to, &dev.dwrite, text, &theme, s, |p| draw_tip(p, r, left, w, id.title())))
+        });
+        if let Err(e) = self.visual.set_tip(dev, tip, crate::ui::hover::animations_on()) {
+            log::debug(&format!("the name of a tab failed: {e}"));
         }
     }
 
@@ -2826,6 +2858,16 @@ impl App {
                 self.on_tool(&n);
                 self.route_to_panels(&AppEvent::Tool(n));
             }
+            AppEvent::Notif(MessageNews::Looks { id, ref face, answers }) => {
+                let who = crate::notifications::detail::ready(face, &self.dev);
+                self.waiting.iter_mut().for_each(|k| _ = k.dress(id, &who, answers));
+                if self.popups.dress(id, &who, answers) && self.size.is_popup() {
+                    // The same message, better known: it doesn't come in anew.
+                    self.popup_shown = self.popups.current(Self::now_ms()).cloned();
+                    self.redraw();
+                }
+                self.route_to_panels(&e);
+            }
             AppEvent::Shelf(n) => {
                 self.on_shelf(&n);
                 self.route_to_panels(&AppEvent::Shelf(n));
@@ -2972,6 +3014,7 @@ impl App {
             | AppEvent::BluetoothConnected { .. }
             | AppEvent::BluetoothDisconnected { .. }
             | AppEvent::WifiChanged { .. }
+            | AppEvent::TogglePin(_)
             | AppEvent::TrayChanged => {}
         }
     }
@@ -3279,7 +3322,7 @@ impl App {
             if let Some(id) = message {
                 self.open_message(NotifAction::Peek(id));
                 if self.size == SizeClass::Expanded {
-                    self.peeked_at = Some(now);
+                    self.peeked_at = Some((now, id));
                 }
                 return;
             }
@@ -3569,8 +3612,12 @@ impl App {
                 taskbar::on_foreground();
                 Some(LRESULT(0))
             }
-            WM_LBUTTONDOWN if self.peeked_at.take().is_some_and(|at| meant_for_popup(at, unsafe { GetTickCount64() })) => {
+            WM_LBUTTONDOWN if self.peeked_at.is_some_and(|(at, _)| meant_for_popup(at, unsafe { GetTickCount64() })) => {
                 self.click_spent = true;
+                // It does what a click on the small one does.
+                if let Some((_, id)) = self.peeked_at.take() {
+                    self.panel_action(&Action::Notif(NotifAction::Show(id)));
+                }
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP if std::mem::take(&mut self.click_spent) => Some(LRESULT(0)),
@@ -3917,6 +3964,7 @@ impl App {
                  } else {
                      None
                  };
+                 self.name_tab(hovered_tab);
                  if let Some(id) = hovered_tab {
                      if self.panels[self.active].id() == id {
                          self.cancel_hover_tab();
@@ -3939,6 +3987,9 @@ impl App {
                      }
                  }
                  self.panels[self.active].on_hover(x, y);
+                 if self.panels[self.active].on_point(x, y) {
+                     self.redraw();
+                 }
                  self.hover.set_pointer(Some((x, y)));
                  self.apply_hover();
                  // The pointer over a scrolling tab shows its bar.
@@ -3953,6 +4004,7 @@ impl App {
              self.scroll_hover_suppressed = false;
              self.scroll_anchor_pt = None;
              self.cancel_hover_tab();
+             self.name_tab(None);
              self.hover.set_pointer(None);
              self.apply_hover();
              self.schedule_collapse();
@@ -4004,6 +4056,9 @@ impl App {
                         self.on_event(AppEvent::Brightness(b));
                     }
                     self.brightness_primed = true;
+                }
+                if let Some(k) = self.battery.as_mut().and_then(popup::battery::BatteryWatch::look) {
+                    self.push_popup(k);
                 }
                 Some(LRESULT(1))
             }
@@ -4648,7 +4703,7 @@ mod tests {
     }
 
     fn notice(aumid: &str) -> PopupKind {
-        PopupKind::Notification { id: 7, app: "App".into(), title: "Hi".into(), aumid: aumid.into() }
+        PopupKind::Notification { id: 7, app: "App".into(), title: "Hi".into(), aumid: aumid.into(), body: String::new(), face: None, answers: false }
     }
 
     #[test]

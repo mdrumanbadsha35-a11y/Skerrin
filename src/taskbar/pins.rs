@@ -25,7 +25,7 @@ use super::winwatch::PKEY_APP_USER_MODEL_ID;
 
 /// The Applications folder's parsing prefix (`shell:AppsFolder`).
 const APPS_FOLDER_PARSING: &str = "::{4234D49B-0245-4DF3-B780-3893943456E1}\\";
-const APPS_FOLDER_SHELL: &str = "shell:AppsFolder\\";
+pub const APPS_FOLDER_SHELL: &str = "shell:AppsFolder\\";
 /// Where Windows keeps its taskbar pins.
 const TASKBAND: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband");
 
@@ -237,6 +237,24 @@ pub fn same_app(a: &str, b: &str) -> bool {
     eq(&x.aumid, &y.aumid) || eq(&x.exe, &y.exe)
 }
 
+/// Where among the pins `entry` is. When both name an app id, that alone
+/// decides, as on the dock: a browser's web apps all have one program.
+pub fn slot_of(list: &[String], entry: &str) -> Option<usize> {
+    if let Some(i) = list.iter().position(|e| e.eq_ignore_ascii_case(entry)) {
+        return Some(i);
+    }
+    let own = keys_for(entry);
+    list.iter().position(|e| same_keys(&own, &keys_for(e)))
+}
+
+fn same_keys(a: &PinKeys, b: &PinKeys) -> bool {
+    match (&a.aumid, &b.aumid, &a.exe, &b.exe) {
+        (Some(x), Some(y), _, _) => x.eq_ignore_ascii_case(y),
+        (_, _, Some(x), Some(y)) => !x.is_empty() && x.eq_ignore_ascii_case(y),
+        _ => false,
+    }
+}
+
 /// The dock window told when Windows' pins change; 0 for none.
 static PIN_TARGET: AtomicIsize = AtomicIsize::new(0);
 static PIN_WATCH: Once = Once::new();
@@ -408,6 +426,15 @@ pub fn entry_for_window(w: &TaskWindow) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_web_app_isnt_taken_for_another_of_the_same_browser() {
+        let k = |id: Option<&str>, exe: Option<&str>| PinKeys { aumid: id.map(Into::into), exe: exe.map(Into::into) };
+        assert!(!same_keys(&k(Some("Web.A"), Some(r"C:\b.exe")), &k(Some("Web.B"), Some(r"C:\b.exe"))));
+        assert!(same_keys(&k(None, Some(r"C:\b.exe")), &k(Some("Web.B"), Some(r"C:\B.EXE"))));
+        assert!(!same_keys(&k(None, None), &k(None, None)));
+        assert_eq!(slot_of(&["x".into(), r"C:\No\Such.exe".into()], r"c:\no\such.EXE"), Some(1));
+    }
 
     #[test]
     fn a_pin_into_a_version_folder_that_is_gone_opens_the_newest_one() {

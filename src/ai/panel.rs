@@ -16,6 +16,8 @@ const RADIUS: f32 = 16.0;
 const TILE_ALPHA: u8 = 0x12;
 const LOGO: f32 = 30.0;
 const LABEL_H: f32 = 16.0;
+const LABEL_SIDE: f32 = 4.0;
+const LABEL_LEAST: f32 = 8.5;
 /// Between a logo and its name.
 const SPACE: f32 = 10.0;
 
@@ -74,7 +76,10 @@ impl Panel for AiPanel {
                 },
                 Face::Site => p.icon(GLYPH_SITE, logo, 22.0, theme.text),
             }
-            p.text(&t.name, RectF { y: y + LOGO + SPACE, h: LABEL_H, ..r }, &name);
+            // A long name is written smaller before it touches the tile's sides.
+            let room = r.w - 2.0 * LABEL_SIDE;
+            let size = (name.size * (0.98 * room / p.text_width(&t.name, &name).max(1.0)).min(1.0)).max(LABEL_LEAST);
+            p.text(&t.name, RectF { x: r.x + LABEL_SIDE, y: y + LOGO + SPACE, w: room, h: LABEL_H }, &TextStyle { size, ..name });
             hits.push(HitRegion { rect: r, action: Action::Ai(i), drag: false });
         }
     }
@@ -110,7 +115,7 @@ mod tests {
             AiPanel::default().draw(p, area, &mut hits);
             let st = TextStyle { size: 11.0, weight: 600, ..TextStyle::default() };
             for l in &super::super::LINKS {
-                assert!(p.text_width(l.name, &st) <= tile(0, super::super::LINKS.len(), area).w, "{}", l.name);
+                assert!(0.85 * p.text_width(l.name, &st) <= tile(0, super::super::LINKS.len(), area).w, "{}", l.name);
                 assert!(l.url.starts_with("https://"));
             }
         });

@@ -19,6 +19,7 @@ use crate::i18n::{tr, trf};
 use crate::ui::glide::{Frames, Glide};
 use crate::ui::painter::{Align, Painter, TextStyle};
 
+use super::appmenu::AppMenu;
 use super::startsearch::{self, Finder};
 use super::{icons, pins};
 
@@ -139,28 +140,33 @@ pub struct StartApp {
 
 impl StartApp {
     pub fn launch(&self) {
-        let target = self.target.clone();
-        let spawned = std::thread::Builder::new().name("start-launch".into()).spawn(move || {
-            use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+        launch(&self.target);
+    }
+}
 
-            struct StaGuard(bool);
-            impl Drop for StaGuard {
-                fn drop(&mut self) {
-                    if self.0 {
-                        unsafe {
-                            CoUninitialize();
-                        }
+/// Opens a pin's entry on a thread of its own.
+pub fn launch(entry: &str) {
+    let target = entry.to_string();
+    let spawned = std::thread::Builder::new().name("start-launch".into()).spawn(move || {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+
+        struct StaGuard(bool);
+        impl Drop for StaGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe {
+                        CoUninitialize();
                     }
                 }
             }
-
-            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-            let _com = StaGuard(hr.is_ok());
-            let _ = pins::launch(&target);
-        });
-        if let Err(e) = spawned {
-            crate::log::debug(&format!("taskbar: failed to spawn launch thread: {e}"));
         }
+
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        let _com = StaGuard(hr.is_ok());
+        let _ = pins::launch(&target);
+    });
+    if let Err(e) = spawned {
+        crate::log::debug(&format!("taskbar: failed to spawn launch thread: {e}"));
     }
 }
 
@@ -175,6 +181,10 @@ pub enum StartHit {
     Power(PowerAction),
     /// Something in what was found.
     Find(startsearch::Hit),
+    /// A line of the open right-click menu; None: beside its lines.
+    Menu(Option<usize>),
+    /// Anywhere else while that is open.
+    MenuAway,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -190,7 +200,7 @@ impl StartHit {
             StartHit::App(_) => Some(HoverZone::Grid),
             StartHit::ToggleTab | StartHit::ClearSearch => Some(HoverZone::Header),
             StartHit::Settings | StartHit::Power(_) => Some(HoverZone::Footer),
-            StartHit::Search | StartHit::Scrollbar | StartHit::Find(_) => None,
+            StartHit::Search | StartHit::Scrollbar | StartHit::Find(_) | StartHit::Menu(_) | StartHit::MenuAway => None,
         }
     }
 }
@@ -225,6 +235,8 @@ pub struct StartState {
     pub query: String,
     /// Finds more than apps; None in tests of the grid alone.
     pub finder: Option<Finder>,
+    /// The right-click menu, while it is open.
+    pub menu: Option<AppMenu>,
     /// Opened by the dock's search button: no grid, not even before typing.
     pub search_first: bool,
     /// Where the filters were drawn.
@@ -302,6 +314,7 @@ impl StartState {
             tab,
             query: String::new(),
             finder: Some(Finder::new()),
+            menu: None,
             search_first,
             chips: Vec::new(),
             pinned,
@@ -630,6 +643,9 @@ impl StartState {
     }
 
     pub fn set_hover(&mut self, hit: Option<StartHit>) {
+        if let Some(m) = &mut self.menu {
+            self.dirty |= m.point_at(if let Some(StartHit::Menu(l)) = hit { l } else { None });
+        }
         let next = hit.filter(|h| !matches!(h, StartHit::Search));
         let found = next.and_then(|h| if let StartHit::Find(f) = h { Some(f) } else { None });
         if self.finder.as_mut().is_some_and(|f| f.set_hover(found)) {
@@ -702,6 +718,7 @@ impl StartState {
     }
 
     fn look(&mut self) {
+        self.menu = None;
         if let Some(f) = &mut self.finder {
             f.look(&self.query);
         }
@@ -1027,7 +1044,41 @@ impl StartState {
         StartLayout { search, clear, header, toggle, grid, tiles, scroll_track, scroll_thumb, divider, settings, power }
     }
 
+    /// Opens the menu of the app or result at this point, in the place of one
+    /// that is open. True: draw again.
+    pub fn open_menu(&mut self, x: f32, y: f32, pins: &[String]) -> bool {
+        let was = self.menu.take().is_some();
+        let room = RectF { x: 8.0, y: 8.0, w: WIDTH - 16.0, h: HEIGHT - 16.0 };
+        self.menu = match self.hit(x, y).map(|(h, _)| h) {
+            Some(StartHit::App(i)) => self.app_at(i).map(|a| AppMenu::of_app(&a.target, &a.name, Some(pins), (x, y), room)),
+            Some(StartHit::Find(startsearch::Hit::Item(i) | startsearch::Hit::Act(i, _))) => {
+                self.finder.as_ref().and_then(|f| f.found_at(i)).and_then(|f| AppMenu::of_found(&f, Some(pins), (x, y), room))
+            }
+            _ => None,
+        };
+        self.dirty = true;
+        was || self.menu.is_some()
+    }
+
+    pub fn close_menu(&mut self) -> bool {
+        let was = self.menu.take().is_some();
+        self.dirty |= was;
+        was
+    }
+
+    /// The pins have changed while the menu shows them.
+    pub fn set_pinned(&mut self, list: &[String]) {
+        self.pinned = load_pinned(list);
+        let (found, version) = found_apps();
+        self.apps_version = version;
+        self.set_found(&found);
+        self.invalidate_layout();
+    }
+
     pub fn hit(&mut self, x: f32, y: f32) -> Option<(StartHit, RectF)> {
+        if let Some(m) = &self.menu {
+            return Some((m.hit(x, y).map_or(StartHit::MenuAway, StartHit::Menu), RectF::default()));
+        }
         let _ = self.layout();
         let l = self.cached_layout();
         if self.is_finding()
@@ -1073,7 +1124,7 @@ fn rect_for_hit(l: &StartLayout, hit: StartHit) -> Option<RectF> {
         StartHit::App(idx) => l.tiles.iter().find(|(i, _)| *i == idx).map(|(_, r)| *r),
         StartHit::Settings => Some(l.settings),
         StartHit::Power(action) => l.power.iter().find(|(a, _)| *a == action).map(|(_, r)| *r),
-        StartHit::Search | StartHit::Scrollbar | StartHit::Find(_) => None,
+        StartHit::Search | StartHit::Scrollbar | StartHit::Find(_) | StartHit::Menu(_) | StartHit::MenuAway => None,
     }
 }
 
@@ -1690,6 +1741,9 @@ pub fn paint(p: &mut Painter, state: &mut StartState, tile_icons: &[Option<ID2D1
         p.icon(action.glyph(), RectF { y: r.y + y_nudge, ..r }, 14.0, icon_color);
     }
     state.labels = labels;
+    if let Some(m) = &mut state.menu {
+        m.paint(p);
+    }
 }
 
 #[cfg(test)]
@@ -1710,6 +1764,7 @@ mod tests {
     fn state_at(n: usize, now: Instant) -> StartState {
         let all = test_apps(n);
         let mut s = StartState {
+            menu: None,
             tab: StartTab::All,
             query: String::new(),
             finder: None,
@@ -2224,6 +2279,36 @@ mod tests {
             })
             .collect();
         paint(p, s, &icons, &HashMap::new(), &theme);
+    }
+
+    #[test]
+    fn a_right_click_opens_a_menu_that_takes_every_click_until_it_closes() {
+        let mut s = made_up();
+        let (i, r) = s.layout().tiles[1];
+        let name = s.app_at(i).unwrap().name;
+        assert!(s.open_menu(r.x + 20.0, r.y + 20.0, &[]), "{name}");
+        assert_eq!(s.hit(r.x + 20.0, r.y + 20.0).map(|h| h.0), Some(StartHit::MenuAway), "nothing under it is pressed");
+        assert!(s.close_menu() && !s.close_menu());
+        assert_eq!(s.hit(r.x + 20.0, r.y + 20.0).map(|h| h.0), Some(StartHit::App(i)));
+        assert!(!s.open_menu(1.0, 1.0, &[]), "there is no app");
+        s.open_menu(r.x + 20.0, r.y + 20.0, &[]);
+        s.push_char('a');
+        assert!(s.menu.is_none(), "typing goes on searching");
+    }
+
+    #[test]
+    #[ignore = "a picture to look at"]
+    fn picture_start_menu_of_an_app() {
+        let mut s = made_up();
+        let (_, r) = s.layout().tiles[5];
+        let dir = std::env::var("SystemRoot").unwrap();
+        crate::ui::painter::shot::take("start-menu", WIDTH as u32, HEIGHT as u32, |p| {
+            let room = RectF { x: 8.0, y: 8.0, w: WIDTH - 16.0, h: HEIGHT - 16.0 };
+            let mut m = AppMenu::of_app(&format!(r"{dir}\System32\notepad.exe"), "Database Workbench Community", Some(&[]), (r.x + 50.0, r.y + 40.0), room);
+            m.point_at(Some(1));
+            s.menu = Some(m);
+            paint_made_up(p, &mut s);
+        });
     }
 
     #[test]

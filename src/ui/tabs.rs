@@ -250,6 +250,38 @@ pub fn draw_tabs_with_press(
     RectF { x: full.x + PANEL_INSET, y: full.y + TAB_ROW_HEIGHT + 6.0, w: full.w - 2.0 * PANEL_INSET, h: full.h - TAB_ROW_HEIGHT - 6.0 - PANEL_INSET }
 }
 
+pub const TIP_Y: f32 = TAB_ROW_HEIGHT + 3.0;
+pub const TIP_H: f32 = 22.0;
+const TIP_SIDE: f32 = 10.0;
+/// Room for the longest name there is.
+pub const TIP_ROOM: f32 = 200.0;
+
+fn tip_style(p: &Painter) -> TextStyle {
+    TextStyle { size: 11.5, weight: 600, color: p.theme.text, align: Align::Center, ..TextStyle::default() }
+}
+
+/// Where the name `w` wide goes that belongs to the tab at `tab`: under it, but
+/// never past the island's sides.
+pub fn tip_place(tab: RectF, w: f32, island_w: f32) -> RectF {
+    let w = w + 2.0 * TIP_SIDE;
+    let x = (tab.x + (tab.w - w) / 2.0).clamp(8.0, (island_w - 8.0 - w).max(8.0));
+    RectF { x, y: TIP_Y, w, h: TIP_H }
+}
+
+/// The name of the tab at `tab` on a ground of its own, as it lies over the
+/// page, in a picture whose corner is at `left`, on the island's own scale.
+pub fn draw_tip(p: &mut Painter, tab: RectF, left: f32, island_w: f32, name: &str) {
+    let st = tip_style(p);
+    let r = tip_place(tab, p.text_width(name, &st).ceil(), island_w);
+    let r = RectF { x: r.x - left, y: 0.0, ..r };
+    let dark = p.is_dark();
+    let (ground, line) = if dark { (Rgba(0x2C, 0x2E, 0x33, 0xFA), Rgba(0xFF, 0xFF, 0xFF, 0x24)) } else { (Rgba(0xFA, 0xFA, 0xFC, 0xFA), Rgba(0x00, 0x00, 0x00, 0x1E)) };
+    let hair = p.hairline();
+    p.round_rect(r, 7.0, ground);
+    p.round_rect_stroke(RectF { x: r.x + hair / 2.0, y: r.y + hair / 2.0, w: r.w - hair, h: r.h - hair }, 7.0, hair, line);
+    p.text(name, r, &st);
+}
+
 /// One wheel notch (Windows' WHEEL_DELTA).
 const NOTCH: i32 = 120;
 
@@ -347,11 +379,40 @@ mod tests {
     }
 
     #[test]
+    fn a_tabs_name_stays_on_the_island() {
+        let tab = |x| RectF { x, y: 6.0, w: 30.0, h: 32.0 };
+        let mid = tip_place(tab(250.0), 60.0, 536.0);
+        assert_eq!(mid.x + mid.w / 2.0, 265.0, "right under it");
+        assert!(tip_place(tab(44.0), 160.0, 536.0).x >= 8.0);
+        let last = tip_place(tab(480.0), 160.0, 536.0);
+        assert!(last.x + last.w <= 528.0);
+    }
+
+    #[test]
     fn many_tabs_move_together_and_few_dont_spread() {
         let full = RectF { x: 10.0, y: 0.0, w: 520.0, h: 260.0 };
         let (x, step) = row(full, 14);
         assert!(step > 28.0 && step < TAB_SIZE && x >= 10.0 + SIDE);
         assert_eq!(row(full, 4).1, TAB_SIZE + TAB_GAP);
+    }
+
+    #[test]
+    #[ignore = "a picture to look at"]
+    fn picture_a_tabs_name() {
+        let mut hits = Vec::new();
+        for (name, at) in [("first", 0), ("middle", 7), ("last", 14)] {
+            crate::ui::painter::shot::take(&format!("tip-{name}"), 536, 80, |p| {
+                let full = RectF { x: 0.0, y: 0.0, w: 536.0, h: 260.0 };
+                let order = crate::panels::panel_order(&crate::config::Config::default().panels);
+                hits.clear();
+                draw_tabs(p, full, &order, order[at], None, &mut hits);
+                let tab = hits[at].rect;
+                let left = tab.x + tab.w / 2.0 - TIP_ROOM / 2.0;
+                let back = p.push_move(left, TIP_Y);
+                draw_tip(p, tab, left, full.w, order[at].title());
+                p.pop_transform(back);
+            });
+        }
     }
 
     #[test]

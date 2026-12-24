@@ -51,6 +51,8 @@ const SPRING_PERIOD_100NS: i64 = 380_000; // 38 ms
 /// crisp critically-settled tuck when shrinking (zero undershoot on `Slim`).
 const GROW_DAMPING: f32 = 0.90;
 const GROW_PERIOD_100NS: i64 = 360_000; // 36 ms
+/// How long the name of a tab stays.
+const TIP_MS: i64 = 1600;
 const SHRINK_DAMPING: f32 = 0.96;
 const SHRINK_PERIOD_100NS: i64 = 320_000; // 32 ms
 
@@ -193,6 +195,9 @@ pub struct IslandVisual {
     /// The thin scrollbar over a scrolling tab.
     bar: SpriteVisual,
     bar_geo: CompositionRoundedRectangleGeometry,
+    /// The name under the tab that is pointed at, over all else.
+    tip_layer: ContainerVisual,
+    tip: Option<SpriteVisual>,
     /// Whether the island is drawn (see `set_seen`).
     seen: bool,
     surface: CompositionDrawingSurface,
@@ -488,6 +493,8 @@ impl IslandVisual {
         bar_geo.StartAnimation(&HSTRING::from("Size"), &follow_bar)?;
         bar_layer.Children()?.InsertAtTop(&bar)?;
         kids.InsertAtTop(&bar_layer)?;
+        let tip_layer = c.CreateContainerVisual()?;
+        kids.InsertAtTop(&tip_layer)?;
         kids.InsertAtTop(&rim)?;
 
         let surface = dev.create_surface(1.0, 1.0)?;
@@ -508,6 +515,7 @@ impl IslandVisual {
         content_group.StartAnimation(&HSTRING::from("Offset"), &pin)?;
         hl_layer.StartAnimation(&HSTRING::from("Offset"), &pin)?;
         bar_layer.StartAnimation(&HSTRING::from("Offset"), &pin)?;
+        tip_layer.StartAnimation(&HSTRING::from("Offset"), &pin)?;
 
         Ok(Self {
             _target: target,
@@ -542,6 +550,8 @@ impl IslandVisual {
             hl_off_at: None,
             bar,
             bar_geo,
+            tip_layer,
+            tip: None,
             seen: true,
             surface,
             bars,
@@ -884,6 +894,35 @@ impl IslandVisual {
 
     pub fn set_hover_ms(&mut self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba, fade_ms: i64) -> Result<()> {
         self.highlight_fading(r, radius, col, false, fade_ms)
+    }
+
+    /// Shows a name drawn by `draw` in `r` (px) for a while, or takes it away.
+    /// Another one takes its place at once: the pointer goes from tab to tab.
+    pub fn set_tip(&mut self, dev: &RenderDevice, tip: Option<(crate::layout::RectF, impl FnOnce(&CompositionDrawingSurface) -> Result<()>)>, animate: bool) -> Result<()> {
+        let c = &self.dev_compositor;
+        let opacity = HSTRING::from("Opacity");
+        let Some((r, draw)) = tip else {
+            // It is let go of when the next one comes.
+            return self.tip.as_ref().map_or(Ok(()), |t| t.StartAnimation(&opacity, &fade(c, self.pace, 0.0, if animate { HIGHLIGHT_FADE_MS } else { 1 })?));
+        };
+        let surface = dev.create_surface(r.w, r.h)?;
+        draw(&surface)?;
+        let v = c.CreateSpriteVisual()?;
+        v.SetSize(Vector2 { x: r.w, y: r.h })?;
+        v.SetOffset(Vector3 { x: r.x, y: r.y, z: 0.0 })?;
+        v.SetBrush(&panel_brush(c, &surface)?)?;
+        let before = self.tip.replace(v.clone());
+        let kids = self.tip_layer.Children()?;
+        kids.RemoveAll()?;
+        kids.InsertAtTop(&v)?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        let (begin, stays) = if animate { (if before.is_some() { 0.6 } else { 0.0 }, 0.88) } else { (1.0, 0.999) };
+        a.InsertKeyFrame(0.0, begin)?;
+        a.InsertKeyFrame(0.07, 1.0)?;
+        a.InsertKeyFrame(stays, 1.0)?;
+        a.InsertKeyFrame(1.0, 0.0)?;
+        a.SetDuration(TimeSpan { duration: TIP_MS * 10_000 })?;
+        v.StartAnimation(&opacity, &a)
     }
 
     /// Puts the scrollbar's thumb at `r` (physical px, from the content's

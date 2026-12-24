@@ -344,7 +344,6 @@ Open data folder	データ フォルダーを開く
 Open height	開いたときの高さ
 Open width	開いたときの幅
 Open {}	{} を開く
-Opens Windows' search	Windows の検索を開きます
 Opens the Search tab from any app	どのアプリからでも検索タブを開きます
 Over maximised windows	ウィンドウ最大化時
 PC screen only	PC 画面のみ
@@ -762,3 +761,11 @@ Run as administrator	管理者として実行
 Search apps, settings and files	アプリ、設定、ファイルを検索
 Show in folder	フォルダーで表示
 Web	ウェブ
+Add a reminder	リマインダーを追加
+Battery	バッテリー
+Battery low	バッテリー残量低下
+Finds apps, settings and files	アプリ、設定、ファイルを検索します
+Off: only who wrote, for when others see your screen	オフ: 送信者だけを表示（画面を他の人が見ているとき用）
+Text of messages	メッセージの本文
+When it starts to charge, and when it runs low	充電が始まったときと、残量が少なくなったとき
+Open file location	ファイルの場所を開く

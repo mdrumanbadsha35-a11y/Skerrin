@@ -140,6 +140,8 @@ pub enum AppEvent {
     Screenshot { whole: bool },
     /// The open tab is done (something was opened from it).
     CloseIsland,
+    /// Pin this entry on the dock, or unpin it.
+    TogglePin(String),
     /// What looking for an update has found.
     Update(crate::update::Status),
     /// Notifications were set up from their tab, or not.

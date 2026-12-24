@@ -15,6 +15,7 @@ pub mod appbar;
 mod net;
 pub mod badges;
 pub mod bar;
+pub mod appmenu;
 mod buttons;
 pub mod clock;
 mod drag;
@@ -189,6 +190,8 @@ enum Deferred {
     Explorer,
     /// Every notification Windows holds.
     Notifications(Vec<NotifItem>),
+    /// Pin this entry, or unpin it.
+    TogglePin(String),
     /// Win and a digit (the app, and whether for a new window).
     Number(usize, bool),
     /// A VSync dock animation frame beat (`WM_APP_FRAME`).
@@ -300,9 +303,6 @@ struct DockAnim {
     frames: Option<(isize, crate::ui::glide::Frames)>,
     /// Timestamp of the previous tick (or animation start).
     last_tick: Option<Instant>,
-    /// Diagnostic counters for the current animation run (transition-only logging).
-    run_frames: u32,
-    run_repaints: u32,
 }
 
 impl DockAnim {
@@ -312,19 +312,11 @@ impl DockAnim {
         }
         self.frames = Some((hwnd, crate::ui::glide::Frames::start(hwnd, WM_APP_FRAME)));
         self.last_tick = Some(Instant::now());
-        self.run_frames = 0;
-        self.run_repaints = 0;
-        log::debug(&format!("dockanim: start frames hwnd=0x{:X}", hwnd as usize));
     }
 
     fn stop(&mut self) {
-        if self.frames.is_some() {
-            log::debug(&format!("dockanim: stop frames={} repaints={}", self.run_frames, self.run_repaints));
-        }
         self.frames = None;
         self.last_tick = None;
-        self.run_frames = 0;
-        self.run_repaints = 0;
     }
 
     fn is_running(&self) -> bool {
@@ -495,6 +487,7 @@ fn run(job: Deferred) {
         Deferred::Tray => slot.iter_mut().for_each(Host::on_tray_changed),
         Deferred::Explorer => slot.iter_mut().for_each(Host::check_explorer),
         Deferred::Notifications(all) => slot.iter_mut().for_each(|h| h.on_notifications(&all)),
+        Deferred::TogglePin(entry) => slot.iter_mut().for_each(|h| h.toggle_pin_entry(&entry)),
         Deferred::Number(n, new) => slot.iter_mut().for_each(|h| {
             if n == numkeys::WIN_START_SIGNAL {
                 h.toggle_start_active();
@@ -548,6 +541,7 @@ pub fn on_event(e: &AppEvent) {
     match e {
         AppEvent::TrayChanged => run(Deferred::Tray),
         AppEvent::MicMuted(_) => run(Deferred::Mic),
+        AppEvent::TogglePin(entry) => run(Deferred::TogglePin(entry.clone())),
         AppEvent::AudioDeviceChanged => {
             run(Deferred::Mic);
             run(Deferred::Sound(None));
@@ -678,6 +672,12 @@ pub fn enabled() -> bool {
     ENABLED.get()
 }
 
+/// Brings `hwnd` to the front though nobody has clicked in it: Windows allows
+/// that only together with the window that is there now.
+pub fn take_front(hwnd: HWND) -> bool {
+    flyout::activate_flyout(hwnd, &flyout::FlyoutKind::Start)
+}
+
 /// Tells the dock whether the island is paused (App on the UI thread).
 pub fn set_paused(paused: bool) {
     PAUSED.with(|p| p.set(paused));
@@ -695,18 +695,9 @@ fn handle_busy_min_rect(hwnd: HWND, lp: LPARAM) -> Option<LRESULT> {
     match is_bar {
         Ok(false) => return None,
         Ok(true) => {}
-        Err(_) => {
-            log::debug("restorediag: min_rect(busy_cache) cache borrowed -> LRESULT(0)");
-            return Some(LRESULT(0));
-        }
+        Err(_) => return Some(LRESULT(0)),
     }
-    let res = buttons::apply_min_rect(lp.0, "busy_cache", |w| {
-        MIN_RECTS.with(|cell| match cell.try_borrow() {
-            Ok(cache) => cache.lookup(w),
-            Err(_) => buttons::MinRectLookup::NoBars,
-        })
-    });
-    Some(res)
+    Some(buttons::apply_min_rect(lp.0, |w| MIN_RECTS.with(|cell| cell.try_borrow().ok()?.lookup(w))))
 }
 
 /// Window procedure hook for every taskbar window.
@@ -748,13 +739,6 @@ pub fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             return Some(LRESULT(0));
         }
         if msg == WM_APP_NUMBER {
-            if wp.0 == numkeys::WIN_START_SIGNAL {
-                log::debug(&format!(
-                    "startdiag: t={}ms WIN_START_SIGNAL queued (BUSY=true) {}",
-                    flyout::diag_tick(),
-                    flyout::diag_fg_summary()
-                ));
-            }
             QUEUE.with_borrow_mut(|q| q.push_back(Deferred::Number(wp.0, lp.0 != 0)));
             return Some(LRESULT(0));
         }
@@ -858,7 +842,6 @@ impl Host {
         }
         h.tasks.set_active(winwatch::foreground());
         log::debug(&format!("taskbar: watching windows, {} buttons", h.tasks.groups().len()));
-        h.log_task_groups("startup");
         // A preview shows the real icons too: everything still reaches
         // Windows' own bar.
         h.start_tray();
@@ -1221,37 +1204,16 @@ impl Host {
             }
         }
         if front != self.front {
-            let prev_front = self.front;
-            log::debug(&format!(
-                "startdiag: t={}ms on_foreground prev={prev_front:?} new={front:?} start_open={} fading={} {}",
-                flyout::diag_tick(),
-                self.flyout.as_ref().is_some_and(|f| f.is_start()),
-                self.fading.len(),
-                flyout::diag_fg_summary()
-            ));
             self.front = front;
             let open_kind = self.flyout.as_ref().map(|f| &f.flyout.kind);
             let new_is_ours = front.is_some_and(|h| self.is_ours(h));
             if should_close_start_on_foreground(open_kind, front, new_is_ours) {
-                log::debug(&format!(
-                    "startdiag: t={}ms on_foreground -> close_flyout {}",
-                    flyout::diag_tick(),
-                    flyout::diag_fg_summary()
-                ));
                 self.close_flyout();
             }
             self.bars.iter().for_each(Bar::raise_strip);
             self.recheck_tray_settings();
             // Each app can keep its own language.
             self.refresh_lang();
-        } else if !self.fading.is_empty() {
-            log::debug(&format!(
-                "startdiag: t={}ms on_foreground (unchanged front={front:?}) start_open={} fading={} {}",
-                flyout::diag_tick(),
-                self.flyout.as_ref().is_some_and(|f| f.is_start()),
-                self.fading.len(),
-                flyout::diag_fg_summary()
-            ));
         }
     }
 
@@ -1426,18 +1388,11 @@ impl Host {
     fn start_dock_anim(&mut self) {
         let any_pending = self.peek_moves() || self.bars.iter().any(|b| b.hiding.place() == Place::Out && b.has_animations());
         if !any_pending {
-            log::debug(&format!(
-                "dockanim: start_dock_anim skipped (any_pending=false bars={} zoom_cfg={} anim_on={})",
-                self.bars.len(),
-                self.cfg.zoom,
-                crate::ui::hover::animations_on()
-            ));
             return;
         }
         if !crate::ui::hover::animations_on() {
             let pace = self.cfg.speed.pace();
             self.step_peek(0.0, pace, false);
-            let mut repainted = 0u32;
             for b in &mut self.bars {
                 if b.hiding.place() != Place::Out {
                     continue;
@@ -1445,10 +1400,8 @@ impl Host {
                 let step = b.step_animations(0.0, pace, false);
                 if step.changed {
                     b.draw_lens(&self.dev, &self.text, &self.theme);
-                    repainted += 1;
                 }
             }
-            log::debug(&format!("dockanim: snapped (animations_on=false pace={pace} repainted={repainted})"));
             self.dock_anim.stop();
             return;
         }
@@ -1466,8 +1419,6 @@ impl Host {
         let dt = self.dock_anim.take_dt(Instant::now());
         let pace = self.cfg.speed.pace();
         let animate = crate::ui::hover::animations_on();
-        self.dock_anim.run_frames = self.dock_anim.run_frames.saturating_add(1);
-        let mut any_changed = false;
         let mut any_active = self.step_peek(dt, pace, animate);
         let mut landed = Vec::new();
         for (i, b) in self.bars.iter_mut().enumerate() {
@@ -1481,17 +1432,8 @@ impl Host {
             }
             if step.changed {
                 b.draw_lens(&self.dev, &self.text, &self.theme);
-                any_changed = true;
-                self.dock_anim.run_repaints = self.dock_anim.run_repaints.saturating_add(1);
             }
             any_active |= step.active;
-        }
-        if self.dock_anim.run_frames == 1 {
-            let lens_s = self.bars.first().map_or(0.0, |b| b.lens.strength);
-            log::debug(&format!(
-                "dockanim: frame#1 dt={:.4}s pace={pace} animate={animate} changed={any_changed} active={any_active} lens_s={lens_s:.3}",
-                dt
-            ));
         }
         self.dock_anim.on_frame_done(any_active);
         // The highlight and what others know of the buttons' places follow.
@@ -1500,45 +1442,12 @@ impl Host {
         }
     }
 
-    /// Temporary diagnostic dump of current task groups and member window identities.
-    fn log_task_groups(&self, reason: &str) {
-        let groups = self.tasks.groups();
-        log::debug(&format!("groupdiag: --- {reason} ({} groups) ---", groups.len()));
-        for (idx, g) in groups.iter().enumerate() {
-            log::debug(&format!(
-                "groupdiag: [group #{idx}] key={:?} pinned={} windows={}",
-                g.key,
-                g.pin.is_some(),
-                g.windows.len()
-            ));
-            for &hwnd in &g.windows {
-                match self.tasks.window(hwnd) {
-                    Some(w) => {
-                        let aumid = w.aumid.as_deref().filter(|s| !s.is_empty()).unwrap_or("<none>");
-                        let exe = if w.exe.is_empty() { "<empty>" } else { w.exe.as_str() };
-                        log::debug(&format!(
-                            "groupdiag:   |- hwnd=0x{:X} exe={:?} aumid={:?}",
-                            hwnd as usize, exe, aumid
-                        ));
-                    }
-                    None => {
-                        log::debug(&format!("groupdiag:   |- hwnd=0x{:X} <missing from TaskList>", hwnd as usize));
-                    }
-                }
-            }
-        }
-    }
-
     /// Runs `f` on the task list and redraws when a button changed (a title
     /// alone changes nothing on the dock).
     fn update_tasks(&mut self, f: impl FnOnce(&mut TaskList) -> bool) {
         let (groups, active) = (self.tasks.groups().to_vec(), self.tasks.active());
         if f(&mut self.tasks) && (self.tasks.groups() != groups.as_slice() || self.tasks.active() != active) {
-            let groups_changed = self.tasks.groups() != groups.as_slice();
             log::debug(&format!("taskbar: {} buttons", self.tasks.groups().len()));
-            if groups_changed {
-                self.log_task_groups("groups_changed");
-            }
             self.redraw_all();
             self.refresh_flyout();
             self.refresh_peek();
@@ -1840,15 +1749,6 @@ WM_APP_NUMBER => self.on_number(wp.0, lp.0 != 0),
             track_leave(self.bars[i].hwnd, TME_HOVER | TME_LEAVE);
         }
         self.bars[i].show_hover(part, &self.theme);
-        log::debug(&format!(
-            "dockanim: set_hover bar={i} part={part:?} zoom_cfg={} place={:?} lens_on={} lens_s={:.2} has_anim={} anim_on={}",
-            self.cfg.zoom,
-            self.bars[i].hiding.place(),
-            self.bars[i].lens.on,
-            self.bars[i].lens.strength,
-            self.bars[i].has_animations(),
-            crate::ui::hover::animations_on()
-        ));
         if self.cfg.zoom {
             self.start_dock_anim();
         }
@@ -2297,7 +2197,6 @@ mod tests {
         MIN_RECTS.with(|c| {
             *c.borrow_mut() = buttons::MinRectCache {
                 bar_hwnds: vec![bar_hwnd.0 as isize],
-                monitor_id: Some("mon0".to_owned()),
                 shown_tasks: 2,
                 task_rects: vec![Some(r0), Some(r1)],
                 more_rect: Some(r_more),
@@ -2390,27 +2289,18 @@ mod tests {
     #[test]
     fn min_rect_cache_lookup_handles_missing_bars_groups_and_rects() {
         let empty = buttons::MinRectCache::default();
-        assert_eq!(empty.lookup(0x10), buttons::MinRectLookup::NoBars);
+        assert_eq!(empty.lookup(0x10), None);
 
         let mut wg = HashMap::new();
         wg.insert(0x10, 0);
         wg.insert(0x20, 2);
         let cache = buttons::MinRectCache {
             bar_hwnds: vec![0x1000],
-            monitor_id: Some("mon0".to_owned()),
             shown_tasks: 1,
             task_rects: vec![None],
             more_rect: None,
             window_groups: wg,
         };
-        assert_eq!(cache.lookup(0x99), buttons::MinRectLookup::NoGroup);
-        assert_eq!(
-            cache.lookup(0x10),
-            buttons::MinRectLookup::NoRect { mon: "mon0".to_owned(), part: BarHit::Task(0) }
-        );
-        assert_eq!(
-            cache.lookup(0x20),
-            buttons::MinRectLookup::NoRect { mon: "mon0".to_owned(), part: BarHit::More }
-        );
+        assert_eq!([0x99, 0x10, 0x20].map(|h| cache.lookup(h)), [None; 3], "no button, or none that is on the screen");
     }
 }

@@ -4,7 +4,7 @@
 //! takes them first. Every other key passes straight through.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 
@@ -45,6 +45,15 @@ static TARGET: AtomicIsize = AtomicIsize::new(0);
 /// The overlay window told about physical Caps Lock releases (`WM_APP_CAPS_LOCK`),
 /// or `0` when Caps Lock popups are disabled.
 static CAPS_TARGET: AtomicIsize = AtomicIsize::new(0);
+/// When a key went down last (`ticks_ms`); which one isn't noted.
+static LAST_KEY: AtomicU64 = AtomicU64::new(0);
+
+/// Whether somebody has typed within the last `ms`, as far as is known: only
+/// while the hook runs.
+pub fn typed_within(ms: u64) -> bool {
+    let last = LAST_KEY.load(Ordering::Relaxed);
+    last != 0 && crate::ui::glide::ticks_ms().saturating_sub(last) < ms
+}
 
 /// Sets or clears the window notified on physical Caps Lock key-up.
 pub fn set_caps_lock_target(target: Option<HWND>) {
@@ -392,6 +401,9 @@ unsafe extern "system" fn hook_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESUL
         let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         if k.flags.0 & LLKHF_INJECTED.0 == 0 {
             let is_up = k.flags.0 & LLKHF_UP.0 != 0;
+            if !is_up {
+                LAST_KEY.store(crate::ui::glide::ticks_ms(), Ordering::Relaxed);
+            }
             let caps_target = CAPS_TARGET.load(Ordering::Relaxed);
             if should_notify_caps_lock(caps_target != 0, k.vkCode, is_up, false) {
                 unsafe {

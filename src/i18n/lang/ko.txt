@@ -344,7 +344,6 @@ Open data folder	데이터 폴더 열기
 Open height	열림 상태 높이
 Open width	열림 상태 너비
 Open {}	{} 열기
-Opens Windows' search	Windows 검색을 엽니다
 Opens the Search tab from any app	어느 앱에서나 검색 탭을 엽니다
 Over maximised windows	최대화된 창 위에서
 PC screen only	PC 화면만
@@ -762,3 +761,11 @@ Run as administrator	관리자 권한으로 실행
 Search apps, settings and files	앱, 설정, 파일 검색
 Show in folder	폴더에서 보기
 Web	웹
+Add a reminder	미리 알림 추가
+Battery	배터리
+Battery low	배터리 부족
+Finds apps, settings and files	앱, 설정, 파일을 찾습니다
+Off: only who wrote, for when others see your screen	끔: 다른 사람이 화면을 볼 때를 위해 보낸 사람만 표시
+Text of messages	메시지 내용
+When it starts to charge, and when it runs low	충전이 시작될 때와 배터리가 부족할 때
+Open file location	파일 위치 열기

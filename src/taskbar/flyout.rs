@@ -3,9 +3,7 @@
 //! button that opened it, takes focus, and closes (fading) as soon as it
 //! loses focus, or on Esc. The host owns it and draws its content.
 
-use std::fmt;
-use std::sync::{Once, OnceLock};
-use std::time::Instant;
+use std::sync::Once;
 
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -16,7 +14,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST,
     IDC_ARROW, IsHungAppWindow, LoadCursorW, PostMessageW, RegisterClassExW, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_KEYDOWN, WM_NCACTIVATE, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_KEYDOWN, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, w};
@@ -287,76 +285,7 @@ fn register_class() {
     });
 }
 
-/// Temporary diagnostic helper: high-resolution monotonic elapsed time (`ms.us`).
-pub(super) struct DiagTime(u128);
-
-impl fmt::Display for DiagTime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{:03}", self.0 / 1000, self.0 % 1000)
-    }
-}
-
-pub(super) fn diag_tick() -> DiagTime {
-    static START: OnceLock<Instant> = OnceLock::new();
-    let origin = START.get_or_init(Instant::now);
-    DiagTime(origin.elapsed().as_micros())
-}
-
-/// Temporary diagnostic helper: describes the current foreground window
-/// (HWND, class, PID, exe basename, and explicit shell-panel marker if Start/Search).
-/// Called only at low-frequency lifecycle points.
-pub(super) fn diag_fg_summary() -> String {
-    let fg = unsafe { GetForegroundWindow() };
-    if fg.is_invalid() {
-        return "fg=null".into();
-    }
-    let class = super::winwatch::class_of(fg);
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
-    let exe = crate::taskmgr::sys::exe_path(pid)
-        .and_then(|p| p.rsplit(['\\', '/']).next().map(str::to_owned))
-        .unwrap_or_else(|| "?".into());
-    let tag = if exe.eq_ignore_ascii_case("StartMenuExperienceHost.exe") {
-        " [SHELL_PANEL=StartMenuExperienceHost]"
-    } else if exe.eq_ignore_ascii_case("SearchHost.exe") {
-        " [SHELL_PANEL=SearchHost]"
-    } else {
-        ""
-    };
-    format!("fg={:?} class={class:?} pid={pid} exe={exe:?}{tag}", fg.0)
-}
-
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_ACTIVATE => crate::log::debug(&format!(
-            "startdiag: t={}ms flyout.wndproc hwnd={:?} msg=WM_ACTIVATE state={} other={:?} {}",
-            diag_tick(),
-            hwnd.0,
-            wp.0 & 0xFFFF,
-            lp.0 as *const std::ffi::c_void,
-            diag_fg_summary()
-        )),
-        WM_NCACTIVATE => crate::log::debug(&format!(
-            "startdiag: t={}ms flyout.wndproc hwnd={:?} msg=WM_NCACTIVATE active={} {}",
-            diag_tick(),
-            hwnd.0,
-            wp.0 != 0,
-            diag_fg_summary()
-        )),
-        WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => crate::log::debug(&format!(
-            "startdiag: t={}ms flyout.wndproc hwnd={:?} msg=WM_KEYDOWN(VK_ESCAPE) {}",
-            diag_tick(),
-            hwnd.0,
-            diag_fg_summary()
-        )),
-        WM_CLOSE => crate::log::debug(&format!(
-            "startdiag: t={}ms flyout.wndproc hwnd={:?} msg=WM_CLOSE {}",
-            diag_tick(),
-            hwnd.0,
-            diag_fg_summary()
-        )),
-        _ => {}
-    }
     let close = match msg {
         WM_ACTIVATE => (wp.0 & 0xFFFF) as u32 == WA_INACTIVE,
         WM_KEYDOWN => wp.0 as u16 == VK_ESCAPE.0,
@@ -364,7 +293,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     };
     if close {
         unsafe {
-            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            // Escape says so: it closes what is open within the flyout first.
+            let escape = usize::from(msg == WM_KEYDOWN);
+            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(escape), LPARAM(0));
         }
         return LRESULT(0);
     }
@@ -418,14 +349,8 @@ impl Drop for ThreadAttachGuard {
 
 /// Activates `hwnd` via direct `SetForegroundWindow`, falling back to a guarded
 /// `AttachThreadInput` + `BringWindowToTop` + retry only for `FlyoutKind::Start`.
-fn activate_flyout(hwnd: HWND, kind: &FlyoutKind) -> bool {
+pub(super) fn activate_flyout(hwnd: HWND, kind: &FlyoutKind) -> bool {
     let direct_ok = unsafe { SetForegroundWindow(hwnd).as_bool() };
-    crate::log::debug(&format!(
-        "startdiag: t={}ms flyout.activate direct={direct_ok} hwnd={:?} kind={kind:?} {}",
-        diag_tick(),
-        hwnd.0,
-        diag_fg_summary()
-    ));
     if direct_ok || *kind != FlyoutKind::Start {
         return direct_ok;
     }
@@ -438,29 +363,11 @@ fn activate_flyout(hwnd: HWND, kind: &FlyoutKind) -> bool {
     let cur_tid = unsafe { GetCurrentThreadId() };
 
     if !should_try_attach_fallback(kind, direct_ok, fg_valid, same_window, fg_hung, fg_tid, cur_tid) {
-        crate::log::debug(&format!(
-            "startdiag: t={}ms flyout.activate fallback=skipped hwnd={:?} fg_valid={fg_valid} same={same_window} hung={fg_hung} fg_tid={fg_tid} cur_tid={cur_tid} {}",
-            diag_tick(),
-            hwnd.0,
-            diag_fg_summary()
-        ));
         return false;
     }
 
-    crate::log::debug(&format!(
-        "startdiag: t={}ms flyout.activate fallback BEFORE hwnd={:?} cur_tid={cur_tid} fg_tid={fg_tid} {}",
-        diag_tick(),
-        hwnd.0,
-        diag_fg_summary()
-    ));
     let attached = unsafe { AttachThreadInput(cur_tid, fg_tid, true).as_bool() };
     if !attached {
-        crate::log::debug(&format!(
-            "startdiag: t={}ms flyout.activate fallback attach=false hwnd={:?} {}",
-            diag_tick(),
-            hwnd.0,
-            diag_fg_summary()
-        ));
         return false;
     }
 
@@ -471,12 +378,6 @@ fn activate_flyout(hwnd: HWND, kind: &FlyoutKind) -> bool {
             SetForegroundWindow(hwnd).as_bool()
         }
     };
-    crate::log::debug(&format!(
-        "startdiag: t={}ms flyout.activate fallback attach=true retry={retry_ok} AFTER hwnd={:?} {}",
-        diag_tick(),
-        hwnd.0,
-        diag_fg_summary()
-    ));
     retry_ok
 }
 
@@ -537,13 +438,6 @@ impl Flyout {
         })();
         match built {
             Ok(visual) => {
-                crate::log::debug(&format!(
-                    "startdiag: t={}ms flyout.open hwnd={:?} kind={:?} {}",
-                    diag_tick(),
-                    hwnd.0,
-                    kind,
-                    diag_fg_summary()
-                ));
                 Ok(Flyout { hwnd, kind, visual, scale: s, size: size_dip, origin: Vector2 { x: ox, y: oy } })
             }
             Err(e) => {
@@ -571,33 +465,12 @@ impl Flyout {
         crate::log::debug(&format!("taskbar flyout animation failed: {e}"));
     }
     unsafe {
-        crate::log::debug(&format!(
-            "startdiag: t={}ms flyout.show BEFORE hwnd={:?} kind={:?} {}",
-            diag_tick(),
-            self.hwnd.0,
-            self.kind,
-            diag_fg_summary()
-        ));
         let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE);
-        let sfw = activate_flyout(self.hwnd, &self.kind);
-        crate::log::debug(&format!(
-            "startdiag: t={}ms flyout.show AFTER hwnd={:?} kind={:?} SetForegroundWindow={sfw} {}",
-            diag_tick(),
-            self.hwnd.0,
-            self.kind,
-            diag_fg_summary()
-        ));
+        activate_flyout(self.hwnd, &self.kind);
     }
 }
 
 pub fn fade_out(&self) {
-    crate::log::debug(&format!(
-        "startdiag: t={}ms flyout.fade_out BEFORE hwnd={:?} kind={:?} {}",
-        diag_tick(),
-        self.hwnd.0,
-        self.kind,
-        diag_fg_summary()
-    ));
     let anim = if self.kind == FlyoutKind::Start {
         let slide = if self.origin.y == 0.0 { -40.0 } else { 40.0 } * self.scale;
         self.visual.pop_start(self.origin, slide, false)
@@ -634,21 +507,7 @@ pub fn fade_out(&self) {
 impl Drop for Flyout {
     fn drop(&mut self) {
         unsafe {
-            crate::log::debug(&format!(
-                "startdiag: t={}ms flyout.drop BEFORE DestroyWindow hwnd={:?} kind={:?} {}",
-                diag_tick(),
-                self.hwnd.0,
-                self.kind,
-                diag_fg_summary()
-            ));
             let _ = DestroyWindow(self.hwnd);
-            crate::log::debug(&format!(
-                "startdiag: t={}ms flyout.drop AFTER DestroyWindow hwnd={:?} kind={:?} {}",
-                diag_tick(),
-                self.hwnd.0,
-                self.kind,
-                diag_fg_summary()
-            ));
         }
     }
 }

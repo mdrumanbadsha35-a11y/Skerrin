@@ -458,8 +458,7 @@ impl Finder {
                 Chosen::Redraw
             }
             (Item::Found(f), act) => {
-                self.habits.add(&f.target, &self.query, crate::clipboard::panel::now_unix_ms());
-                self.recent.add(&f);
+                self.used(&f);
                 match act {
                     Some(a) => Chosen::With(f, a),
                     None => Chosen::Open(f),
@@ -525,6 +524,20 @@ impl Finder {
         // They are only there where they are seen.
         let acts = if self.is_lit(i) { self.act_rects(i, body(line, r)) } else { Vec::new() };
         Some(acts.into_iter().find(|(_, b)| b.contains(x, y)).map_or(Hit::Item(i), |(a, _)| Hit::Act(i, a)))
+    }
+
+    /// Result `i`, but for a power switch.
+    pub fn found_at(&self, i: usize) -> Option<Found> {
+        match self.items.get(i)? {
+            Item::Found(f) => Some(f.clone()),
+            Item::Power(_) => None,
+        }
+    }
+
+    /// It was opened: it comes first next time.
+    pub fn used(&mut self, f: &Found) {
+        self.habits.add(&f.target, &self.query, crate::clipboard::panel::now_unix_ms());
+        self.recent.add(f);
     }
 
     fn is_lit(&self, i: usize) -> bool {

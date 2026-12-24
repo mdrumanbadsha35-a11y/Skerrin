@@ -702,7 +702,6 @@ Which assistants the AI tab shows	Yapay zekâ sekmesinin gösterdiği asistanlar
 Pop up when Windows' banners are off	Windows bildirim bantları kapalıyken de göster
 Turn off an app's banners in Windows to see it only here	Bildirimleri yalnızca burada görmek için uygulamanın bildirim bantlarını Windows’ta kapatın
 Search on the dock	Görev çubuğunda arama
-Opens Windows' search	Windows aramasını açar
 Support PixelPerch	PixelPerch'ü destekle
 Start on the dock	Dock'ta Başlat
 Off: the Windows key still opens Start	Kapalı: Windows tuşu Başlat'ı yine açar
@@ -762,3 +761,11 @@ Run as administrator	Yönetici olarak çalıştır
 Search apps, settings and files	Uygulama, ayar ve dosya ara
 Show in folder	Klasörde göster
 Web	Web
+Add a reminder	Anımsatıcı ekle
+Battery	Pil
+Battery low	Pil zayıf
+Finds apps, settings and files	Uygulamaları, ayarları ve dosyaları bulur
+Off: only who wrote, for when others see your screen	Kapalı: ekranınızı başkaları görürken yalnızca kimin yazdığı
+Text of messages	İletilerin metni
+When it starts to charge, and when it runs low	Şarj olmaya başlayınca ve pil azalınca
+Open file location	Dosya konumunu aç

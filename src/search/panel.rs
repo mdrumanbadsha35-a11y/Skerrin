@@ -23,6 +23,7 @@ use crate::log;
 use crate::net::url_encode;
 use crate::panels::{Ctx, Panel, PanelId};
 use crate::render::image::upload_pbgra;
+use crate::taskbar::appmenu::{AppMenu, Line};
 use crate::taskbar::pins;
 use crate::ui::field::Field;
 use crate::ui::hit::{Action, HitRegion};
@@ -65,6 +66,8 @@ pub enum SearchAction {
     /// Take one, or all, off what was opened before.
     Forget(usize),
     ForgetAll,
+    /// A line of the open right-click menu; None closes it.
+    Menu(Option<usize>),
 }
 
 #[derive(Default)]
@@ -96,6 +99,11 @@ pub struct SearchPanel {
     icons_asked: HashSet<String>,
     shell: Option<Shell>,
     index: Option<Files>,
+    /// The right-click menu while it is open, where the pointer is, and the
+    /// room of the tab.
+    menu: Option<AppMenu>,
+    at: (f32, f32),
+    area: RectF,
 }
 
 fn faint(c: Rgba, a: u8) -> Rgba {
@@ -205,7 +213,29 @@ impl SearchPanel {
         Self::default()
     }
 
+    /// Line `i` of the right-click menu was clicked.
+    fn run_menu(&mut self, i: usize, ctx: &Ctx) {
+        let Some((menu, line)) = self.menu.take().and_then(|m| m.line(i).map(|l| (m, l))) else { return };
+        if matches!(line, Line::Pin | Line::Unpin) {
+            ctx.tx.send(AppEvent::TogglePin(menu.entry));
+            return;
+        }
+        if let Some(f) = menu.found.as_ref().filter(|_| matches!(line, Line::Open | Line::Admin)) {
+            self.recent.add(f);
+            self.habits.add(&f.target, &self.field.text, now_unix_ms());
+        }
+        unsafe {
+            // What opens may come to the front.
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+        }
+        if menu.run(line, ctx.hwnd) {
+            self.field.let_go();
+            ctx.tx.send(AppEvent::CloseIsland);
+        }
+    }
+
     fn look(&mut self) {
+        self.menu = None;
         self.asked += 1;
         if let Some(i) = &self.index {
             i.ask(self.asked, &self.field.text);
@@ -359,48 +389,7 @@ impl SearchPanel {
         icon.x + ICON + 10.0
     }
 
-    fn draw_hint(&self, p: &mut Painter, r: RectF) {
-        let theme = p.theme.clone();
-        let st = TextStyle { size: 12.5, color: theme.subtext, align: Align::Center, ..TextStyle::default() };
-        let y = r.y + r.h / 2.0 - 22.0;
-        p.text(tr("Apps, Windows settings and your files, by name"), RectF { y, h: 20.0, ..r }, &st);
-        let keys = if self.no_files { tr("Windows' search isn't running, so files are left out") } else { tr("Enter opens  ·  Ctrl+Enter shows the folder  ·  Esc closes") };
-        p.text(keys, RectF { y: y + 22.0, h: 20.0, ..r }, &TextStyle { size: 11.5, ..st });
-    }
-}
-
-impl Panel for SearchPanel {
-    fn id(&self) -> PanelId {
-        PanelId::Search
-    }
-
-    fn on_open(&mut self, ctx: &mut Ctx) {
-        let shell = self.shell.get_or_insert_with(|| Shell::start(ctx.tx.clone()));
-        // Apps may have been installed since; the old list serves meanwhile.
-        shell.apps();
-        self.index.get_or_insert_with(|| {
-            let tx = ctx.tx.clone();
-            Files::start(move |n| tx.send(AppEvent::Search(n)))
-        });
-        // Start and the dock add to them too.
-        self.recent = Recent::load(data_dir().join("search.json"));
-        self.habits = Habits::load(data_dir().join("search-habits.json"));
-        self.refresh();
-    }
-
-    fn on_close(&mut self, _ctx: &mut Ctx) {
-        self.field.release();
-        self.field.text.clear();
-        self.files.clear();
-        self.found.clear();
-        self.selected = 0;
-        self.scroll = 0.0;
-        self.seen = 0;
-        // Answers still on their way are for a search that is over.
-        self.asked += 1;
-    }
-
-    fn draw(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) {
+    fn draw_page(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) {
         let theme = p.theme.clone();
         let bar = RectF { h: FIELD_H, ..area };
         p.round_rect(bar, FIELD_H / 2.0, faint(theme.text, if self.field.active() { 0x20 } else { 0x14 }));
@@ -442,9 +431,86 @@ impl Panel for SearchPanel {
         p.pop_clip();
     }
 
+    fn draw_hint(&self, p: &mut Painter, r: RectF) {
+        let theme = p.theme.clone();
+        let st = TextStyle { size: 12.5, color: theme.subtext, align: Align::Center, ..TextStyle::default() };
+        let y = r.y + r.h / 2.0 - 22.0;
+        p.text(tr("Apps, Windows settings and your files, by name"), RectF { y, h: 20.0, ..r }, &st);
+        let keys = if self.no_files { tr("Windows' search isn't running, so files are left out") } else { tr("Enter opens  ·  Ctrl+Enter shows the folder  ·  Esc closes") };
+        p.text(keys, RectF { y: y + 22.0, h: 20.0, ..r }, &TextStyle { size: 11.5, ..st });
+    }
+}
+
+impl Panel for SearchPanel {
+    fn id(&self) -> PanelId {
+        PanelId::Search
+    }
+
+    fn on_open(&mut self, ctx: &mut Ctx) {
+        let shell = self.shell.get_or_insert_with(|| Shell::start(ctx.tx.clone()));
+        // Apps may have been installed since; the old list serves meanwhile.
+        shell.apps();
+        self.index.get_or_insert_with(|| {
+            let tx = ctx.tx.clone();
+            Files::start(move |n| tx.send(AppEvent::Search(n)))
+        });
+        // Start and the dock add to them too.
+        self.recent = Recent::load(data_dir().join("search.json"));
+        self.habits = Habits::load(data_dir().join("search-habits.json"));
+        self.refresh();
+    }
+
+    fn on_close(&mut self, _ctx: &mut Ctx) {
+        self.menu = None;
+        self.field.release();
+        self.field.text.clear();
+        self.files.clear();
+        self.found.clear();
+        self.selected = 0;
+        self.scroll = 0.0;
+        self.seen = 0;
+        // Answers still on their way are for a search that is over.
+        self.asked += 1;
+    }
+
+    fn draw(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) {
+        self.area = area;
+        self.draw_page(p, area, hits);
+        if let Some(m) = &mut self.menu {
+            m.paint(p);
+            // Nothing beneath it is pressed while it is open.
+            hits.clear();
+            hits.push(HitRegion { rect: area, action: Action::Search(SearchAction::Menu(None)), drag: false });
+            hits.extend(m.rows().into_iter().enumerate().map(|(i, rect)| HitRegion { rect, action: Action::Search(SearchAction::Menu(Some(i))), drag: false }));
+        }
+    }
+
+    fn on_point(&mut self, x: f32, y: f32) -> bool {
+        self.at = (x, y);
+        self.menu.as_mut().is_some_and(|m| m.point_at(m.hit(x, y).ok().flatten()))
+    }
+
+    fn on_right_click(&mut self, a: &Action, ctx: &mut Ctx) -> bool {
+        let Action::Search(a) = a else { return false };
+        let was = self.menu.take().is_some();
+        if let SearchAction::Open(i) | SearchAction::Show(i) | SearchAction::Forget(i) = a
+            && let Some(f) = self.found.get(*i)
+        {
+            let dock = &ctx.cfg.taskbar;
+            let pins = dock.enabled.then(|| dock.pinned.as_deref().unwrap_or_default());
+            self.menu = AppMenu::of_found(f, pins, self.at, self.area);
+            if self.menu.is_some() {
+                self.selected = *i;
+            }
+        }
+        was || self.menu.is_some()
+    }
+
     fn on_action(&mut self, a: &Action, ctx: &mut Ctx) -> bool {
         let Action::Search(a) = a else { return false };
         match a {
+            SearchAction::Menu(Some(i)) => self.run_menu(*i, ctx),
+            SearchAction::Menu(None) => self.menu = None,
             SearchAction::Focus => self.field.focus(ctx.hwnd),
             SearchAction::Open(i) => self.run(*i, false, ctx),
             SearchAction::Show(i) => self.run(*i, true, ctx),
@@ -464,6 +530,10 @@ impl Panel for SearchPanel {
     }
 
     fn on_char(&mut self, c: char, ctx: &mut Ctx) -> bool {
+        // Escape and Enter close the menu first, and do no more.
+        if self.menu.take().is_some() && matches!(c, '\u{1b}' | '\r' | '\n') {
+            return true;
+        }
         match c {
             '\r' => self.enter(false, ctx),
             // Ctrl+Enter.
@@ -483,6 +553,7 @@ impl Panel for SearchPanel {
     }
 
     fn on_key(&mut self, key: VIRTUAL_KEY, _ctx: &mut Ctx) -> bool {
+        self.menu = None;
         let to = if self.shows_recent() { moved_across(self.selected, key, self.rows, self.found.len()) } else { moved(self.selected, key, self.rows, self.found.len()) };
         let Some(to) = to else { return false };
         self.selected = to;
@@ -496,6 +567,7 @@ impl Panel for SearchPanel {
 
     /// The list glides, and the selection stays among the rows on view.
     fn set_scroll(&mut self, offset: f32) {
+        self.menu = None;
         self.scroll = offset;
         if self.found.is_empty() {
             return;
@@ -554,6 +626,56 @@ impl Panel for SearchPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tab that has found an app and a file, and what a right-click needs.
+    fn with_found(f: impl FnOnce(&mut SearchPanel, &mut Ctx)) {
+        let (tx, _rx) = crate::events::EventSender::new(Default::default());
+        let cfg = crate::config::Config::default();
+        let dev = crate::render::device::RenderDevice::new().unwrap();
+        let mut s = SearchPanel::new();
+        let dir = std::env::var("SystemRoot").unwrap();
+        s.found = vec![
+            Found { name: "Notepad".into(), detail: "App".into(), target: Target::App(format!(r"{dir}\System32\notepad.exe")) },
+            Found { name: "notes for the lighthouse.docx".into(), detail: r"C:\Users\Anna".into(), target: Target::File(r"C:\Users\Anna\notes for the lighthouse.docx".into()) },
+            Found { name: "Notifications".into(), detail: "Settings".into(), target: Target::Page("ms-settings:notifications") },
+        ];
+        s.field = Field::typed("not");
+        s.area = RectF { x: 0.0, y: 0.0, w: 504.0, h: 198.0 };
+        f(&mut s, &mut Ctx { cfg: &cfg, tx: &tx, hwnd: Default::default(), dev: &dev });
+    }
+
+    #[test]
+    fn a_right_click_opens_a_menu_which_escape_closes_before_the_island() {
+        let _ui = crate::ui_thread();
+        with_found(|s, ctx| {
+            let on = |i| Action::Search(SearchAction::Open(i));
+            assert!(s.on_right_click(&on(1), ctx) && s.menu.is_some());
+            assert_eq!(s.selected, 1, "it shows whose it is");
+            assert!(s.on_char('\u{1b}', ctx) && s.menu.is_none());
+            assert_eq!(s.field.text, "not", "only the menu has gone");
+            assert!(!s.on_right_click(&on(2), ctx), "a page has nothing but opening");
+            s.on_right_click(&on(0), ctx);
+            s.on_char('e', ctx);
+            assert!(s.menu.is_none(), "typing goes on searching");
+        });
+    }
+
+    #[test]
+    #[ignore = "a picture to look at"]
+    fn picture_search_menu() {
+        let _ui = crate::ui_thread();
+        with_found(|s, ctx| {
+            for (name, i, at) in [("app", 0, (150.0, 95.0)), ("file", 1, (420.0, 135.0))] {
+                crate::ui::painter::shot::tab_as(&format!("tab-search-menu-{name}"), PanelId::Search, |p, area, hits| {
+                    s.area = area;
+                    s.at = at;
+                    s.on_right_click(&Action::Search(SearchAction::Open(i)), ctx);
+                    s.menu.as_mut().unwrap().point_at(Some(1));
+                    s.draw(p, area, hits);
+                });
+            }
+        });
+    }
 
     #[test]
     fn recent_fits_five_rows_at_the_default_height_and_fills_the_list() {

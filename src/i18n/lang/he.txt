@@ -389,7 +389,6 @@ Open height	גובה במצב פתוח
 Open network	רשת פתוחה
 Open width	רוחב במצב פתוח
 Open {}	פתח את {}
-Opens Windows' search	פותח את החיפוש של Windows
 Opens the Search tab from any app	פותח את כרטיסיית החיפוש מכל יישום
 Or copy a website's link or a program's path, then press Paste link.	או העתק קישור לאתר או נתיב של תוכנה, ולאחר מכן לחץ על "הדבק קישור".
 Over maximised windows	מעל חלונות מוגדלים
@@ -763,3 +762,11 @@ Run as administrator	הפעלה כמנהל מערכת
 Search apps, settings and files	חיפוש אפליקציות, הגדרות וקבצים
 Show in folder	הצגה בתיקייה
 Web	אינטרנט
+Add a reminder	הוספת תזכורת
+Battery	סוללה
+Battery low	הסוללה חלשה
+Finds apps, settings and files	מוצא אפליקציות, הגדרות וקבצים
+Off: only who wrote, for when others see your screen	כבוי: רק מי כתב, כשאחרים רואים את המסך
+Text of messages	תוכן ההודעות
+When it starts to charge, and when it runs low	כשהטעינה מתחילה וכשהסוללה חלשה
+Open file location	פתיחת מיקום הקובץ

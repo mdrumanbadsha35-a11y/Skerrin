@@ -221,7 +221,11 @@ impl CalendarPanel {
         let theme = p.theme.clone();
         p.round_rect(r, r.h / 2.0, Rgba(theme.text.0, theme.text.1, theme.text.2, if self.field.active() { 0x2A } else { 0x17 }));
         p.icon(GLYPH_ADD, RectF { x: r.x + 10.0, w: 14.0, ..r }, 10.0, theme.accent);
-        self.field.draw(p, RectF { x: r.x + 31.0, w: r.w - 43.0, ..r }, tr("Add a reminder, e.g. Meeting 15:30"), 12.5);
+        let line = RectF { x: r.x + 31.0, w: r.w - 43.0, ..r };
+        // Without the example where it would be cut off in the middle.
+        let (whole, short) = (tr("Add a reminder, e.g. Meeting 15:30"), tr("Add a reminder"));
+        let fits = p.text_width(whole, &TextStyle { size: 12.5, ..TextStyle::default() }) <= line.w;
+        self.field.draw(p, line, if fits { whole } else { short }, 12.5);
         hits.push(HitRegion { rect: r, action: Action::Cal(CalAction::Write), drag: false });
     }
 

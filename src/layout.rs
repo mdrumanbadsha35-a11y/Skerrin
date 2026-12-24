@@ -69,9 +69,9 @@ pub enum SizeClass {
     Music,
     /// A brief small popup: an icon with a level or one word.
     Level,
-    /// A brief popup with two lines of text (a notification).
+    /// A brief popup with two lines of text.
     Popup,
-    /// Somebody calls: who, and buttons to answer or decline.
+    /// Somebody writes or calls: who, and what they say or buttons to answer.
     Call,
     Expanded,
 }

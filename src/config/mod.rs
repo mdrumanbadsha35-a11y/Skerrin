@@ -327,7 +327,11 @@ pub struct PopupsCfg {
     /// A Bluetooth device went away (#74). Off at first: devices leave on
     /// every sleep.
     pub bluetooth_gone: bool,
+    /// The battery starts to charge, or runs low.
+    pub battery: bool,
     pub notifications: bool,
+    /// What a message says, and not only who wrote.
+    pub message_text: bool,
     /// A Wi-Fi network joined or left (#74). Off at first: waking from sleep
     /// leaves and joins it again.
     pub wifi: bool,
@@ -336,7 +340,7 @@ pub struct PopupsCfg {
 
 impl Default for PopupsCfg {
     fn default() -> Self {
-        Self { volume: true, mic: true, caps_lock: true, brightness: true, bluetooth: true, bluetooth_gone: false, notifications: true, wifi: false, duration_ms: 1500 }
+        Self { volume: true, mic: true, caps_lock: true, brightness: true, bluetooth: true, bluetooth_gone: false, battery: true, notifications: true, message_text: true, wifi: false, duration_ms: 1500 }
     }
 }
 
