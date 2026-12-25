@@ -1,6 +1,6 @@
 [package]
 name = "skerrin"
-version = "1.4.8"
+version = "1.4.9"
 authors = ["mdrumanbadsha35-a11y, Rover1218"]
 description = "A light Dynamic-Island-style notch and dock for Windows 11"
 license = "MIT"
