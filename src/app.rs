@@ -460,7 +460,7 @@ fn draw_talk_time(p: &mut Painter, area: RectF, time: &str, muted: bool) {
     let st = TextStyle { size: IDLE_TEXT, weight: 600, color: TALK, align: Align::Center, ..TextStyle::default() };
     let mark = if muted { 16.0 } else { 0.0 };
     // By the width of its figures: it doesn't shake with every second.
-    let w = p.text_width(&digit_mask(time), &st).ceil() + 2.0;
+    let w = widest(p, time, &st) + 2.0;
     let x = area.x + (area.w - w - mark) / 2.0;
     if muted {
         let color = p.theme.subtext;
@@ -567,19 +567,23 @@ fn draw_indicator(p: &mut Painter, ind: &crate::panels::StripIndicator, slot: Re
     }
 }
 
-/// Replaces ASCII digits with `'0'` to measure a stable bounding width so
-/// ticking minutes or countdown seconds never jitter the idle pill horizontally.
-fn digit_mask(s: &str) -> String {
-    s.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect()
+/// How wide `s` can get with other digits in it, so that ticking seconds don't
+/// move what is beside them. Which digit is the widest is up to the font.
+fn widest(p: &Painter, s: &str, st: &TextStyle) -> f32 {
+    let with = |d: char| s.chars().map(|c| if c.is_ascii_digit() { d } else { c }).collect::<String>();
+    ('0'..='9').map(|d| p.text_width(&with(d), st)).fold(0.0, f32::max).ceil()
 }
 
 /// The closed island with nothing going on: the time, the day (or what is
 /// left of a running timer), and a dot for unread notifications.
 fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Option<crate::panels::StripIndicator>, countdown: Option<String>) {
-    let time = clock::clock_text().0;
-    let has_countdown = countdown.is_some();
+    let timed = countdown.is_some();
+    draw_idle_words(p, area, theme, dot, &clock::clock_text().0, &countdown.unwrap_or_else(clock::day_text), timed);
+}
+
+/// The time, and the day or (`has_countdown`) what is left of a timer.
+fn draw_idle_words(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Option<crate::panels::StripIndicator>, time: &str, day: &str, has_countdown: bool) {
     let soft_color = if has_countdown { theme.accent } else { theme.subtext };
-    let day = countdown.unwrap_or_else(clock::day_text);
     let bold = TextStyle { size: IDLE_TEXT, weight: 600, color: theme.text, ..TextStyle::default() };
     let soft = TextStyle { size: IDLE_TEXT, weight: if has_countdown { 600 } else { 500 }, color: soft_color, ..TextStyle::default() };
     let mark = match &dot {
@@ -587,27 +591,30 @@ fn draw_idle(p: &mut Painter, area: RectF, theme: &crate::config::Theme, dot: Op
         None => 0.0,
     };
     let width = |p: &mut Painter, s: &str, st: &TextStyle| p.text_width(s, st).ceil() + 1.0;
-    let stable_w = |p: &mut Painter, s: &str, st: &TextStyle| width(p, s, st).max(width(p, &digit_mask(s), st));
-    let tw0 = stable_w(p, &time, &bold);
-    let dw0 = if has_countdown { stable_w(p, &day, &soft) } else { width(p, &day, &soft) };
+    let stable_w = |p: &mut Painter, s: &str, st: &TextStyle| widest(p, s, st) + 1.0;
+    let tw0 = stable_w(p, time, &bold);
+    let dw0 = if has_countdown { stable_w(p, day, &soft) } else { width(p, day, &soft) };
     // Longer words in some languages: smaller, then without the day (#47).
     let (k, show_day) = idle_fit(area.w, tw0, dw0, mark);
     let (bold, soft) = (TextStyle { size: IDLE_TEXT * k, ..bold }, TextStyle { size: IDLE_TEXT * k, ..soft });
-    let tw = stable_w(p, &time, &bold);
+    // Placed by the time as it is, not by the widest digits: "11:14" sat too far
+    // to the right. It moves with the minute, which nobody sees; a timer would
+    // with every second, so that keeps its room.
+    let tw = width(p, time, &bold);
     let (gap, dw) = if show_day {
-        let d = if has_countdown { stable_w(p, &day, &soft) } else { width(p, &day, &soft) };
+        let d = if has_countdown { stable_w(p, day, &soft) } else { width(p, day, &soft) };
         (IDLE_GAP * k, d)
     } else {
         (0.0, 0.0)
     };
     let x = area.x + ((area.w - tw - gap - dw - mark) / 2.0).max(IDLE_PAD);
     let time_style = TextStyle { align: if show_day { Align::Right } else { Align::Center }, ..bold };
-    p.text(&time, RectF { x, y: area.y, w: tw, h: area.h }, &time_style);
+    p.text(time, RectF { x, y: area.y, w: tw, h: area.h }, &time_style);
     if show_day {
         // Subtle pixel-centred separator dot between time and day/countdown.
         let sep_col = crate::config::Rgba(theme.subtext.0, theme.subtext.1, theme.subtext.2, 0x80);
         p.circle(x + tw + gap * 0.5, area.y + area.h * 0.5, (1.15 * k).max(0.9), sep_col);
-        p.text(&day, RectF { x: x + tw + gap, y: area.y, w: dw, h: area.h }, &soft);
+        p.text(day, RectF { x: x + tw + gap, y: area.y, w: dw, h: area.h }, &soft);
     }
     if let Some(d) = dot {
         draw_indicator(p, &d, RectF { x: x + tw + gap + dw + 4.0, y: area.y, w: mark - 4.0, h: area.h }, 9.0, theme.accent);
@@ -5157,6 +5164,35 @@ mod tests {
                 draw_sung(p, area, live(line).sung.as_ref().unwrap(), &theme, true);
             });
         }
+    }
+
+    /// How much of the pill is free at the left and at the right of the words,
+    /// in pixels.
+    fn free_beside(time: &str, day: &str, timer: bool, scale: f32) -> (i32, i32) {
+        use crate::ui::painter::shot;
+        let theme = crate::config::Theme::default();
+        let (w, h) = ((148.0 * scale).round() as u32, (30.0 * scale).round() as u32);
+        let area = RectF { x: 0.0, y: 0.0, w: 148.0, h: 30.0 };
+        let px = shot::drawn(&shot::device(), (w, h), scale, (0, 0), crate::config::Rgba(0, 0, 0, 0xFF), |p| draw_idle_words(p, area, &theme, None, time, day, timer));
+        let lit = |x: &u32| (0..h).any(|y| px[((y * w + x) * 4 + 1) as usize] > 60);
+        let (left, right) = ((0..w).find(lit).unwrap(), (0..w).rev().find(lit).unwrap());
+        (left as i32, (w - 1 - right) as i32)
+    }
+
+    #[test]
+    fn the_closed_clock_is_in_the_middle_whatever_the_time() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for (time, day) in [("11:14 AM", "Fri 25 Dec"), ("08:08 PM", "Wed 30 Sep"), ("1:11 PM", "Fri 1 Jan"), ("20:48", "Mon 28 Dec")] {
+                let (left, right) = free_beside(time, day, false, scale);
+                assert!((left - right).abs() as f32 <= 2.0 * scale, "{time} {day} at {scale}: {left} and {right}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_running_timer_doesnt_make_the_closed_clock_wobble() {
+        let left = |t: &str| free_beside("11:14 AM", t, true, 1.25).0;
+        assert_eq!(left("4:44"), left("1:11"));
     }
 
     #[test]
