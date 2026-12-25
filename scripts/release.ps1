@@ -71,6 +71,7 @@ try {
     # can't get here without it. The same file, so the signature fits both.
     $former = Join-Path $dist 'Islet-Setup.exe'
     Copy-Item $setup $former -Force
+    & (Join-Path $PSScriptRoot 'winget.ps1') -Version $Version
     Write-Host "Ready: $setup, $zip"
 
     if (-not $Publish) { return }

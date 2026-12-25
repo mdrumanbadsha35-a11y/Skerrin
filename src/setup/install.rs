@@ -280,6 +280,7 @@ fn list(dir: &Path, size: usize) -> windows::core::Result<()> {
     write("DisplayIcon", &exe.to_string_lossy())?;
     write("InstallLocation", &dir.to_string_lossy())?;
     write("UninstallString", &format!("\"{}\" {}", exe.display(), super::UNINSTALL))?;
+    write("QuietUninstallString", &format!("\"{}\" {} {}", exe.display(), super::UNINSTALL, super::SILENT))?;
     write("URLInfoAbout", crate::update::PAGE)?;
     write_number("EstimatedSize", (size / 1024) as u32)?;
     write_number("NoModify", 1)?;
@@ -305,18 +306,27 @@ fn shortcut(dir: &Path) -> windows::core::Result<()> {
 
 /// Started in the folder that is to go: a copy outside of it does the rest.
 /// It stays in the folder for temporary files, which Windows clears.
-pub fn leave_and_uninstall() -> Result<(), String> {
+pub fn leave_and_uninstall(silent: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = exe.parent().ok_or("no folder")?;
     let copy = std::env::temp_dir().join("Skerrin-Uninstall.exe");
     std::fs::write(&copy, this_as(false)?).map_err(|e| e.to_string())?;
-    start_setup(&copy, super::UNINSTALL_FROM, dir)
+    let mut run = setup_for(&copy, super::UNINSTALL_FROM, dir)?;
+    if silent {
+        run.arg(super::SILENT);
+    }
+    run.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Starts the setup `exe` from its own folder, to do `what` with `dir`.
 pub fn start_setup(exe: &Path, what: &str, dir: &Path) -> Result<(), String> {
-    let home = exe.parent().ok_or("no folder")?;
-    Command::new(exe).arg(what).arg(dir).current_dir(home).spawn().map(|_| ()).map_err(|e| e.to_string())
+    setup_for(exe, what, dir)?.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+fn setup_for(exe: &Path, what: &str, dir: &Path) -> Result<Command, String> {
+    let mut run = Command::new(exe);
+    run.arg(what).arg(dir).current_dir(exe.parent().ok_or("no folder")?);
+    Ok(run)
 }
 
 /// Takes everything back; settings and history only if `data`.

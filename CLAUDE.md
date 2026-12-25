@@ -310,8 +310,9 @@ There is **one exe with several jobs** (`src/setup/mod.rs`):
 |---|---|
 | a name containing "setup", no arguments | the install window |
 | `--install-to <dir>` | installs silently, without setting up notifications |
+| `--silent` | the same where Skerrin is or usually goes; `--silent --install-to <dir>` too. For winget |
 | `--update <dir>` | takes the place of the app in `<dir>` and starts it |
-| `--uninstall` | copies itself to the temp folder and continues there as `--uninstall-from <dir>` |
+| `--uninstall` | copies itself to the temp folder and continues there as `--uninstall-from <dir>`; with `--silent` after it without a window, and the data stays |
 | `--trust`, `--untrust` | as administrator: the certificate, nothing else |
 | `--settings`, `--watchdog <pid>` | opens Settings; see "The dock" |
 | anything else | the app |
@@ -384,6 +385,15 @@ is installed only on a click.
    `gh release create vX.Y.Z dist\Skerrin-Setup.exe dist\update.json --latest`.
 5. A release must always have these files, under exactly these names, and
    `Islet-Setup.exe` too: see the top of this file.
+
+## winget
+
+`scripts\winget.ps1`, run by `release.ps1`, writes the three files for Microsoft's list of
+packages (`Skerrin.Skerrin`) into `dist\winget`. They work from 1.4.9 on: the setup before
+that has no `--silent`. They go in as a pull request to `microsoft/winget-pkgs`, one for each
+version, from the owner's account, and only the owner can sign Microsoft's agreement there. **Never
+send one without their word.** The first time, look whether the name is still free. The README says
+`winget install` only once it is in.
 
 ## The Microsoft Store's copy
 
