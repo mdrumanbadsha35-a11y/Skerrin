@@ -785,3 +785,40 @@ Only once	Только один раз
 Called you	Вам звонили
 Called you with video	Вам звонили по видео
 File	Файл
+A short tour	Краткий обзор
+Shows what Skerrin can do. It is in Settings, Data & about	Что умеет Skerrin. В настройках: «Данные и сведения»
+Reminders that wait	Напоминания подождут
+Put one off for 10 minutes or an hour, or let it repeat	Отложите на 10 минут или час либо повторяйте
+Music you can see	Музыка, которую видно
+The bars follow the real sound of your player	Полоски следуют за настоящим звуком плеера
+A new search	Новый поиск
+The best match is large, with what you can do with it	Лучший результат крупно, с нужными действиями
+Who called	Кто звонил
+WhatsApp calls nobody answered are in Notifications	Звонки WhatsApp без ответа — в уведомлениях
+Questions with buttons	Вопросы с кнопками
+Answer what an app asks right on the island	Отвечайте приложениям прямо на островке
+{} opens the search: apps, Windows settings, files and sums.	{} открывает поиск: приложения, параметры Windows, файлы и расчёты.
+The Search tab finds apps, Windows settings, files and sums.	Вкладка поиска находит приложения, параметры Windows, файлы и расчёты.
+Welcome to Skerrin	Добро пожаловать в Skerrin
+This is your island. Point at the top of the screen to open it. Move away, and it folds up again.	Это ваш островок. Наведите указатель на верх экрана, чтобы открыть его. Уберите — и он свернётся.
+A tab for everything	Вкладка для всего
+Point at a sign in the row at the top to open its tab. Settings has a switch for each, so you keep only those you want.	Наведите указатель на значок в верхнем ряду, чтобы открыть вкладку. В настройках у каждой есть переключатель: оставьте нужные.
+Find anything	Найдётся всё
+It reminds you	Он напомнит
+Write what and when in the Calendar tab, such as “Meeting 15:30”, and the island tells you then.	Напишите во вкладке календаря, что и когда, например «Встреча 15:30», и островок напомнит.
+Messages and music	Сообщения и музыка
+New messages show here. Point at one to read and answer it. While music plays, its bars dance on the island.	Новые сообщения появляются здесь. Наведите указатель, чтобы прочитать и ответить. Под музыку полоски танцуют.
+Make it yours	Настройте под себя
+Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in Settings.	Цвета, размеры, сочетания клавиш и стеклянный док вместо панели задач — всё в настройках.
+Open Settings	Открыть настройки
+Next	Далее
+Skip	Пропустить
+What's new	Что нового
+Click to see what's new	Нажмите, чтобы узнать, что нового
+Skerrin stopped unexpectedly	Skerrin неожиданно завершился
+There is a note in Settings, Data & about	Заметка — в настройках: «Данные и сведения»
+Getting to know Skerrin	Знакомство со Skerrin
+Show the tour	Показать обзор
+Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Однажды Skerrin неожиданно завершился. В заметке об этом нет ничего личного.
+Show the note	Показать заметку
+Copy it and report	Скопировать и сообщить

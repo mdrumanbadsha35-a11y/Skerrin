@@ -103,6 +103,8 @@ pub enum AppEvent {
     Notif(crate::notifications::answer::News),
     /// The call of this notification no longer rings.
     CallOver(u32),
+    /// The tour, or what is new, is to be shown.
+    Guide(crate::guide::Kind),
     /// Somebody calls, in a window of the app's own.
     WindowCall(Box<crate::popups::calls::WindowCall>),
     /// Somebody called and nobody here answered or declined.

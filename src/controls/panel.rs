@@ -362,6 +362,48 @@ pub fn should_send(last: Option<u64>, now: u64, done: bool) -> bool {
     done || last.is_none_or(|t| now.saturating_sub(t) >= SEND_EVERY_MS)
 }
 
+/// A level the user is moving. What Windows reports meanwhile is from a moment
+/// ago: taken over, the bar fell back, and the next notch counted from there.
+#[derive(Default)]
+pub(crate) struct Held<T> {
+    touched: Option<u64>,
+    heard: Option<T>,
+}
+
+/// So long after the last touch Windows' word counts again. A screen takes its
+/// time to change, and tells of every step.
+pub(crate) const VOLUME_HELD_MS: u64 = 500;
+const BRIGHTNESS_HELD_MS: u64 = 1_500;
+const HELD_LOOK_MS: u32 = 150;
+
+impl<T: Copy> Held<T> {
+    pub(crate) fn touch(&mut self, now: u64) {
+        (self.touched, self.heard) = (Some(now), None);
+    }
+
+    fn is_held(&self, now: u64, for_ms: u64) -> bool {
+        self.touched.is_some_and(|t| now.saturating_sub(t) < for_ms)
+    }
+
+    /// Windows reports `v`: what to show now, or None to leave the bar alone.
+    pub(crate) fn hear(&mut self, v: T, now: u64, for_ms: u64) -> Option<T> {
+        if self.is_held(now, for_ms) {
+            self.heard = Some(v);
+            return None;
+        }
+        Some(v)
+    }
+
+    /// What was reported last, once the bar has been left alone for long enough.
+    fn settle(&mut self, now: u64, for_ms: u64) -> Option<T> {
+        if self.touched.is_none() || self.is_held(now, for_ms) {
+            return None;
+        }
+        self.touched = None;
+        self.heard.take()
+    }
+}
+
 /// A fresh state from the service, keeping the value under the pointer so a
 /// slider being dragged doesn't jump back.
 pub fn merged(mut incoming: ControlsState, dragging: Option<(Slider, f32)>) -> ControlsState {
@@ -530,6 +572,8 @@ pub struct ControlsPanel {
  bright_vis: Option<f32>,
  pending_vol: Option<f32>,
  pending_bright: Option<f32>,
+    vol_held: Held<(f32, bool)>,
+    bright_held: Held<f32>,
     page: usize,
     page_scroll: Option<f32>,
     page_h: f32,
@@ -556,6 +600,8 @@ impl ControlsPanel {
          bright_vis: None,
          pending_vol: None,
          pending_bright: None,
+            vol_held: Held::default(),
+            bright_held: Held::default(),
             service: None,
             state: None,
             dragging: None,
@@ -599,6 +645,7 @@ impl ControlsPanel {
             Slider::Volume => match st.volume {
                 Some((_, muted)) => {
                     st.volume = Some((f, muted && f <= 0.0));
+                    self.vol_held.touch(tick_ms());
                     ControlAction::Volume(f)
                 }
                 None => return false,
@@ -606,6 +653,7 @@ impl ControlsPanel {
             Slider::Brightness if st.brightness.is_none() => return false,
             Slider::Brightness => {
                 st.brightness = Some(f);
+                self.bright_held.touch(tick_ms());
                 ControlAction::Brightness(f)
             }
             Slider::App(i) => {
@@ -1708,6 +1756,8 @@ impl Panel for ControlsPanel {
         self.bright_vis = None;
         self.pending_vol = None;
         self.pending_bright = None;
+        self.vol_held = Held::default();
+        self.bright_held = Held::default();
         self.glide_req = None;
         self.press_targets.clear();
         self.pressed = None;
@@ -1718,10 +1768,15 @@ impl Panel for ControlsPanel {
 
     fn draw(&mut self, p: &mut Painter, area: RectF, hits: &mut Vec<HitRegion>) {
         self.press_targets.clear();
-        let Some(st) = self.state.take() else {
+        let Some(mut st) = self.state.take() else {
             let t = TextStyle { size: 12.5, color: p.theme.subtext, align: Align::Center, ..TextStyle::default() };
             return p.text(tr("Loading controls…"), area, &t);
         };
+        if self.dragging.is_none() {
+            let now = tick_ms();
+            st.volume = self.vol_held.settle(now, VOLUME_HELD_MS).or(st.volume);
+            st.brightness = self.bright_held.settle(now, BRIGHTNESS_HELD_MS).or(st.brightness);
+        }
         if self.tiles_dirty || self.cached_tiles.is_empty() {
             self.cached_tiles = present_first(tiles(&st));
             self.tiles_dirty = false;
@@ -1884,7 +1939,9 @@ impl Panel for ControlsPanel {
     }
 
     fn tick_ms(&self) -> Option<u32> {
-        self.animating.then_some(8)
+        // Left alone, a bar is looked at once more: to take Windows' word.
+        let held = self.vol_held.touched.or(self.bright_held.touched).is_some();
+        if self.animating { Some(8) } else { held.then_some(HELD_LOOK_MS) }
     }
 
     fn set_scroll(&mut self, offset: f32) {
@@ -1925,6 +1982,7 @@ impl Panel for ControlsPanel {
                  let next = (level + (delta as f32 / 120.0) * 0.04).clamp(0.0, 1.0);
                  st.volume = Some((next, muted && next <= 0.0));
                  let now = tick_ms();
+                 self.vol_held.touch(now);
                  if should_send(self.last_send, now, false) {
                      self.act(ControlAction::Volume(next));
                      self.last_send = Some(now);
@@ -1942,6 +2000,7 @@ impl Panel for ControlsPanel {
                  let next = (level + (delta as f32 / 120.0) * 0.05).clamp(0.0, 1.0);
                  st.brightness = Some(next);
                  let now = tick_ms();
+                 self.bright_held.touch(now);
                  if should_send(self.last_send, now, false) {
                      self.act(ControlAction::Brightness(next));
                      self.last_send = Some(now);
@@ -1977,10 +2036,11 @@ impl Panel for ControlsPanel {
                 }
                 self.pending = None;
                 let mut next = merged(s.clone(), self.dragging);
-                if self.pending_vol.is_some() {
+                let now = tick_ms();
+                if next.volume.is_some_and(|v| self.vol_held.hear(v, now, VOLUME_HELD_MS).is_none()) {
                     next.volume = self.state.as_ref().and_then(|cur| cur.volume);
                 }
-                if self.pending_bright.is_some() {
+                if next.brightness.is_some_and(|b| self.bright_held.hear(b, now, BRIGHTNESS_HELD_MS).is_none()) {
                     next.brightness = self.state.as_ref().and_then(|cur| cur.brightness);
                 }
                 self.state = Some(next);
@@ -1989,8 +2049,9 @@ impl Panel for ControlsPanel {
             }
             AppEvent::Volume { level, muted } => {
                 let Some(st) = &mut self.state else { return false };
-                if !matches!(self.dragging, Some((Slider::Volume, _))) && self.pending_vol.is_none() {
-                    st.volume = Some((*level, *muted));
+                let new = self.vol_held.hear((*level, *muted), tick_ms(), VOLUME_HELD_MS);
+                if let Some(v) = new.filter(|_| !matches!(self.dragging, Some((Slider::Volume, _)))) {
+                    st.volume = Some(v);
                 }
                 true
             }
@@ -2002,8 +2063,9 @@ impl Panel for ControlsPanel {
             }
             AppEvent::Brightness(b) => {
                 let Some(st) = &mut self.state else { return false };
-                if !matches!(self.dragging, Some((Slider::Brightness, _))) && self.pending_bright.is_none() {
-                    st.brightness = Some(f32::from(*b) / 100.0);
+                let new = self.bright_held.hear(f32::from(*b) / 100.0, tick_ms(), BRIGHTNESS_HELD_MS);
+                if let Some(b) = new.filter(|_| !matches!(self.dragging, Some((Slider::Brightness, _)))) {
+                    st.brightness = Some(b);
                 }
                 true
             }
@@ -2324,6 +2386,50 @@ mod tests {
         hits.clear();
         crate::ui::painter::shot::take("controls-outputs-scrolled", 528, 202, |p| c.draw(p, area, &mut hits));
         assert!(picked(&hits, 6), "output 6 should be clickable after scrolling");
+    }
+
+    #[test]
+    fn a_held_bar_takes_windows_word_only_once_it_is_left_alone() {
+        let mut h = Held::default();
+        assert_eq!(h.hear(0.3, 0, 500), Some(0.3), "nobody touches it");
+        h.touch(1_000);
+        assert_eq!((h.hear(0.5, 1_100, 500), h.hear(0.6, 1_400, 500)), (None, None));
+        assert_eq!(h.settle(1_450, 500), None);
+        assert_eq!(h.settle(1_500, 500), Some(0.6), "the last one it said");
+        assert_eq!((h.settle(1_600, 500), h.hear(0.7, 1_600, 500)), (None, Some(0.7)));
+        // Moved on, what was heard before is out of date.
+        h.touch(2_000);
+        h.hear(0.1, 2_010, 500);
+        h.touch(2_020);
+        assert_eq!(h.settle(3_000, 500), None);
+    }
+
+    #[test]
+    fn fast_scrolling_isnt_thrown_back_by_late_reports() {
+        let _ui = crate::ui_thread();
+        let (tx, _rx) = crate::events::EventSender::new(Default::default());
+        let cfg = crate::config::Config::default();
+        let dev = crate::render::device::RenderDevice::new().unwrap();
+        let ctx = &mut Ctx { cfg: &cfg, tx: &tx, hwnd: Default::default(), dev: &dev };
+        let mut c = ControlsPanel::new();
+        c.state = Some(ControlsState { volume: Some((0.2, false)), brightness: Some(0.2), ..state() });
+        c.vol_rect = RectF { x: 0.0, y: 0.0, w: 100.0, h: 50.0 };
+        c.bright_rect = RectF { x: 0.0, y: 60.0, w: 100.0, h: 50.0 };
+        for (y, notch) in [(20.0, 0.04), (80.0, 0.05)] {
+            c.on_hover(20.0, y);
+            for n in 1..=10 {
+                assert!(c.on_wheel(120));
+                // Windows tells of two notches ago, the service of the start.
+                let late = 0.2 + notch * (n as f32 - 2.0).max(0.0);
+                c.on_event(&AppEvent::Volume { level: late, muted: false }, ctx);
+                c.on_event(&AppEvent::Brightness((late * 100.0) as u8), ctx);
+                c.on_event(&AppEvent::Controls(ControlsState { volume: Some((0.2, false)), brightness: Some(0.2), ..state() }), ctx);
+                let st = c.state.as_ref().unwrap();
+                let now = if y < 60.0 { st.volume.unwrap().0 } else { st.brightness.unwrap() };
+                assert!((now - 0.2 - notch * n as f32).abs() < 0.001, "notch {n}: {now}");
+            }
+        }
+        assert!(c.tick_ms().is_some(), "looked at again when it is left alone");
     }
 
     #[test]

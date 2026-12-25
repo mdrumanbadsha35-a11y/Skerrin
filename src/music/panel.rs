@@ -16,6 +16,7 @@ use super::{MediaSnapshot, MusicAction, Repeat, empty};
 use crate::ui::ticker::{self, Way};
 use crate::config::Rgba;
 use crate::controls::audio::{AppVolume, Audio};
+use crate::controls::panel::{Held, VOLUME_HELD_MS};
 use crate::events::{AppEvent, EventSender};
 use crate::layout::RectF;
 use crate::log;
@@ -507,6 +508,8 @@ pub struct MusicPanel {
     drawn: (Beat, u64),
     /// A player that can't be listened to.
     deaf: Option<String>,
+    /// The volume while it is being moved.
+    held: Held<(f32, bool)>,
     /// The position last shown, for the track it belongs to.
     shown_pos: Option<(TrackKey, u64)>,
     /// The volume row's level and mute: the player's own when its audio
@@ -542,6 +545,7 @@ impl MusicPanel {
             beat: None,
             drawn: ([0.0; BANDS], 0),
             deaf: None,
+            held: Held::default(),
             shown_pos: None,
             audio: None,
             volume: None,
@@ -937,6 +941,7 @@ impl Panel for MusicPanel {
             }
             Action::SetVolume(f) => {
                 let f = f.clamp(0.0, 1.0);
+                self.held.touch(now_ms());
                 if let Some(a) = &self.audio {
                     let done = match &self.volume_key {
                         Some(key) => a.set_app_volume(key, f),
@@ -997,7 +1002,7 @@ impl Panel for MusicPanel {
             AppEvent::Volume { level, muted } => {
                 // The master volume moved; the row shows the player's own
                 // level when it has one, and that did not change.
-                if self.volume_key.is_some() {
+                if self.volume_key.is_some() || self.held.hear((*level, *muted), now_ms(), VOLUME_HELD_MS).is_none() {
                     false
                 } else {
                     self.volume = Some((*level, *muted));

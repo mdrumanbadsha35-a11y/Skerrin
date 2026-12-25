@@ -785,3 +785,40 @@ Only once	Chỉ một lần
 Called you	Đã gọi cho bạn
 Called you with video	Đã gọi video cho bạn
 File	Tệp
+A short tour	Giới thiệu nhanh
+Shows what Skerrin can do. It is in Settings, Data & about	Cho thấy Skerrin làm được gì. Có trong Cài đặt, Dữ liệu và thông tin ứng dụng
+Reminders that wait	Lời nhắc biết chờ
+Put one off for 10 minutes or an hour, or let it repeat	Hoãn 10 phút hoặc một giờ, hoặc để lặp lại
+Music you can see	Âm nhạc nhìn thấy được
+The bars follow the real sound of your player	Các thanh chạy theo âm thanh thật của trình phát
+A new search	Tìm kiếm mới
+The best match is large, with what you can do with it	Kết quả tốt nhất hiện lớn, kèm những gì bạn có thể làm
+Who called	Ai đã gọi
+WhatsApp calls nobody answered are in Notifications	Cuộc gọi WhatsApp không ai trả lời có trong Thông báo
+Questions with buttons	Câu hỏi có nút bấm
+Answer what an app asks right on the island	Trả lời câu hỏi của ứng dụng ngay trên đảo
+{} opens the search: apps, Windows settings, files and sums.	{} mở tìm kiếm: ứng dụng, cài đặt Windows, tệp và phép tính.
+The Search tab finds apps, Windows settings, files and sums.	Thẻ Tìm kiếm tìm ứng dụng, cài đặt Windows, tệp và phép tính.
+Welcome to Skerrin	Chào mừng đến với Skerrin
+This is your island. Point at the top of the screen to open it. Move away, and it folds up again.	Đây là đảo của bạn. Trỏ vào mép trên màn hình để mở. Rời đi, nó sẽ gập lại.
+A tab for everything	Mỗi việc một thẻ
+Point at a sign in the row at the top to open its tab. Settings has a switch for each, so you keep only those you want.	Trỏ vào biểu tượng ở hàng trên để mở thẻ. Trong Cài đặt, mỗi thẻ có một công tắc để bạn chỉ giữ những thẻ mình muốn.
+Find anything	Tìm mọi thứ
+It reminds you	Đảo sẽ nhắc bạn
+Write what and when in the Calendar tab, such as “Meeting 15:30”, and the island tells you then.	Viết việc gì và khi nào trong thẻ Lịch, như “Họp 15:30”, và đảo sẽ báo khi đến giờ.
+Messages and music	Tin nhắn và âm nhạc
+New messages show here. Point at one to read and answer it. While music plays, its bars dance on the island.	Tin nhắn mới hiện ở đây. Trỏ vào để đọc và trả lời. Khi phát nhạc, các thanh nhảy múa trên đảo.
+Make it yours	Theo ý bạn
+Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in Settings.	Màu sắc, kích thước, phím tắt và dock kính thay cho thanh tác vụ: tất cả trong Cài đặt.
+Open Settings	Mở Cài đặt
+Next	Tiếp
+Skip	Bỏ qua
+What's new	Có gì mới
+Click to see what's new	Nhấp để xem có gì mới
+Skerrin stopped unexpectedly	Skerrin đã dừng đột ngột
+There is a note in Settings, Data & about	Có ghi chú trong Cài đặt, Dữ liệu và thông tin ứng dụng
+Getting to know Skerrin	Làm quen với Skerrin
+Show the tour	Xem giới thiệu
+Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin từng dừng đột ngột một lần. Ghi chú không chứa gì riêng tư.
+Show the note	Xem ghi chú
+Copy it and report	Sao chép và báo lỗi

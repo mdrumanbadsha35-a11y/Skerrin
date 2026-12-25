@@ -41,6 +41,8 @@ pub enum Control {
     DataFolder,
     /// The version, whether there is a newer one, and a button.
     Updates,
+    /// The tour, the news, and the note about a crash if there was one.
+    Help,
     /// Calendars followed by their link, and how to add one.
     Calendars,
     /// The AI tab's assistants, each shown or hidden; the user's own with × (#27).
@@ -83,6 +85,7 @@ impl Control {
                 | Control::Skipped
                 | Control::DataFolder
                 | Control::Updates
+                | Control::Help
                 | Control::Calendars
                 | Control::Language
                 | Control::AiAssistants
@@ -577,7 +580,7 @@ pub fn pages() -> Vec<Page> {
                 row(k!("Muted apps"), k!("These never pop up"), Control::Muted),
             ],
         },
-        Page { title: k!("Data & about"), glyph: '\u{E946}', subtitle: k!("Where things are kept, and the version"), colour: Rgba(0xA0, 0x71, 0x4F, 0xFF), rows: vec![row(k!("Data folder"), k!("Settings and clipboard history live here"), Control::DataFolder), row(k!("Updates"), "", Control::Updates)] },
+        Page { title: k!("Data & about"), glyph: '\u{E946}', subtitle: k!("Where things are kept, and the version"), colour: Rgba(0xA0, 0x71, 0x4F, 0xFF), rows: vec![row(k!("Data folder"), k!("Settings and clipboard history live here"), Control::DataFolder), row(k!("Updates"), "", Control::Updates), row(k!("Getting to know Skerrin"), "", Control::Help)] },
     ]
 }
 
@@ -695,7 +698,7 @@ mod tests {
         assert_eq!(cards_of("Appearance"), [0..1, 1..5, 5..9, 9..12]);
         let behaviour = cards_of("Behaviour");
         assert_eq!((behaviour.len(), behaviour[0].clone()), (1, 0..3));
-        assert_eq!(cards_of("Data & about"), [0..1, 1..2]);
+        assert_eq!(cards_of("Data & about"), [0..1, 1..2, 2..3]);
         let tabs = cards_of("Tabs");
         assert_eq!(tabs[0], 0..PANELS.len(), "tabs on and off share the first card");
     }

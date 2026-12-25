@@ -24,6 +24,7 @@ PC.
 | The link of each calendar you follow | to show its events | until you remove it, always encrypted for your Windows account; the events are not saved |
 | Files you put on the shelf | to drag them out again | only where they are, not the files |
 | Screenshots you take, wallpapers you pick | to show and use them | until you delete them |
+| Where in the program it stopped, if it crashes, with its version and the Windows build; no words, names or folders | to be able to report it, which only you do | the last one |
 | The last things you opened from Search | to offer them again | the last 10 |
 | What you open most from Search, and what you typed for it | to put it first next time | at most 200 things, always encrypted for your Windows account, until you clear the recent list in the Search tab |
 

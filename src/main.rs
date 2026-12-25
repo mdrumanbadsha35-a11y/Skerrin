@@ -10,10 +10,12 @@ mod autostart;
 mod calendar;
 mod clipboard;
 mod controls;
+mod crash;
 mod notes;
 mod notifications;
 mod config;
 mod events;
+mod guide;
 mod kept;
 mod layout;
 mod log;
@@ -128,6 +130,15 @@ fn end(code: i32) -> ! {
 
 /// What windows with glass need on their thread. Keep it while they are there.
 pub fn ui_thread() -> Result<DispatcherQueueController> {
+    // Tests have many such threads. When the last one ended, Windows unloaded what
+    // the next was just starting, and the whole run crashed.
+    #[cfg(test)]
+    {
+        static STAYS: std::sync::Once = std::sync::Once::new();
+        STAYS.call_once(|| unsafe {
+            let _ = windows::Win32::System::Com::CoIncrementMTAUsage();
+        });
+    }
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         // Drag-out of clipboard items needs OLE on the UI thread.
@@ -151,6 +162,8 @@ fn run() -> Result<()> {
         taskbar::watchdog::run(target);
         return Ok(());
     }
+    // Nothing kept yet: the very first start, looked at before anything is.
+    let first = std::fs::read_dir(config::data_dir()).map_or(true, |mut d| d.next().is_none());
     // Load config once and reuse across language init, setup check, and App::new.
     let (cfg, config_text, cfg_err) = app::load_startup_config();
     log::debug(&format!("startup: config loaded in {} ms", started.elapsed().as_millis()));
@@ -161,6 +174,7 @@ fn run() -> Result<()> {
     if let Some(job) = setup::job(&exe, &args[1.min(args.len())..]) {
         end(setup::run(job));
     }
+    crash::watch();
     let settings = args.iter().any(|a| a == "--settings");
     let signing_in = args.iter().any(|a| a == autostart::AT_SIGN_IN);
     unsafe {
@@ -194,7 +208,7 @@ fn run() -> Result<()> {
         if let Some(e) = cfg_err {
             log::debug(&e.to_string());
         }
-        let app = app::App::new(cfg, config_text, tx, rx, signing_in, started)?;
+        let app = app::App::new(cfg, config_text, tx, rx, signing_in, started)?.greet(first);
         window::overlay::attach(hwnd, Box::new(app));
         log::debug(&format!("startup: entering message loop at {} ms", started.elapsed().as_millis()));
         if settings {

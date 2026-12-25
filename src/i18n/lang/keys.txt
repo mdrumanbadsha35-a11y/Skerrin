@@ -3,7 +3,10 @@
 0 min
 1 event
 7 days
+A new search
 A note before events
+A short tour
+A tab for everything
 A thin strip at the end of the dock
 AI
 AI apps on this PC, a website, or any program
@@ -26,6 +29,7 @@ Always
 Animation speed
 Anime
 Answer
+Answer what an app asks right on the island
 App
 Appearance
 Apps
@@ -84,6 +88,7 @@ Clear?
 Click again: {}
 Click one to show or hide it in the AI tab
 Click to add
+Click to see what's new
 Clicking an item also pastes it where you were typing
 Clipboard
 Clipboard history
@@ -104,6 +109,7 @@ Cloudy
 Color filters
 Colors
 Colours of the island
+Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in Settings.
 Connect
 Connected
 Connected, secured
@@ -112,6 +118,7 @@ Convert files
 Converted
 Copied, and kept in the Tools tab
 Copy
+Copy it and report
 Copy path
 Copy screenshots
 Copy text, links, pictures or files and they show up here
@@ -173,6 +180,7 @@ File
 File shelf
 Files
 Find an app
+Find anything
 Find “Calendar Subscription URL” (or a project's “Project calendar feed”).
 Finds apps, settings and files
 Fit
@@ -202,6 +210,7 @@ Gap from edge
 Gap from top
 General
 Get LibreOffice
+Getting to know Skerrin
 Getting today's pictures…
 Ghibli
 GitHub couldn't be asked
@@ -252,6 +261,7 @@ It couldn't be saved
 It couldn't be started: {}
 It is in the AI tab already.
 It is in {}
+It reminds you
 It starts with Windows, for this account only.
 It stays on your PC. Off in Settings, Tabs.
 Items to keep
@@ -295,11 +305,13 @@ Lyrics and colours while something plays
 Lyrics on the closed island
 Magnifier
 Main screen
+Make it yours
 Make it…
 Make them… (one PDF for all)
 Maximised and snapped windows stop below it
 Measuring…
 Memory
+Messages and music
 Microphone
 Microphone in use
 Microphone is muted
@@ -324,6 +336,7 @@ Mouse
 Move
 Multitasking
 Music
+Music you can see
 Muted
 Muted apps
 NET
@@ -336,10 +349,12 @@ Network and internet
 Network on the dock
 Network speed always shown
 Never
+New messages show here. Point at one to read and answer it. While music plays, its bars dance on the island.
 New note
 New notifications drop down from the island
 New notifications from your apps show up here
 New wallpaper every day
+Next
 Next to the original, which is unchanged
 Next: {}
 Night light
@@ -416,6 +431,7 @@ Opacity
 Open
 Open Google Calendar's settings with the button below.
 Open Outlook's shared calendar settings with the button below.
+Open Settings
 Open Skerrin when you sign in
 Open Todoist's integration settings with the button below.
 Open Windows Settings
@@ -446,6 +462,7 @@ Pinned
 Pinned items are always kept
 Player to follow
 Plugged in
+Point at a sign in the row at the top to open its tab. Settings has a switch for each, so you keep only those you want.
 Pop up when Windows' banners are off
 Popup time
 Popups
@@ -459,6 +476,8 @@ Privacy and security
 Project
 Project page
 Push the pointer against the edge to bring the dock back
+Put one off for 10 minutes or an hour, or let it repeat
+Questions with buttons
 Quick
 Quick Controls
 Quick settings
@@ -470,6 +489,7 @@ Ready to paste; each one is saved in your Screenshots folder too
 Recent
 Recovery
 Reminder
+Reminders that wait
 Remote Desktop
 Remove
 Remove Skerrin
@@ -517,9 +537,12 @@ Show in folder
 Show it
 Show notch
 Show notifications
+Show the note
+Show the tour
 Show tray icon
 Showers
 Shown when you have more than one; a click switches
+Shows what Skerrin can do. It is in Settings, Data & about
 Shows when it's muted or in use; a click opens its settings
 Shrink to a thin line so it never covers tabs
 Shut down
@@ -535,8 +558,11 @@ Skerrin is still in use: {}
 Skerrin is still running and couldn't be closed: {}
 Skerrin isn't in that folder any more
 Skerrin needs Windows 11.
+Skerrin once stopped unexpectedly. The note about it has nothing personal in it.
+Skerrin stopped unexpectedly
 Skerrin's controls on the island, or Windows' quick settings
 Skerrin's own dock
+Skip
 Sleep
 Snow
 Solid when closed
@@ -587,7 +613,10 @@ That link gives a web page, not a calendar: copy the secret (iCal) address.
 That picture couldn't be written
 That time is over
 The AI tab is full: hide one to add another.
+The Search tab finds apps, Windows settings, files and sums.
 The Windows logo in your accent colour, or in Windows' blue
+The bars follow the real sound of your player
+The best match is large, with what you can do with it
 The clipboard has no link or program path.
 The closed island stays a thin line; hover it to see the music
 The dock sits in the middle of this edge
@@ -607,6 +636,7 @@ Theme, shape and size of the island
 Themes
 Themes without an accent of their own use it, and follow when it changes
 Then go to another folder or app and drag them out again
+There is a note in Settings, Data & about
 There is no room for the pictures
 There is no room to work in
 There is no update
@@ -621,6 +651,7 @@ This file couldn't be converted
 This file isn't whole ({} names)
 This is Skerrin {}
 This is the newest
+This is your island. Point at the top of the screen to open it. Move away, and it folds up again.
 This needs Microsoft Office or LibreOffice
 Thunderstorm
 Time and date, while the dock has its full width
@@ -680,10 +711,13 @@ Weather
 Web
 Website
 Weekly, {}
+Welcome to Skerrin
 What drops down from the island
 What the closed island shows
 What you copy, kept for later
+What's new
 Whatever you start shows up here
+WhatsApp calls nobody answered are in Notifications
 When a network connects or disconnects
 When it starts to charge, and when it runs low
 When nothing is playing
@@ -694,6 +728,7 @@ Which assistants the AI tab shows
 Which monitor shows the island
 Which tabs the open island has, and their keys
 While something plays
+Who called
 Wi-Fi
 Wi-Fi is off
 Wi-Fi or cable; a click shows how fast it is
@@ -735,6 +770,7 @@ Without it, the strip lights up only under the pointer
 Working on it…
 Write a reply
 Write something down…
+Write what and when in the Calendar tab, such as “Meeting 15:30”, and the island tells you then.
 W{}
 Yesterday
 You're all caught up
@@ -767,6 +803,7 @@ under 1 min
 {} min
 {} more, scroll here
 {} on the shelf
+{} opens the search: apps, Windows settings, files and sums.
 {} pictures
 {} presentations
 {} sound files

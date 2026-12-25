@@ -27,6 +27,8 @@ pub enum PanelId {
     Clipboard,
     Notifications,
     Controls,
+    /// Not a tab: the tour and the news, there only while they show.
+    Guide,
 }
 
 impl PanelId {
@@ -47,6 +49,7 @@ impl PanelId {
             PanelId::Clipboard => "clipboard",
             PanelId::Notifications => "notifications",
             PanelId::Controls => "controls",
+            PanelId::Guide => "guide",
         }
     }
 
@@ -89,6 +92,7 @@ impl PanelId {
             PanelId::Clipboard => k!("Clipboard"),
             PanelId::Notifications => k!("Notifications"),
             PanelId::Controls => k!("Quick Controls"),
+            PanelId::Guide => k!("What's new"),
         }
     }
 
@@ -111,6 +115,7 @@ impl PanelId {
             PanelId::Notifications => '\u{EA8F}',
             // Sliders: the gear is for settings.
             PanelId::Controls => '\u{E9E9}',
+            PanelId::Guide => '\u{E897}',
         }
     }
 }

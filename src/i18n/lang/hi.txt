@@ -785,3 +785,40 @@ Only once	केवल एक बार
 Called you	आपको कॉल किया
 Called you with video	आपको वीडियो कॉल किया
 File	फ़ाइल
+A short tour	एक छोटी सैर
+Shows what Skerrin can do. It is in Settings, Data & about	दिखाती है कि Skerrin क्या कर सकता है। सेटिंग्स, डेटा और परिचय में
+Reminders that wait	रुकने वाले रिमाइंडर
+Put one off for 10 minutes or an hour, or let it repeat	10 मिनट या एक घंटे के लिए टालें, या दोहराने दें
+Music you can see	दिखने वाला संगीत
+The bars follow the real sound of your player	पट्टियाँ आपके प्लेयर की असली आवाज़ पर चलती हैं
+A new search	नई खोज
+The best match is large, with what you can do with it	सबसे अच्छा नतीजा बड़ा दिखता है, और उससे क्या कर सकते हैं
+Who called	किसने कॉल किया
+WhatsApp calls nobody answered are in Notifications	जिन WhatsApp कॉल का जवाब नहीं मिला, वे सूचनाओं में हैं
+Questions with buttons	बटन वाले सवाल
+Answer what an app asks right on the island	ऐप जो पूछे, उसका जवाब सीधे आइलैंड पर दें
+{} opens the search: apps, Windows settings, files and sums.	{} से खोज खुलती है: ऐप, Windows सेटिंग्स, फ़ाइलें और हिसाब।
+The Search tab finds apps, Windows settings, files and sums.	खोज टैब ऐप, Windows सेटिंग्स, फ़ाइलें और हिसाब ढूँढता है।
+Welcome to Skerrin	Skerrin में स्वागत है
+This is your island. Point at the top of the screen to open it. Move away, and it folds up again.	यह आपका आइलैंड है। खोलने के लिए स्क्रीन के ऊपर इशारा करें। हटते ही यह फिर सिमट जाता है।
+A tab for everything	हर चीज़ का एक टैब
+Point at a sign in the row at the top to open its tab. Settings has a switch for each, so you keep only those you want.	टैब खोलने के लिए ऊपर की कतार के चिह्न पर इशारा करें। सेटिंग्स में हर एक का स्विच है, ताकि केवल मनचाहे रहें।
+Find anything	कुछ भी खोजें
+It reminds you	यह याद दिलाता है
+Write what and when in the Calendar tab, such as “Meeting 15:30”, and the island tells you then.	कैलेंडर टैब में क्या और कब लिखें, जैसे “मीटिंग 15:30”, और आइलैंड तब बता देगा।
+Messages and music	संदेश और संगीत
+New messages show here. Point at one to read and answer it. While music plays, its bars dance on the island.	नए संदेश यहाँ दिखते हैं। पढ़ने और जवाब देने के लिए उस पर इशारा करें। संगीत बजने पर पट्टियाँ नाचती हैं।
+Make it yours	इसे अपना बनाएँ
+Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in Settings.	रंग, आकार, शॉर्टकट और टास्कबार की जगह काँच का डॉक: सब सेटिंग्स में।
+Open Settings	सेटिंग्स खोलें
+Next	आगे
+Skip	छोड़ें
+What's new	नया क्या है
+Click to see what's new	नया क्या है, देखने के लिए क्लिक करें
+Skerrin stopped unexpectedly	Skerrin अचानक बंद हो गया
+There is a note in Settings, Data & about	सेटिंग्स, डेटा और परिचय में एक नोट है
+Getting to know Skerrin	Skerrin को जानें
+Show the tour	सैर दिखाएँ
+Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin एक बार अचानक बंद हुआ था। उसके नोट में कुछ भी निजी नहीं है।
+Show the note	नोट दिखाएँ
+Copy it and report	कॉपी करके बताएँ

@@ -76,9 +76,9 @@ def put(img, drawn, shape, at):
 
 
 def draw(folder, *tests):
-    """Has the app's tests draw into `folder`. Not those of the Settings window:
-    they change the language, and the others would come out half translated."""
-    how = ["cargo", "test", "--quiet", "--", *tests, "--include-ignored", "--skip", "settings::"]
+    """Has the app's tests draw into `folder`. Not those that change the language,
+    as the Settings window's do: the others would come out half translated."""
+    how = ["cargo", "test", "--quiet", "--", *tests, "--include-ignored", "--skip", "settings::", "--skip", "other_languages"]
     subprocess.run(how, cwd=ROOT, env={**os.environ, "NP_SHOTS": folder}, check=True)
 
 
@@ -133,7 +133,7 @@ def store():
 def main():
     os.makedirs(OUT, exist_ok=True)
     with tempfile.TemporaryDirectory() as d:
-        draw(d, "picture_", "each_page_offers", "film_start")
+        draw(d, "picture_", "each_page_offers", "film_start", "film_search", "film_reminder")
         pictures(Drawn(d))
 
 
@@ -152,6 +152,11 @@ def pictures(made):
             img = back.crop((230 * S, 60 * S, 870 * S, 360 * S))
             island(img, made[name])
             save(img.resize((960, 450), Image.LANCZOS), name[4:])
+    # Search with something found, not as it waits.
+    for name, of in [("search", "film-search-003"), ("search-sum", "tab-search-sum"), ("reminder", "film-reminder-001")]:
+        img = back.crop((230 * S, 60 * S, 870 * S, (210 if name == "reminder" else 360) * S))
+        island(img, made[of])
+        save(img.resize((960, 225 if name == "reminder" else 450), Image.LANCZOS), name)
 
     d = made["setup-install"]
     d.putalpha(floating(d.width, d.height, 8 * S))
@@ -167,11 +172,13 @@ def pictures(made):
     dock(strip)
     save(strip.resize((1200, 105), Image.LANCZOS), "dock")
 
-    menu = wallpaper(1100 * S, 640 * S).crop((130 * S, 0, 970 * S, 640 * S))
+    # Start as it opens, and beside it with something typed.
+    menu = wallpaper(1100 * S, 640 * S)
     dock(menu)
-    d = made["film-start-000"]
-    put(menu, d, floating(d.width, d.height, 16 * S), ((menu.width - d.width) // 2, menu.height - d.height - 66 * S))
-    save(menu.resize((1050, 800), Image.LANCZOS), "start")
+    for of, x in [("film-start-000", 50), ("film-start-find-003", 570)]:
+        d = made[of]
+        put(menu, d, floating(d.width, d.height, 16 * S), (x * S, menu.height - d.height - 66 * S))
+    save(menu.resize((1375, 800), Image.LANCZOS), "start")
 
 
 if __name__ == "__main__":

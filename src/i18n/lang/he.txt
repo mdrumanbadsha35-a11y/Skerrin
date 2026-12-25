@@ -786,3 +786,40 @@ Only once	פעם אחת בלבד
 Called you	התקשרו אליך
 Called you with video	התקשרו אליך בווידאו
 File	קובץ
+A short tour	סיור קצר
+Shows what Skerrin can do. It is in Settings, Data & about	מראה מה Skerrin יודע לעשות. בהגדרות, נתונים ואודות
+Reminders that wait	תזכורות שמחכות
+Put one off for 10 minutes or an hour, or let it repeat	דחו ב-10 דקות או בשעה, או תנו להן לחזור
+Music you can see	מוזיקה שרואים
+The bars follow the real sound of your player	הפסים עוקבים אחרי הצליל האמיתי של הנגן
+A new search	חיפוש חדש
+The best match is large, with what you can do with it	ההתאמה הטובה ביותר גדולה, עם מה שאפשר לעשות בה
+Who called	מי התקשר
+WhatsApp calls nobody answered are in Notifications	שיחות WhatsApp שלא נענו נמצאות בהתראות
+Questions with buttons	שאלות עם כפתורים
+Answer what an app asks right on the island	ענו ישירות באי על מה שאפליקציה שואלת
+{} opens the search: apps, Windows settings, files and sums.	{} פותח את החיפוש: אפליקציות, הגדרות Windows, קבצים וחישובים.
+The Search tab finds apps, Windows settings, files and sums.	לשונית החיפוש מוצאת אפליקציות, הגדרות Windows, קבצים וחישובים.
+Welcome to Skerrin	ברוכים הבאים ל-Skerrin
+This is your island. Point at the top of the screen to open it. Move away, and it folds up again.	זה האי שלכם. הצביעו על ראש המסך כדי לפתוח אותו. התרחקו, והוא מתקפל שוב.
+A tab for everything	לשונית לכל דבר
+Point at a sign in the row at the top to open its tab. Settings has a switch for each, so you keep only those you want.	הצביעו על סמל בשורה העליונה כדי לפתוח את הלשונית שלו. בהגדרות יש מתג לכל אחת, כך שיישארו רק אלה שתרצו.
+Find anything	למצוא הכול
+It reminds you	הוא מזכיר לכם
+Write what and when in the Calendar tab, such as “Meeting 15:30”, and the island tells you then.	כתבו מה ומתי בלשונית לוח השנה, למשל ”פגישה 15:30“, והאי יודיע לכם אז.
+Messages and music	הודעות ומוזיקה
+New messages show here. Point at one to read and answer it. While music plays, its bars dance on the island.	הודעות חדשות מופיעות כאן. הצביעו על אחת כדי לקרוא ולענות. כשמתנגנת מוזיקה, הפסים רוקדים על האי.
+Make it yours	התאימו לעצמכם
+Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in Settings.	צבעים, גדלים, קיצורים ועגינת זכוכית במקום שורת המשימות: הכול בהגדרות.
+Open Settings	פתיחת ההגדרות
+Next	הבא
+Skip	דילוג
+What's new	מה חדש
+Click to see what's new	לחצו כדי לראות מה חדש
+Skerrin stopped unexpectedly	Skerrin נעצר באופן לא צפוי
+There is a note in Settings, Data & about	יש הערה בהגדרות, נתונים ואודות
+Getting to know Skerrin	להכיר את Skerrin
+Show the tour	הצגת הסיור
+Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin נעצר פעם באופן לא צפוי. אין בהערה שום דבר אישי.
+Show the note	הצגת ההערה
+Copy it and report	העתקה ודיווח

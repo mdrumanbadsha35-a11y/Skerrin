@@ -785,3 +785,40 @@ Only once	仅一次
 Called you	给你打过电话
 Called you with video	给你打过视频电话
 File	文件
+A short tour	快速导览
+Shows what Skerrin can do. It is in Settings, Data & about	介绍 Skerrin 能做什么。位于设置的“数据和关于”
+Reminders that wait	会等待的提醒
+Put one off for 10 minutes or an hour, or let it repeat	推迟 10 分钟或一小时，或让它重复
+Music you can see	看得见的音乐
+The bars follow the real sound of your player	音柱跟随播放器的真实声音
+A new search	全新搜索
+The best match is large, with what you can do with it	最佳匹配以大卡片显示，并列出可执行的操作
+Who called	谁打来过
+WhatsApp calls nobody answered are in Notifications	无人接听的 WhatsApp 来电会显示在通知中
+Questions with buttons	带按钮的问题
+Answer what an app asks right on the island	直接在岛上回答应用的提问
+{} opens the search: apps, Windows settings, files and sums.	{} 打开搜索：应用、Windows 设置、文件和计算。
+The Search tab finds apps, Windows settings, files and sums.	搜索标签页可查找应用、Windows 设置、文件和计算。
+Welcome to Skerrin	欢迎使用 Skerrin
+This is your island. Point at the top of the screen to open it. Move away, and it folds up again.	这是你的灵动岛。指向屏幕顶部即可打开，移开后会自动收起。
+A tab for everything	万事皆有标签页
+Point at a sign in the row at the top to open its tab. Settings has a switch for each, so you keep only those you want.	指向顶部一排中的图标即可打开对应标签页。设置中每个都有开关，只保留你想要的。
+Find anything	随心查找
+It reminds you	它会提醒你
+Write what and when in the Calendar tab, such as “Meeting 15:30”, and the island tells you then.	在日历标签页写下事项和时间，例如“会议 15:30”，到时岛会提醒你。
+Messages and music	消息与音乐
+New messages show here. Point at one to read and answer it. While music plays, its bars dance on the island.	新消息会显示在这里。指向即可阅读和回复。播放音乐时，音柱会在岛上舞动。
+Make it yours	随你定制
+Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in Settings.	颜色、大小、快捷键，以及替代任务栏的玻璃程序坞，全在设置中。
+Open Settings	打开设置
+Next	下一步
+Skip	跳过
+What's new	新功能
+Click to see what's new	点击查看新功能
+Skerrin stopped unexpectedly	Skerrin 意外停止
+There is a note in Settings, Data & about	设置的“数据和关于”中有一份记录
+Getting to know Skerrin	了解 Skerrin
+Show the tour	显示导览
+Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin 曾意外停止过一次。记录中不含任何个人信息。
+Show the note	显示记录
+Copy it and report	复制并报告

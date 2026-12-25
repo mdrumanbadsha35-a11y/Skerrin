@@ -785,3 +785,40 @@ Only once	1 回のみ
 Called you	着信がありました
 Called you with video	ビデオ着信がありました
 File	ファイル
+A short tour	かんたんツアー
+Shows what Skerrin can do. It is in Settings, Data & about	Skerrin でできることを紹介。設定の「データと情報」にあります
+Reminders that wait	待ってくれるリマインダー
+Put one off for 10 minutes or an hour, or let it repeat	10 分や 1 時間先に延ばしたり、繰り返したり
+Music you can see	見える音楽
+The bars follow the real sound of your player	バーがプレーヤーの実際の音に合わせて動きます
+A new search	新しい検索
+The best match is large, with what you can do with it	最適な結果を大きく表示し、できることも並べます
+Who called	電話してきた人
+WhatsApp calls nobody answered are in Notifications	応答のなかった WhatsApp 通話は通知にあります
+Questions with buttons	ボタン付きの質問
+Answer what an app asks right on the island	アプリの質問にアイランド上で答えられます
+{} opens the search: apps, Windows settings, files and sums.	{} で検索が開きます。アプリ、Windows の設定、ファイル、計算。
+The Search tab finds apps, Windows settings, files and sums.	検索タブでアプリ、Windows の設定、ファイル、計算を探せます。
+Welcome to Skerrin	Skerrin へようこそ
+This is your island. Point at the top of the screen to open it. Move away, and it folds up again.	これがあなたのアイランドです。画面の上端を指すと開き、離れるとまた閉じます。
+A tab for everything	何にでもタブを
+Point at a sign in the row at the top to open its tab. Settings has a switch for each, so you keep only those you want.	上の列のアイコンを指すとタブが開きます。設定で一つずつ切り替えられるので、必要なものだけ残せます。
+Find anything	何でも見つかる
+It reminds you	時間になったらお知らせ
+Write what and when in the Calendar tab, such as “Meeting 15:30”, and the island tells you then.	カレンダータブに「会議 15:30」のように書くと、その時間にアイランドが知らせます。
+Messages and music	メッセージと音楽
+New messages show here. Point at one to read and answer it. While music plays, its bars dance on the island.	新しいメッセージはここに表示されます。指すと読んで返信できます。音楽の再生中はバーが踊ります。
+Make it yours	自分好みに
+Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in Settings.	色、大きさ、ショートカット、タスクバーに代わるガラスのドック。すべて設定にあります。
+Open Settings	設定を開く
+Next	次へ
+Skip	スキップ
+What's new	新機能
+Click to see what's new	クリックして新機能を見る
+Skerrin stopped unexpectedly	Skerrin が予期せず終了しました
+There is a note in Settings, Data & about	設定の「データと情報」に記録があります
+Getting to know Skerrin	Skerrin を知る
+Show the tour	ツアーを表示
+Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin は以前、予期せず終了しました。記録に個人的な内容は含まれません。
+Show the note	記録を表示
+Copy it and report	コピーして報告

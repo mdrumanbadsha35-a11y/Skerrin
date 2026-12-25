@@ -52,8 +52,18 @@ pub enum PopupKind {
     Call { id: u32, app: String, who: String, aumid: String, face: Option<ID2D1Bitmap1>, buttons: Vec<(usize, Does)> },
     /// A call going on since `since` (the app's clock), pointed at.
     Talk { id: u32, who: String, face: Option<ID2D1Bitmap1>, since: u64, muted: bool },
+    /// Something about Skerrin itself, with more behind it for a click.
+    Tell { glyph: char, title: String, detail: String, opens: Opens },
     /// Something the Tools tab has done (or couldn't do).
     Note { glyph: char, title: String, detail: String },
+}
+
+/// What a click on `PopupKind::Tell` leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    /// What is new since that version.
+    News(crate::update::offer::Version),
+    Settings,
 }
 
 /// How the buttons of a question stand. Times are on the app's clock.
@@ -119,6 +129,7 @@ impl PopupKind {
         match self {
             PopupKind::Error(_) => ERROR_MS,
             PopupKind::Timer { .. } => TIMER_MS,
+            PopupKind::Tell { .. } => REMINDER_MS,
             PopupKind::Reminder { .. } => REMINDER_MS,
             PopupKind::Call { .. } => CALL_MS,
             // For as long as the pointer is on it.
@@ -134,7 +145,7 @@ impl PopupKind {
         match self {
             PopupKind::Volume { .. } | PopupKind::Brightness(_) | PopupKind::Mic(_) | PopupKind::Caps(_) | PopupKind::Battery { .. } => SizeClass::Level,
             PopupKind::Reminder { at: Some(_), .. } => SizeClass::Question,
-            PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Error(_) | PopupKind::Timer { .. } | PopupKind::Reminder { .. } | PopupKind::Note { .. } => {
+            PopupKind::Bluetooth { .. } | PopupKind::BluetoothGone { .. } | PopupKind::Wifi { .. } | PopupKind::Error(_) | PopupKind::Timer { .. } | PopupKind::Reminder { .. } | PopupKind::Note { .. } | PopupKind::Tell { .. } => {
                 SizeClass::Popup
             },
             PopupKind::Notification { buttons, .. } if buttons.len() > QUESTION_BUTTONS => SizeClass::Choices,
@@ -150,12 +161,12 @@ impl PopupKind {
 
     /// Waits until it can be seen, when the island is hidden or open.
     pub fn can_wait(&self) -> bool {
-        matches!(self, PopupKind::Reminder { .. } | PopupKind::Call { .. })
+        matches!(self, PopupKind::Reminder { .. } | PopupKind::Call { .. } | PopupKind::Tell { .. })
     }
 
     /// Has buttons to go to, or something behind it that a click opens.
     pub fn takes_clicks(&self) -> bool {
-        matches!(self, PopupKind::Notification { .. } | PopupKind::Call { .. } | PopupKind::Talk { .. } | PopupKind::Reminder { at: Some(_), .. })
+        matches!(self, PopupKind::Notification { .. } | PopupKind::Call { .. } | PopupKind::Talk { .. } | PopupKind::Reminder { at: Some(_), .. } | PopupKind::Tell { .. })
     }
 
     /// How its buttons stand, when it is one that is answered with them.
@@ -436,7 +447,7 @@ pub fn popup_content(k: &PopupKind) -> PopupContent {
         }
         PopupKind::Call { app, who, .. } => (GLYPH_CALL, who.clone(), format!("{}  ·  {app}", tr("Incoming call")), None),
         PopupKind::Talk { who, .. } => (GLYPH_CALL, who.clone(), String::new(), None),
-        PopupKind::Note { glyph, title, detail } => (*glyph, title.clone(), detail.clone(), None),
+        PopupKind::Note { glyph, title, detail } | PopupKind::Tell { glyph, title, detail, .. } => (*glyph, title.clone(), detail.clone(), None),
     };
     let muted = matches!(k, PopupKind::Volume { muted: true, .. });
     PopupContent { glyph, title, detail, level, muted }
@@ -1025,6 +1036,22 @@ mod tests {
         assert!(!q.say_reminder(0, 5001));
         assert_eq!((r(None).size(), r(None).takes_clicks()), (SizeClass::Popup, false));
         assert_eq!((r(Some(5)).size(), r(Some(5)).takes_clicks()), (SizeClass::Question, true));
+    }
+
+    /// For scripts/film.py: a reminder comes and is put off, a frame each 20 ms.
+    #[test]
+    #[ignore = "for scripts/film.py"]
+    fn film_reminder() {
+        for i in 0..60 {
+            let press = match i {
+                0 => Press::default(),
+                1 => Press { lit: Some(1), ..Press::default() },
+                _ => Press { lit: Some(1), said: Some((1, 1_000)), done: (i >= 20).then_some(1_360) },
+            };
+            let k = PopupKind::Reminder { what: "Call mum".into(), when: "Today, 06:00 PM".into(), at: Some(5), press };
+            let now = 1_000 + 20 * u64::from(i.max(2) - 2u32);
+            crate::ui::painter::shot::clear(&format!("film-reminder-{i:03}"), 400, 114, |p| draw(p, RectF { x: 0.0, y: 0.0, w: 400.0, h: 114.0 }, &k, now, &mut Vec::new()));
+        }
     }
 
     #[test]

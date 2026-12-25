@@ -137,7 +137,9 @@ longer says what it writes; made see-through, it undoes that with the first word
 and processor, memory and network numbers below them, were tried and looked
 crammed (Performance has those). `ui/battery.rs` draws the battery here and on
 the dock. Keep awake is a power request of the
-process; screen time doesn't take it for a video.
+process; screen time doesn't take it for a video. While the volume or brightness bar is
+being moved, Windows' reports are only remembered (`Held`): they are from a moment ago,
+and threw the bar back under a fast wheel.
 
 **Config.** `data\config.toml` next to the exe. Every key is optional, unknown
 keys are reported, and edits take effect at once (`config/watch.rs`). The
@@ -285,6 +287,21 @@ happens, the desktop briefly looks like a fullscreen window, so both look again
 once the windows have settled (`window/foreground.rs`, `TIMER_SETTLE` in
 `app.rs`, `taskbar/tuck.rs`).
 
+## The tour, the news and the crash note
+
+- **Tour and news** (`src/guide.rs`): one panel (`PanelId::Guide`) that fills the island.
+  It isn't a tab: `show_guide` in `app.rs` puts it behind the others, and it goes when the
+  island closes or a tab is opened (`drop_guide`). The tour comes by itself only on the very
+  first start, when the data folder is still empty (`first` in `main.rs`). After an
+  update a popup (`PopupKind::Tell`) leads to the news. **A release with something new
+  gets a line at the top of `NEWS`**, with its version and words in every language; a
+  release with fixes only gets none, and then no page is offered.
+- **Crash note** (`src/crash.rs`): a panic or a fault writes `data\crash.new`, and the next
+  start makes it `crash.txt` and says so once. Only words written in the program are
+  taken: an error's own can have a message or a name in them. It is written without the
+  heap. Its tests crash a process of their own. `skerrin.exe+1A2B` is a place in that
+  release's build.
+
 ## Setup, identity, updates
 
 There is **one exe with several jobs** (`src/setup/mod.rs`):
@@ -352,7 +369,8 @@ is installed only on a click.
 
 ## Making a release
 
-1. Everything committed, tests green, on the branch that is pushed.
+1. Everything committed, tests green, on the branch that is pushed; something new has its
+   line in `NEWS` (`src/guide.rs`), under the version it comes with.
 2. The update key is in `..\Islet-Keys\update-key.txt`, next to the
    repository, never inside it. **Never print, commit or upload it.** If it is
    lost, installed copies can't be updated any more. Don't run `make-keys.ps1`

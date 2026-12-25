@@ -4,8 +4,8 @@
 
 # Skerrin
 
-**Your music, reminders, files and settings in one small island at the top of the screen,
-and a glass dock below. For Windows 11.**
+**An ultra-smooth Dynamic Island for Windows 11, with a modern search,
+a glass dock and a Start menu of its own.**
 
 [![Latest release](https://img.shields.io/github/v/release/mdrumanbadsha35-a11y/Skerrin)](https://github.com/mdrumanbadsha35-a11y/Skerrin/releases/latest)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
@@ -16,7 +16,7 @@ and a glass dock below. For Windows 11.**
 
 About 3 MB · free and open source · no account
 
-![The island opens with music, a reminder is typed, tabs glide by, a file is dropped on the shelf, icons grow along the dock, and the Start menu opens](docs/pictures/film.webp)
+![The island opens with music, a search finds an app, a reminder is typed, tabs glide by, a file is dropped on the shelf, a reminder pops up and is put off, icons grow along the dock, and the Start menu opens and finds an app](docs/pictures/film.webp)
 
 </div>
 
@@ -25,8 +25,41 @@ unfolds into whatever you need right now: the song that is playing, a search
 box, the thing you copied an hour ago, a reminder. Move away and it folds up
 again. If you like, it also swaps the taskbar for a dock made of the same glass.
 
-- **Smooth.** Windows itself moves the glass, at your screen's own rate, be it
-  60 or 240 Hz. Pages glide, icons grow under the pointer, long titles slide.
+## What makes it special
+
+### Ultra-smooth animation
+
+Everything moves on springs, as things do in the real world: the island unfolds,
+pages glide past each other, icons grow under the pointer, and a button fills
+with colour when you click it. Windows itself moves the glass, at your screen's
+own rate, be it 60 or 240 Hz. The music's bars dance to the sound that is really
+playing.
+
+### A modern search
+
+![Search: the best match as a large card with buttons, and apps, settings and files beside it](docs/pictures/search.png)
+
+One box for apps, files and Windows' settings, there as soon as you type.
+
+- **It forgives.** Typing mistakes, missing accents, first letters only: it still
+  finds it.
+- **It learns.** What you opened for the same letters comes first next time.
+- **It answers.** "12*7" and "10 km in miles" need no calculator.
+- **It acts.** Open, start as administrator, show in its folder or copy, right
+  from the result.
+- **It keeps to itself.** Nothing you type goes online, unless you choose to
+  search the web.
+
+### A Start menu of its own
+
+![The Start menu with all apps in a grid, and beside it with "cal" typed and the Calculator found](docs/pictures/start.png)
+
+Made of the same glass as the island: your pinned apps, all the others in a grid
+that glides, the same search built in, and the power buttons below. It comes with
+the dock, which takes the place of the taskbar when you switch it on.
+
+### And it stays out of the way
+
 - **Light.** One small program without a browser inside. It usually takes 15 to
   40 MB of memory and next to no processor time.
 - **Private.** No account, no tracking. What it keeps stays in one folder on
@@ -46,7 +79,7 @@ again. If you like, it also swaps the taskbar for a dock made of the same glass.
 
 ## Contents
 
-[Install](#install) · [The island](#the-island) · [The dock](#the-dock) ·
+[What makes it special](#what-makes-it-special) · [Install](#install) · [The island](#the-island) · [The dock](#the-dock) ·
 [File preview](#file-preview) · [Updates](#updates) · [Uninstall](#uninstall) ·
 [What goes online](#what-goes-online) · [Your data](#your-data) ·
 [Questions](#questions) · [Build it yourself](#build-it-yourself) ·
@@ -98,12 +131,15 @@ as it does with most small unsigned apps.
 
 ## The island
 
+On its first start Skerrin shows a short tour. You can have it again, and what is
+new in this version, in **Settings, Data & about**.
+
 Point at the pill to open it. For Settings, right-click Skerrin's icon near the
 clock. Every tab can be switched on or off there.
 
 | | |
 |---|---|
-| **Music.** Whatever plays on your PC, YouTube in the browser included, with a seek bar, volume, lyrics and captions.<br>![Music](docs/pictures/music.png) | **Search** (Alt+Space). Apps, settings and files, the best match large with what you can do with it. Before you type, the last 10 things you opened.<br>![Search](docs/pictures/search.png) |
+| **Music.** Whatever plays on your PC, YouTube in the browser included, with a seek bar, volume, lyrics and captions.<br>![Music](docs/pictures/music.png) | **Search** (Alt+Space). Apps, settings and files, the best match large with what you can do with it. Before you type, the last 10 things you opened.<br>![Search works out a sum](docs/pictures/search-sum.png) |
 | **Calendar.** The month and your reminders. Write "call mum 6pm" and the island tells you then.<br>![Calendar](docs/pictures/calendar.png) | **Todo.** Tasks to tick off. "Pay rent friday" gets that day, and what is late turns red.<br>![Todo](docs/pictures/todo.png) |
 | **Clipboard.** What you copied, to paste, pin, search or drag out.<br>![Clipboard](docs/pictures/clipboard.png) | **File shelf.** Drop files on the island, go to another folder or app, and drag them out again.<br>![File shelf](docs/pictures/shelf.png) |
 | **Quick Controls.** Volume, brightness, Wi-Fi, Bluetooth, night light and more.<br>![Quick Controls](docs/pictures/controls.png) | **Notifications.** Those of Windows' notification centre. Point at one that pops up, or click one, to read all of it and to answer; double-click it to open its app, or swipe it aside. A call, WhatsApp's too, shows who it is, with buttons to answer or decline. While you talk, the closed island shows the caller, the time and their voice as moving bars; point at it to hang up or switch the microphone off.<br>![Notifications](docs/pictures/notifications.png) |
@@ -115,6 +151,8 @@ clock. Every tab can be switched on or off there.
 *Skerrin draws these pictures itself, with made-up content.*
 
 ### Popups
+
+![A reminder pops up, with the buttons Done, In 10 min and In 1 hour](docs/pictures/reminder.png)
 
 Volume, brightness, microphone, Caps Lock, Bluetooth devices, the battery (when it
 starts to charge, at 20% and at 10%), reminders and new notifications show in the
@@ -287,8 +325,6 @@ If Skerrin ever stops unexpectedly, Windows' taskbar comes back by itself.
 
 ### The Start menu
 
-<img src="docs/pictures/start.png" width="620" alt="The dock's Start menu: a search box, all apps in a grid, and buttons for Settings, lock, sleep, sign out, restart and shut down">
-
 While the dock is on, its Start button and the Windows key open a menu made of
 the same glass. Type to find an
 app, scroll through all of them, or keep to the ones you pinned. Below are
@@ -321,6 +357,13 @@ signed with this project's own key are accepted.
 
 To look right now: **Settings, Data & about**. To switch it off: **Settings,
 General**.
+
+### When something goes wrong
+
+Should Skerrin ever crash, it keeps a small note on your PC: its version, the
+Windows build, and where in the program it stopped. No words, names or folders of
+yours are in it, and it is sent nowhere. **Settings, Data & about** then has a button
+that shows it, and one that copies it and opens the page to report a bug.
 
 ## Uninstall
 
@@ -361,6 +404,7 @@ folder, that is `%LOCALAPPDATA%\Programs\Skerrin\data`.
 | The links of the calendars you follow, always encrypted (their events are not kept) | `calendars.json` |
 | Where the files on the shelf are, not the files themselves | `shelf.json` |
 | How long each app was in front and in the background, for at most 14 days | `screentime.json` |
+| Where in the program the last crash was, if there ever was one | `crash.txt` |
 
 Copies from password managers are encrypted, so only your Windows account can
 read them. You can also leave them out, in Settings.

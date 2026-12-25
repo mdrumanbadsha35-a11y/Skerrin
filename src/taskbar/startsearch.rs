@@ -736,7 +736,7 @@ pub fn perform(f: &Found, act: Option<Act>, hwnd: HWND) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const VIEW: RectF = RectF { x: 18.0, y: 100.0, w: 444.0, h: 364.0 };
@@ -745,7 +745,7 @@ mod tests {
         AppItem { name: name.into(), id: format!("{name}.exe") }
     }
 
-    fn finder(apps: &[&str], paths: &[&str]) -> Finder {
+    pub fn finder(apps: &[&str], paths: &[&str]) -> Finder {
         let (_, news) = channel();
         let mut f = Finder::with(Files::start(|_| {}), news, Habits::default(), Recent::default());
         f.apps = apps.iter().map(|a| app(a)).collect();
@@ -754,7 +754,7 @@ mod tests {
         f
     }
 
-    fn typed(f: &mut Finder, q: &str) {
+    pub fn typed(f: &mut Finder, q: &str) {
         let paths = f.paths.clone();
         f.look(q);
         // As if the index had answered.

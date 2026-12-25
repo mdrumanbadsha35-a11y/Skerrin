@@ -785,3 +785,40 @@ Only once	Yalnızca bir kez
 Called you	Sizi aradı
 Called you with video	Sizi görüntülü aradı
 File	Dosya
+A short tour	Kısa bir tur
+Shows what Skerrin can do. It is in Settings, Data & about	Skerrin'in neler yapabildiğini gösterir. Ayarlar, Veriler ve hakkında bölümünde
+Reminders that wait	Bekleyen hatırlatıcılar
+Put one off for 10 minutes or an hour, or let it repeat	10 dakika veya bir saat ertele ya da tekrarlat
+Music you can see	Görünen müzik
+The bars follow the real sound of your player	Çubuklar oynatıcının gerçek sesini izler
+A new search	Yeni bir arama
+The best match is large, with what you can do with it	En iyi eşleşme büyük, yapabileceklerinle birlikte
+Who called	Kim aradı
+WhatsApp calls nobody answered are in Notifications	Yanıtlanmayan WhatsApp aramaları Bildirimler'de
+Questions with buttons	Düğmeli sorular
+Answer what an app asks right on the island	Bir uygulamanın sorusunu doğrudan adada yanıtla
+{} opens the search: apps, Windows settings, files and sums.	{} aramayı açar: uygulamalar, Windows ayarları, dosyalar ve hesaplar.
+The Search tab finds apps, Windows settings, files and sums.	Arama sekmesi uygulamaları, Windows ayarlarını, dosyaları ve hesapları bulur.
+Welcome to Skerrin	Skerrin'e hoş geldin
+This is your island. Point at the top of the screen to open it. Move away, and it folds up again.	Bu senin adan. Açmak için ekranın üstünü göster. Uzaklaşınca yeniden kapanır.
+A tab for everything	Her şey için bir sekme
+Point at a sign in the row at the top to open its tab. Settings has a switch for each, so you keep only those you want.	Sekmesini açmak için üst sıradaki bir simgeyi göster. Ayarlar'da her biri için bir anahtar var: yalnızca istediklerin kalsın.
+Find anything	Her şeyi bul
+It reminds you	Sana hatırlatır
+Write what and when in the Calendar tab, such as “Meeting 15:30”, and the island tells you then.	Takvim sekmesine neyi ve ne zaman yaz, örneğin “Toplantı 15:30”; ada o zaman haber verir.
+Messages and music	Mesajlar ve müzik
+New messages show here. Point at one to read and answer it. While music plays, its bars dance on the island.	Yeni mesajlar burada görünür. Okuyup yanıtlamak için birini göster. Müzik çalarken çubuklar adada dans eder.
+Make it yours	Kendine göre yap
+Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in Settings.	Renkler, boyutlar, kısayollar ve görev çubuğunun yerine cam bir dock: hepsi Ayarlar'da.
+Open Settings	Ayarları aç
+Next	İleri
+Skip	Atla
+What's new	Yenilikler
+Click to see what's new	Yenilikleri görmek için tıkla
+Skerrin stopped unexpectedly	Skerrin beklenmedik şekilde durdu
+There is a note in Settings, Data & about	Ayarlar, Veriler ve hakkında bölümünde bir not var
+Getting to know Skerrin	Skerrin'i tanı
+Show the tour	Turu göster
+Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin bir kez beklenmedik şekilde durdu. Notta kişisel hiçbir şey yok.
+Show the note	Notu göster
+Copy it and report	Kopyala ve bildir

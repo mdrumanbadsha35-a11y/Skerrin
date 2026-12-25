@@ -182,14 +182,14 @@ pub fn install() -> Result<(), String> {
 
 #[derive(Debug, PartialEq)]
 pub enum Finished {
-    /// This is the new version.
-    New,
+    /// This is the new version, and took the place of that one.
+    New(offer::Version),
     /// The old one had to be started again.
     Not,
 }
 
 fn how_it_went(from: &str) -> Finished {
-    if from.trim() == env!("CARGO_PKG_VERSION") { Finished::Not } else { Finished::New }
+    if from.trim() == env!("CARGO_PKG_VERSION") { Finished::Not } else { Finished::New(offer::version_of(from.trim()).unwrap_or_default()) }
 }
 
 /// At the start: tidies up after an update; None: there was none.
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn the_same_version_again_means_it_didnt_work() {
         assert_eq!(how_it_went(concat!(env!("CARGO_PKG_VERSION"), "\r\n")), Finished::Not);
-        assert_eq!(how_it_went("0.0.1"), Finished::New);
+        assert_eq!(how_it_went("0.0.1\r\n"), Finished::New([0, 0, 1]));
     }
 
     #[test]

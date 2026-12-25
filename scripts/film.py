@@ -24,29 +24,36 @@ from pictures import OUT, ROOT, S, TINT, Drawn, draw, floating, hanging, put, wa
 W, H = 1120, 640  # DIP
 FPS = 50
 WIDE = 1000  # the film's width in the README, in pixels
-OPEN, CLOSED = (536, 260, 28, 14), (160, 30, 15, 8)  # width, height, radius, shoulder
+OPEN, POPUP, CLOSED = (536, 260, 28, 14), (400, 114, 28, 14), (160, 30, 15, 8)  # width, height, radius, shoulder
 DOCK_UP = 8
+MESSAGE_IN = 9  # DIP the words of a message come down (`MESSAGE_IN_DIP`)
 FONT, BOLD = "segoeui.ttf", "seguisb.ttf"
 
 # When things happen (s).
-POINT, CALENDAR_AT, TYPE, SET = 0.9, 3.0, 3.5, 5.3
-WIDGETS_AT, WALLPAPERS_AT, CONTROLS_AT = 6.6, 7.6, 8.6
-DRAG, DROP, LEAVE = 10.0, 11.3, 12.5
-ALONG, AT_START = 13.1, 15.1
-START, WHEEL, START_GONE = 15.4, 16.4, 17.8
-END, STOP = 18.1, 20.6
+POINT, SEARCH_AT, LOOK = 0.9, 2.5, 3.1
+CALENDAR_AT, TYPE, SET = 5.0, 5.4, 7.1
+WIDGETS_AT, WALLPAPERS_AT, CONTROLS_AT = 8.1, 9.1, 10.1
+DRAG, DROP, LEAVE = 11.4, 12.7, 13.9
+REMIND, ANSWER, SAID = 14.7, 16.2, 17.4
+ALONG, AT_START = 18.1, 20.1
+START, WHEEL, FIND, START_GONE = 20.4, 21.3, 22.5, 24.7
+END, STOP = 25.0, 27.4
 SHELF_AT = DRAG + 0.5
+KEY = 0.19  # from letter to letter while searching
 CAPTIONS = [
-    (POINT + 0.2, CALENDAR_AT, "Point at the island. It opens."),
-    (CALENDAR_AT + 0.1, WIDGETS_AT, "Type a reminder in your own words"),
-    (WIDGETS_AT + 0.1, DRAG - 0.1, "Everything is one click away"),
+    (POINT + 0.2, SEARCH_AT, "Point at the island. It opens."),
+    (SEARCH_AT + 0.1, CALENDAR_AT, "Find apps, files and settings as you type"),
+    (CALENDAR_AT + 0.1, WIDGETS_AT, "Write a reminder in your own words"),
+    (WIDGETS_AT + 0.1, DRAG - 0.1, "Ultra-smooth, at your screen's own speed"),
     (DRAG, LEAVE, "Drop files on it, take them out anywhere"),
-    (LEAVE + 0.3, START, "A glass dock for your apps"),
-    (START + 0.1, START_GONE, "With a Start menu to match"),
+    (REMIND + 0.1, SAID, "Answer right where it pops up"),
+    (SAID + 0.4, START, "A glass dock for your apps"),
+    (START + 0.1, FIND - 0.1, "A Start menu of its own"),
+    (FIND, START_GONE, "Type, and it has found it"),
 ]
 # The tabs shown: when, the picture (its number is added), its place in the row.
 TABS = [
-    (0, "film-music", 0), (CALENDAR_AT, "film-calendar", 3), (WIDGETS_AT, "tab-widgets", 6), (WALLPAPERS_AT, "tab-wallpapers", 7),
+    (0, "film-music", 0), (SEARCH_AT, "film-search", 1), (CALENDAR_AT, "film-calendar", 3), (WIDGETS_AT, "tab-widgets", 6), (WALLPAPERS_AT, "tab-wallpapers", 7),
     (CONTROLS_AT, "tab-controls", 14), (SHELF_AT, "film-shelf", 9),
 ]
 
@@ -97,6 +104,11 @@ def opened(t):
     return spring(t - POINT, 0.90, 0.036) - spring(t - LEAVE, 0.96, 0.032)
 
 
+def popped(t):
+    """A message takes twice the time (`MESSAGE_EASE`)."""
+    return spring(t - REMIND, 0.90, 0.072) - spring(t - SAID, 0.96, 0.064)
+
+
 # The pointer: (time, x, y) in DIP; it glides between them.
 DOCK_W = 739
 DOCK_X = (W - DOCK_W) / 2
@@ -111,11 +123,13 @@ def tab(i):
 
 
 PATH = [
-    (0.0, 760, 400), (0.25, 760, 400), (POINT, W / 2, 16), (1.4, 590, 130), (CALENDAR_AT - 0.75, 590, 130),
+    (0.0, 760, 400), (0.25, 760, 400), (POINT, W / 2, 16), (1.4, 590, 130), (SEARCH_AT - 0.6, 590, 130),
+    (SEARCH_AT - 0.1, *tab(1)), (SEARCH_AT + 0.15, *tab(1)), (LOOK + 0.3, 590, 300), (CALENDAR_AT - 0.75, 590, 300),
     (CALENDAR_AT - 0.1, *tab(3)), (CALENDAR_AT + 0.2, *tab(3)), (TYPE + 0.3, ISLAND_X + 130, 262), (WIDGETS_AT - 0.75, ISLAND_X + 130, 262),
     (WIDGETS_AT - 0.1, *tab(6)), (WIDGETS_AT + 0.45, *tab(6)), (WALLPAPERS_AT - 0.1, *tab(7)), (WALLPAPERS_AT + 0.4, *tab(7)),
     (CONTROLS_AT - 0.1, *tab(14)), (CONTROLS_AT + 0.45, *tab(14)), (DRAG - 0.2, 250, 440), (DRAG, 250, 440),
     (DROP - 0.15, ISLAND_X + 160, 135), (DROP + 0.35, ISLAND_X + 160, 135), (LEAVE - 0.35, ISLAND_X + 200, 170),
+    (REMIND, 640, 260), (ANSWER - 0.6, 640, 260), (ANSWER - 0.15, W / 2, 90), (ANSWER + 0.5, W / 2, 90),
     (ALONG, DOCK_X + DOCK_W * 0.68, DOCK_Y),
 ]
 AFTER = [
@@ -170,6 +184,11 @@ def words(text, f):
     return img
 
 
+def letters(t, since):
+    """How many of three are typed."""
+    return 0 if t < since else min(3, 1 + int((t - since) / KEY))
+
+
 class Film:
     def __init__(self, made):
         self.made = made
@@ -192,6 +211,8 @@ class Film:
     def picture(self, name, t):
         if name == "film-music":
             return self.made[f"{name}-{round(t * FPS) % 70:03}"]
+        if name == "film-search":
+            return self.made[f"{name}-{letters(t, LOOK):03}"]
         if name == "film-calendar":
             typed = 22 if t >= SET else min(21, max(0, int((t - TYPE) / (SET - 0.35 - TYPE) * 21)))
             return self.made[f"{name}-{typed:03}"]
@@ -219,9 +240,13 @@ class Film:
         img.paste(page, (0, row))
         return img
 
+    def reminder(self, t):
+        i = 2 + int((t - ANSWER) * FPS) if t >= ANSWER else int(t > ANSWER - 0.2)
+        return self.made[f"film-reminder-{min(59, i):03}"]
+
     def island(self, img, t):
-        k = opened(t)
-        w, h, r, s = (round((a + (b - a) * k) * S) for a, b in zip(CLOSED, OPEN))
+        k, m = opened(t), popped(t)
+        w, h, r, s = (round((a + (b - a) * k + (c - a) * m) * S) for a, b, c in zip(CLOSED, OPEN, POPUP))
         shape = hanging(w, h, r, s)
         x = (img.width - shape.width) // 2
         self.on_glass(img, shape, (x, 0))
@@ -231,7 +256,11 @@ class Film:
         drop = lambda a: round(-3.5 * S * (1 - ENTER((t - a) / 0.165)))
         rest = (out(POINT), 0) if t < LEAVE else (come(LEAVE), drop(LEAVE))
         full = (come(POINT) * out(LEAVE), drop(POINT))
-        for picture, (k, y) in [(lambda: self.made["closed"], rest), (lambda: self.pages(min(t, LEAVE)), full)]:
+        # A message: words come down and go up, and take their time (`MESSAGE_IN_MS`).
+        told = (ENTER((t - REMIND - 0.09) / 0.26) * (1 - EXIT((t - SAID) / 0.13)), round(-MESSAGE_IN * S * (1 - ENTER((t - REMIND - 0.09) / 0.26))))
+        if t >= REMIND:
+            rest = (1 - EXIT((t - REMIND) / 0.13) if t < SAID else ENTER((t - SAID - 0.09) / 0.26), 0)
+        for picture, (k, y) in [(lambda: self.made["closed"], rest), (lambda: self.pages(min(t, LEAVE)), full), (lambda: self.reminder(t), told)]:
             if k > 0.01:
                 p = faded(picture(), k)
                 layer.paste(p, ((layer.width - p.width) // 2, y))
@@ -266,6 +295,9 @@ class Film:
             k = 1 - EXIT((t - START_GONE) / 0.18)
             strength = k
         drawn = self.made[f"film-start-{min(19, max(0, int((t - WHEEL) * FPS))):03}"]
+        if t >= FIND:
+            found = self.made[f"film-start-find-{letters(t, FIND):03}"]
+            drawn = Image.blend(drawn, found, ease((t - FIND) / 0.12)) if t < FIND + 0.12 else found
         scale, down = 0.94 + 0.06 * k, 16 * (1 - k)
         if abs(scale - 1) > 0.0005:
             drawn = drawn.resize((round(drawn.width * scale), round(drawn.height * scale)), Image.BICUBIC)
@@ -350,7 +382,7 @@ def part(folder, frames, out):
 def main():
     count, size = round(STOP * FPS), (WIDE, round(WIDE * H / W))
     with tempfile.TemporaryDirectory() as d:
-        draw(d, "film_music", "film_calendar", "film_shelf", "film_dock", "film_start", "picture_")
+        draw(d, "film_music", "film_calendar", "film_shelf", "film_dock", "film_start", "film_search", "film_reminder", "picture_")
         link_picture(Drawn(d))
         # Not every core: somebody may be working on this PC.
         some = 25

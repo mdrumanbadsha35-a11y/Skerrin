@@ -785,3 +785,40 @@ Only once	Une seule fois
 Called you	Vous a appelé
 Called you with video	Vous a appelé en vidéo
 File	Fichier
+A short tour	Une courte visite
+Shows what Skerrin can do. It is in Settings, Data & about	Montre ce que Skerrin sait faire. Dans Paramètres, Données et infos
+Reminders that wait	Des rappels qui attendent
+Put one off for 10 minutes or an hour, or let it repeat	Repoussez-les de 10 minutes ou d'une heure, ou répétez-les
+Music you can see	La musique se voit
+The bars follow the real sound of your player	Les barres suivent le vrai son de votre lecteur
+A new search	Une nouvelle recherche
+The best match is large, with what you can do with it	Le meilleur résultat est en grand, avec ce qu'on peut en faire
+Who called	Qui a appelé
+WhatsApp calls nobody answered are in Notifications	Les appels WhatsApp sans réponse sont dans les notifications
+Questions with buttons	Des questions avec boutons
+Answer what an app asks right on the island	Répondez sur l'îlot à ce qu'une appli demande
+{} opens the search: apps, Windows settings, files and sums.	{} ouvre la recherche : applis, paramètres Windows, fichiers et calculs.
+The Search tab finds apps, Windows settings, files and sums.	L'onglet Recherche trouve applis, paramètres Windows, fichiers et calculs.
+Welcome to Skerrin	Bienvenue dans Skerrin
+This is your island. Point at the top of the screen to open it. Move away, and it folds up again.	Voici votre îlot. Pointez le haut de l'écran pour l'ouvrir. Éloignez-vous, et il se replie.
+A tab for everything	Un onglet pour tout
+Point at a sign in the row at the top to open its tab. Settings has a switch for each, so you keep only those you want.	Pointez une icône de la rangée du haut pour ouvrir son onglet. Les paramètres ont un interrupteur pour chacun : gardez ceux que vous voulez.
+Find anything	Tout trouver
+It reminds you	Il vous le rappelle
+Write what and when in the Calendar tab, such as “Meeting 15:30”, and the island tells you then.	Écrivez quoi et quand dans l'onglet Calendrier, par exemple « Réunion 15:30 », et l'îlot vous préviendra.
+Messages and music	Messages et musique
+New messages show here. Point at one to read and answer it. While music plays, its bars dance on the island.	Les nouveaux messages s'affichent ici. Pointez-en un pour le lire et y répondre. En musique, les barres dansent sur l'îlot.
+Make it yours	À votre goût
+Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in Settings.	Couleurs, tailles, raccourcis et un dock de verre à la place de la barre des tâches : tout est dans les paramètres.
+Open Settings	Ouvrir les paramètres
+Next	Suivant
+Skip	Passer
+What's new	Nouveautés
+Click to see what's new	Cliquez pour voir les nouveautés
+Skerrin stopped unexpectedly	Skerrin s'est arrêté de façon inattendue
+There is a note in Settings, Data & about	Une note se trouve dans Paramètres, Données et infos
+Getting to know Skerrin	Découvrir Skerrin
+Show the tour	Afficher la visite
+Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin s'est arrêté une fois de façon inattendue. La note ne contient rien de personnel.
+Show the note	Afficher la note
+Copy it and report	Copier et signaler

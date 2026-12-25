@@ -1096,6 +1096,35 @@ mod tests {
         assert_eq!(s.asked, 2);
     }
 
+    /// For scripts/film.py: "not" typed letter by letter, with icons as on a PC.
+    #[test]
+    #[ignore = "for scripts/film.py"]
+    fn film_search() {
+        use crate::ui::painter::shot;
+        let _ui = crate::ui_thread();
+        let icons = [
+            ("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", '\u{E70B}', Rgba(0x3E, 0x9B, 0xD8, 0xFF)),
+            ("notion", '\u{E8A5}', Rgba(0x5B, 0x5F, 0x68, 0xFF)),
+            ("onenote", '\u{E8F1}', Rgba(0x8E, 0x44, 0xC8, 0xFF)),
+        ];
+        let mut home = opened(&["Holiday plan.docx", "Budget.xlsx", "Photos", "Evening.mp3", "Notes.txt", "Invoice.pdf", "Report.docx", "Slides.pptx"]);
+        shot::tab_as("film-search-000", PanelId::Search, |p, area, hits| home.draw(p, area, hits));
+        with_found(|s, _| {
+            s.found = results();
+            (s.found[1].name, s.found[2].name) = ("Nota Bene".into(), "Snapshot Notes".into());
+            s.card = AppMenu::of_found(&Found { target: Target::File(r"C:\a".into()), ..s.found[0].clone() }, None, (0.0, 0.0), RectF::default()).map(Box::new);
+            for i in 1..=3 {
+                s.field = Field::typed(&"not"[..i]);
+                shot::tab_as(&format!("film-search-{i:03}"), PanelId::Search, |p, area, hits| {
+                    for (id, glyph, c) in icons {
+                        s.icons.insert(icon_of(&Target::App(id.into())).unwrap(), shot::app_icon(p, 96, glyph, c));
+                    }
+                    s.draw(p, area, hits);
+                });
+            }
+        });
+    }
+
     #[test]
     #[ignore = "a picture for the README"]
     fn picture_search() {

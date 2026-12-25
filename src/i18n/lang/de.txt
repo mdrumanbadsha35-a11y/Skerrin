@@ -785,3 +785,40 @@ Only once	Nur einmal
 Called you	Hat dich angerufen
 Called you with video	Hat dich per Video angerufen
 File	Datei
+A short tour	Eine kurze Tour
+Shows what Skerrin can do. It is in Settings, Data & about	Zeigt, was Skerrin kann. Zu finden unter Einstellungen, Daten & Info
+Reminders that wait	Erinnerungen, die warten
+Put one off for 10 minutes or an hour, or let it repeat	Um 10 Minuten oder 1 Stunde verschieben, oder wiederholen
+Music you can see	Musik zum Sehen
+The bars follow the real sound of your player	Die Balken folgen dem echten Ton deines Players
+A new search	Eine neue Suche
+The best match is large, with what you can do with it	Der beste Treffer ist groß, mit allem, was damit geht
+Who called	Wer angerufen hat
+WhatsApp calls nobody answered are in Notifications	Unbeantwortete WhatsApp-Anrufe stehen in den Benachrichtigungen
+Questions with buttons	Fragen mit Schaltflächen
+Answer what an app asks right on the island	Beantworte direkt auf der Insel, was eine App fragt
+{} opens the search: apps, Windows settings, files and sums.	{} öffnet die Suche: Apps, Windows-Einstellungen, Dateien und Rechnungen.
+The Search tab finds apps, Windows settings, files and sums.	Der Tab Suche findet Apps, Windows-Einstellungen, Dateien und Rechnungen.
+Welcome to Skerrin	Willkommen bei Skerrin
+This is your island. Point at the top of the screen to open it. Move away, and it folds up again.	Das ist deine Insel. Zeige auf den oberen Bildschirmrand, um sie zu öffnen. Geh weg, und sie klappt wieder zu.
+A tab for everything	Ein Tab für alles
+Point at a sign in the row at the top to open its tab. Settings has a switch for each, so you keep only those you want.	Zeige oben auf ein Symbol, um seinen Tab zu öffnen. In den Einstellungen hat jeder einen Schalter: So bleiben nur die, die du willst.
+Find anything	Finde alles
+It reminds you	Sie erinnert dich
+Write what and when in the Calendar tab, such as “Meeting 15:30”, and the island tells you then.	Schreib im Kalender-Tab, was und wann, etwa „Meeting 15:30“, und die Insel sagt es dir dann.
+Messages and music	Nachrichten und Musik
+New messages show here. Point at one to read and answer it. While music plays, its bars dance on the island.	Neue Nachrichten erscheinen hier. Zeige auf eine, um sie zu lesen und zu beantworten. Bei Musik tanzen die Balken auf der Insel.
+Make it yours	Mach sie zu deiner
+Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in Settings.	Farben, Größen, Tastenkürzel und ein gläsernes Dock anstelle der Taskleiste: alles in den Einstellungen.
+Open Settings	Einstellungen öffnen
+Next	Weiter
+Skip	Überspringen
+What's new	Neuigkeiten
+Click to see what's new	Klicken, um zu sehen, was neu ist
+Skerrin stopped unexpectedly	Skerrin wurde unerwartet beendet
+There is a note in Settings, Data & about	Eine Notiz liegt unter Einstellungen, Daten & Info
+Getting to know Skerrin	Skerrin kennenlernen
+Show the tour	Tour zeigen
+Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin wurde einmal unerwartet beendet. Die Notiz dazu enthält nichts Persönliches.
+Show the note	Notiz zeigen
+Copy it and report	Kopieren und melden

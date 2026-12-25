@@ -2328,6 +2328,34 @@ mod tests {
         }
     }
 
+    /// "cal" typed letter by letter.
+    #[test]
+    #[ignore = "for scripts/film.py"]
+    fn film_start_search() {
+        use crate::taskbar::startsearch::tests::{finder, typed};
+        let looks = [("Calculator", '\u{E8EF}', Rgba(0x3C, 0x5A, 0xC8, 0xFF)), ("Calendar", '\u{E787}', Rgba(0x5F, 0x8F, 0xB0, 0xFF)), ("Calm Radio", '\u{E8D6}', Rgba(0xC8, 0x6A, 0x7A, 0xFF))];
+        for i in 1..=3 {
+            let mut s = made_up();
+            let mut f = finder(&["Calculator", "Calendar", "Calm Radio"], &[r"C:\Users\Anna\Documents\calendar for the garden.docx", r"C:\Users\Anna\Music\Calm evening.mp3"]);
+            typed(&mut f, &"cal"[..i]);
+            (s.query, s.finder) = ("cal"[..i].into(), Some(f));
+            s.invalidate_layout();
+            settle(&mut s, Instant::now());
+            std::thread::sleep(Duration::from_millis(400));
+            crate::ui::painter::shot::clear(&format!("film-start-find-{i:03}"), WIDTH as u32, HEIGHT as u32, |p| {
+                let mut icons = HashMap::new();
+                for n in 0..20 {
+                    let name = s.finder.as_ref().and_then(|f| f.found_at(n)).map(|f| f.name);
+                    if let Some((_, glyph, c)) = looks.iter().find(|l| Some(l.0) == name.as_deref()) {
+                        icons.insert(n, crate::ui::painter::shot::app_icon(p, 96, *glyph, *c));
+                    }
+                }
+                let theme = crate::config::Config::default().active_theme().clone();
+                paint(p, &mut s, &[], &icons, &theme);
+            });
+        }
+    }
+
     /// Two turns of the wheel, a picture every 20 ms: the grid's way on its
     /// spring (`ui/glide.rs`).
     #[test]

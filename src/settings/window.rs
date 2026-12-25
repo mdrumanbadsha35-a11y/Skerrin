@@ -39,6 +39,8 @@ use super::edit::{toml_array, toml_string};
 use crate::calendar::feeds::{self, Check};
 use super::model::{Control, Page, Row, cards, chosen_language, languages, pages, slider_toml, slider_value, toggle_panel};
 use super::widgets::{self, INSET, Look, Pointer, R_CARD, R_CONTROL, WHITE, faint, lit};
+use crate::clipboard::watch::{Payload, write};
+use crate::{crash, guide};
 use crate::config::{self, Config, Rgba, Theme};
 use crate::i18n::{tr, trf};
 use crate::layout::RectF;
@@ -110,6 +112,11 @@ enum Hit {
     Support,
     CheckUpdate,
     InstallUpdate,
+    Tour,
+    News,
+    CrashNote,
+    /// Copies the note, and opens the page to report it on.
+    Report,
     Cal(CalHit),
     Apps(AppsHit),
 }
@@ -585,6 +592,17 @@ impl Win {
             Hit::Support => shell_open(crate::update::SPONSOR),
             Hit::CheckUpdate => crate::update::check_now(),
             Hit::InstallUpdate => crate::update::ask_install(),
+            Hit::Tour => guide::ask(guide::Kind::Tour),
+            Hit::News => guide::ask(guide::Kind::News([0, 0, 0])),
+            Hit::CrashNote => shell_open(&crash::file().to_string_lossy()),
+            Hit::Report => {
+                if let Some(note) = crash::last()
+                    && let Err(e) = write(self.hwnd, Payload::Text(&note.replace('\n', "\r\n")))
+                {
+                    crate::log::debug(&format!("copying the note failed: {e}"));
+                }
+                shell_open(&format!("{}/issues/new?template=bug_report.yml", crate::update::PAGE));
+            }
             Hit::Slider(i, track) => {
                 unsafe {
                     SetCapture(self.hwnd);
@@ -883,6 +901,7 @@ impl View {
             }
             Control::DataFolder => draw_data(p, &self.ptr, r, hits),
             Control::Updates => draw_updates(p, &self.ptr, r, &crate::update::status(), hits),
+            Control::Help => draw_help(p, &self.ptr, r, crash::last().is_some(), hits),
             Control::Language => self.draw_languages(p, r, hits),
             Control::Calendars => {
                 let mut cal = Vec::new();
@@ -1107,6 +1126,7 @@ fn row_height(r: &Row, w: f32, cfg: &Config) -> f32 {
         Control::Muted | Control::Skipped => 100.0,
         Control::DataFolder => 150.0,
         Control::Updates => 112.0,
+        Control::Help => if crash::file().exists() { 152.0 } else { 86.0 },
         Control::Calendars => calendars::height(feeds::feeds().len()),
         Control::Language => language_height(w),
         _ if r.desc.is_empty() => ROW_H,
@@ -1174,6 +1194,15 @@ fn draw_updates(p: &mut Painter, ptr: &Pointer, r: RectF, status: &Status, hits:
     };
     p.text(&line, RectF { x: r.x + INSET, y: r.y + 40.0, w: r.w - 2.0 * INSET, h: 18.0 }, &st);
     draw_buttons(p, ptr, r.x + INSET, r.y + 68.0, [(label, hit), (tr("Project page"), Hit::Project), (tr("Support PixelPerch"), Hit::Support)], hits);
+}
+
+fn draw_help(p: &mut Painter, ptr: &Pointer, r: RectF, crashed: bool, hits: &mut Vec<(RectF, Hit)>) {
+    draw_buttons(p, ptr, r.x + INSET, r.y + 42.0, [(tr("Show the tour"), Hit::Tour), (tr("What's new"), Hit::News)], hits);
+    if crashed {
+        let st = TextStyle { size: 12.0, color: faint(0xD8), ..TextStyle::default() };
+        p.text(tr("Skerrin once stopped unexpectedly. The note about it has nothing personal in it."), RectF { x: r.x + INSET, y: r.y + 80.0, w: r.w - 2.0 * INSET, h: 18.0 }, &st);
+        draw_buttons(p, ptr, r.x + INSET, r.y + 106.0, [(tr("Show the note"), Hit::CrashNote), (tr("Copy it and report"), Hit::Report)], hits);
+    }
 }
 
 /// What a theme card says: the built-in ones in the current language,
@@ -1313,6 +1342,9 @@ mod tests {
     #[ignore = "pictures to look at"]
     fn picture_settings_about() {
         drawn("settings-about", &view("Data & about", Pointer::default()));
+        let mut hits = Vec::new();
+        crate::ui::painter::shot::take("settings-help", 660, 152, |p| draw_help(p, &Pointer::default(), RectF { x: 0.0, y: 0.0, w: 660.0, h: 152.0 }, true, &mut hits));
+        assert_eq!(hits.len(), 4);
     }
 
     #[test]

@@ -37,6 +37,7 @@ use crate::notifications::answer::News as MessageNews;
 use crate::notifications::panel::NotifAction;
 use crate::notifications::toast::Does;
 use crate::calendar::panel::CalAction;
+use crate::guide::{self, GuidePanel, Kind};
 use crate::music::hear::Hearing;
 use crate::panels::{Ctx, Panel, PanelId, panel_order};
 use crate::popups::sources::{self, AudioWatch, BluetoothWatch, WifiWatch};
@@ -93,6 +94,7 @@ const TIMER_PREVIEW: usize = 8;
 const TIMER_SHOT: usize = 9;
 const SHOT_WAIT_MS: u32 = 450;
 const GLYPH_UPDATE: char = '\u{E896}';
+const GLYPH_CRASH: char = '\u{E7BA}';
 const GLYPH_BELL_OFF: char = '\u{E7ED}';
 /// Windows have settled after another one came to the front.
 const TIMER_SETTLE: usize = 11;
@@ -248,6 +250,9 @@ pub struct App {
     /// The music being listened to for its bars, and a player that can't be.
     hearing: Option<Hearing>,
     deaf: Option<String>,
+    /// The tour or the news still to be shown, and the tab there was before.
+    guide_due: Option<Kind>,
+    before_guide: Option<PanelId>,
     /// Where the window currently is (physical px).
     window_rect: RectI,
     /// Where the island is heading (physical px).
@@ -653,6 +658,7 @@ fn make_panel(id: PanelId, tx: &EventSender, cfg: &Config) -> Box<dyn Panel> {
         PanelId::Clipboard => Box::new(crate::clipboard::panel::ClipPanel::new(tx.clone(), cfg.clipboard.max_items)),
         PanelId::Notifications => Box::new(crate::notifications::panel::NotifPanel::new(tx)),
         PanelId::Controls => Box::new(crate::controls::panel::ControlsPanel::new()),
+        PanelId::Guide => Box::new(GuidePanel::new(Kind::Tour, cfg)),
     }
 }
 
@@ -771,6 +777,8 @@ impl App {
             hung_up: None,
             hearing: None,
             deaf: None,
+            guide_due: None,
+            before_guide: None,
             window_rect: RectI::default(),
             target_rect: RectI::default(),
             area: RectI::default(),
@@ -975,9 +983,23 @@ impl App {
                 self.apply_autostart();
                 self.look_at_wallpaper(false);
                 match update::finish() {
-                    Some(Finished::New) => self.note(GLYPH_UPDATE, tr("Updated"), &trf("This is Skerrin {}", &[&env!("CARGO_PKG_VERSION")])),
+                    Some(Finished::New(from)) if guide::has_news(from) => self.push_popup(PopupKind::Tell {
+                        glyph: GLYPH_UPDATE,
+                        title: trf("This is Skerrin {}", &[&env!("CARGO_PKG_VERSION")]),
+                        detail: tr("Click to see what's new").into(),
+                        opens: popup::Opens::News(from),
+                    }),
+                    Some(Finished::New(_)) => self.note(GLYPH_UPDATE, tr("Updated"), &trf("This is Skerrin {}", &[&env!("CARGO_PKG_VERSION")])),
                     Some(Finished::Not) => self.push_popup(PopupKind::Error(tr("The update couldn't be put in place. Nothing has changed.").into())),
                     None => {}
+                }
+                if crate::crash::left_one() {
+                    self.push_popup(PopupKind::Tell {
+                        glyph: GLYPH_CRASH,
+                        title: tr("Skerrin stopped unexpectedly").into(),
+                        detail: tr("There is a note in Settings, Data & about").into(),
+                        opens: popup::Opens::Settings,
+                    });
                 }
                 log::debug(&format!(
                     "startup: stage B (sources/watchers) done at {} ms (+{} ms)",
@@ -2439,6 +2461,60 @@ impl App {
     }
 
     /// Equaliser bars on the closed pill while something plays.
+    /// Before it runs: `first`, this is the very first start.
+    pub fn greet(mut self, first: bool) -> Self {
+        guide::set_app(&self.tx);
+        self.guide_due = first.then_some(Kind::Tour);
+        self
+    }
+
+    /// Fills the island with the tour or the news: a panel behind the tabs,
+    /// which goes when the island closes or another tab is opened.
+    fn show_guide(&mut self, kind: Kind) {
+        if self.paused || self.presence == Presence::Hidden {
+            // Once it can be seen.
+            self.guide_due = Some(kind);
+            return;
+        }
+        let open = self.size == SizeClass::Expanded;
+        let was_full = self.panels[self.active].full_island();
+        if open {
+            self.cancel_hover_tab();
+            self.name_tab(None);
+            self.with_active(|p, ctx| p.on_close(ctx));
+        }
+        self.drop_guide();
+        self.before_guide = Some(self.panels[self.active].id());
+        self.panels.push(Box::new(GuidePanel::new(kind, &self.cfg.current)));
+        self.active = self.panels.len() - 1;
+        self.tab_slide = TabSlide::default();
+        if open {
+            self.after_fill(was_full);
+            self.held_until = Some(Self::now_ms() + DOCK_HOLD_MS);
+            self.redraw();
+        } else {
+            self.expand();
+            if self.size == SizeClass::Expanded {
+                // The pointer isn't there yet: it was clicked elsewhere.
+                self.held_until = Some(Self::now_ms() + DOCK_HOLD_MS);
+            }
+        }
+        // Not once more at the next start, should nothing else be kept.
+        if let Err(e) = crate::kept::save(&config::data_dir().join("tour.json"), &true) {
+            log::debug(&format!("the tour isn't remembered: {e}"));
+        }
+    }
+
+    /// Takes it out again, and goes back to the tab there was before.
+    fn drop_guide(&mut self) {
+        let Some(i) = self.panels.iter().position(|p| p.id() == PanelId::Guide) else { return };
+        self.panels.remove(i);
+        if self.active >= i {
+            let before = self.before_guide.take();
+            self.active = before.and_then(|id| self.panels.iter().position(|p| p.id() == id)).unwrap_or(0);
+        }
+    }
+
     /// Listens to the music while its bars can be seen, and only then.
     fn sync_hearing(&mut self) {
         let closed = matches!(self.size, SizeClass::Collapsed | SizeClass::Music) && self.pending_reveal.is_none();
@@ -2584,6 +2660,7 @@ impl App {
             let _ = self.visual.fade_content(0.0, if calm { MESSAGE_OUT_MS } else { FADE_OUT_MS }, 0);
         }
         self.with_active(|p, ctx| p.on_close(ctx));
+        self.drop_guide();
         self.calm = calm;
         if std::mem::take(&mut self.visited_music_while_open) {
             self.queue_music_return_preview();
@@ -2723,6 +2800,8 @@ impl App {
         if animate && !self.panels[old].full_island() && let Err(e) = self.visual.turn_panel(&self.dev) {
             log::debug(&format!("turning the page failed: {e}"));
         }
+        // Always behind the tabs, so the others keep their places.
+        self.drop_guide();
         self.redraw();
         if let Err(e) = self.visual.animate_panel_enter(dir, self.monitor.scale, animate) {
             log::debug(&format!("panel enter animation failed: {e}"));
@@ -3071,6 +3150,7 @@ impl App {
                 self.route_to_panels(&e);
                 self.update_bars();
             }
+            AppEvent::Guide(kind) => self.show_guide(kind),
             AppEvent::CallOver(id) => {
                 self.waiting.retain(|k| !k.is_call_of(id));
                 self.popups.end_call(id, Self::now_ms());
@@ -3220,8 +3300,10 @@ impl App {
         let cfg = &self.cfg.current;
         self.taskbar_synced = true;
         taskbar::sync(cfg, &self.dev, &self.tx);
-        let new_order = panel_ids(cfg);
+        let mut new_order = panel_ids(cfg);
         let old_order: Vec<PanelId> = self.panels.iter().map(|p| p.id()).collect();
+        // It stays while something is changed in Settings.
+        new_order.extend(old_order.contains(&PanelId::Guide).then_some(PanelId::Guide));
         if new_order != old_order {
             self.tab_slide = TabSlide::default();
             let active_id = old_order.get(self.active).copied();
@@ -3473,6 +3555,12 @@ impl App {
         }
         if !self.waiting.is_empty() {
             self.show_waiting();
+        }
+        if !self.size.is_popup()
+            && let Some(kind) = self.guide_due.take()
+        {
+            self.show_guide(kind);
+            return;
         }
         if !inside {
             self.follow_cursor();
@@ -4232,6 +4320,17 @@ impl App {
                 }
                 if self.popup_shown.as_ref().and_then(PopupKind::press).is_some_and(|p| p.said.is_some()) {
                     // It has been answered, and only stays to say so.
+                    return Some(LRESULT(0));
+                }
+                if let Some(PopupKind::Tell { opens, .. }) = self.popup_shown {
+                    match opens {
+                        popup::Opens::News(from) => self.show_guide(Kind::News(from)),
+                        popup::Opens::Settings => {
+                            self.popups.clear();
+                            self.show_current_popup();
+                            self.open_settings();
+                        }
+                    }
                     return Some(LRESULT(0));
                 }
                 if let Some(PopupKind::Reminder { at: Some(_), .. }) = &self.popup_shown {

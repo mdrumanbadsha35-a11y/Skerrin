@@ -785,3 +785,40 @@ Only once	한 번만
 Called you	전화가 왔습니다
 Called you with video	영상 통화가 왔습니다
 File	파일
+A short tour	짧은 둘러보기
+Shows what Skerrin can do. It is in Settings, Data & about	Skerrin이 할 수 있는 일을 보여 줍니다. 설정의 데이터 및 정보에 있습니다
+Reminders that wait	기다려 주는 미리 알림
+Put one off for 10 minutes or an hour, or let it repeat	10분이나 1시간 뒤로 미루거나 반복하세요
+Music you can see	눈으로 보는 음악
+The bars follow the real sound of your player	막대가 플레이어의 실제 소리를 따라 움직입니다
+A new search	새로운 검색
+The best match is large, with what you can do with it	가장 알맞은 결과를 크게, 할 수 있는 일과 함께
+Who called	누가 전화했는지
+WhatsApp calls nobody answered are in Notifications	받지 않은 WhatsApp 통화는 알림에 있습니다
+Questions with buttons	버튼이 있는 질문
+Answer what an app asks right on the island	앱의 질문에 아일랜드에서 바로 답하세요
+{} opens the search: apps, Windows settings, files and sums.	{} 키로 검색을 엽니다: 앱, Windows 설정, 파일, 계산.
+The Search tab finds apps, Windows settings, files and sums.	검색 탭에서 앱, Windows 설정, 파일, 계산을 찾습니다.
+Welcome to Skerrin	Skerrin에 오신 것을 환영합니다
+This is your island. Point at the top of the screen to open it. Move away, and it folds up again.	이것이 아일랜드입니다. 화면 위쪽을 가리키면 열리고, 벗어나면 다시 접힙니다.
+A tab for everything	모든 것을 위한 탭
+Point at a sign in the row at the top to open its tab. Settings has a switch for each, so you keep only those you want.	위쪽 줄의 아이콘을 가리키면 탭이 열립니다. 설정에서 하나씩 켜고 끌 수 있어 원하는 것만 남길 수 있습니다.
+Find anything	무엇이든 찾기
+It reminds you	때가 되면 알려 줍니다
+Write what and when in the Calendar tab, such as “Meeting 15:30”, and the island tells you then.	캘린더 탭에 “회의 15:30”처럼 무엇을 언제 할지 쓰면 그때 아일랜드가 알려 줍니다.
+Messages and music	메시지와 음악
+New messages show here. Point at one to read and answer it. While music plays, its bars dance on the island.	새 메시지가 여기에 표시됩니다. 가리키면 읽고 답할 수 있습니다. 음악이 나오면 막대가 춤을 춥니다.
+Make it yours	내 마음대로
+Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in Settings.	색, 크기, 단축키, 작업 표시줄을 대신하는 유리 독까지 모두 설정에 있습니다.
+Open Settings	설정 열기
+Next	다음
+Skip	건너뛰기
+What's new	새로운 기능
+Click to see what's new	클릭하여 새로운 기능 보기
+Skerrin stopped unexpectedly	Skerrin이 예기치 않게 종료되었습니다
+There is a note in Settings, Data & about	설정의 데이터 및 정보에 기록이 있습니다
+Getting to know Skerrin	Skerrin 알아보기
+Show the tour	둘러보기 표시
+Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin이 예기치 않게 종료된 적이 있습니다. 기록에 개인적인 내용은 없습니다.
+Show the note	기록 표시
+Copy it and report	복사하고 신고
