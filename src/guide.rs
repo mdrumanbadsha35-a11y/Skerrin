@@ -52,6 +52,7 @@ struct Page {
 /// Newest first; a small fix has no line here. Raise nothing else: who updates
 /// sees what came after the version they had.
 const NEWS: &[(&str, char, &str, &str)] = &[
+    ("1.4.10", '\u{E701}', k!("Wi-Fi without Windows' panel"), k!("Type a network's password right on the island")),
     ("1.4.8", '\u{E897}', k!("A short tour"), k!("Shows what Skerrin can do. It is in Settings, Data & about")),
     ("1.4.6", '\u{E787}', k!("Reminders that wait"), k!("Put one off for 10 minutes or an hour, or let it repeat")),
     ("1.4.6", '\u{E8D6}', k!("Music you can see"), k!("The bars follow the real sound of your player")),

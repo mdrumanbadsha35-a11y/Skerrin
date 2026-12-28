@@ -41,6 +41,7 @@ Apps show up here once they play something.
 Apps, Windows settings and your files, by name
 Area
 Assistants
+At least 8 characters
 Auto
 Auto-hide
 Automatic
@@ -77,6 +78,7 @@ Changing…
 Charging
 Check for updates
 Checking the link…
+Checking the password…
 Choose files
 City
 Clear
@@ -113,6 +115,7 @@ Colours, sizes, shortcuts, and a glass dock in the place of the taskbar: all in 
 Connect
 Connected
 Connected, secured
+Connecting…
 Convert
 Convert files
 Converted
@@ -344,7 +347,7 @@ Narrator
 Nature
 Nearby sharing
 Needs Office or LibreOffice (free)
-Needs a password: opening Windows' Wi-Fi list
+Needs more than a password: opening Windows' Wi-Fi list
 Network and internet
 Network on the dock
 Network speed always shown
@@ -450,6 +453,7 @@ Over maximised windows
 PC screen only
 Paired
 Partly cloudy
+Password
 Paste link
 Paste on click
 Pause notch
@@ -610,6 +614,7 @@ That folder can't be written to
 That isn't a calendar link: copy the link first, then press Paste link.
 That kind of file can't be converted
 That link gives a web page, not a calendar: copy the secret (iCal) address.
+That password isn't right
 That picture couldn't be written
 That time is over
 The AI tab is full: hide one to add another.
@@ -650,6 +655,7 @@ This file can't be read: {}
 This file couldn't be converted
 This file isn't whole ({} names)
 This is Skerrin {}
+This is taking longer than usual
 This is the newest
 This is your island. Point at the top of the screen to open it. Move away, and it folds up again.
 This needs Microsoft Office or LibreOffice
@@ -677,6 +683,7 @@ Turn auto-hide on
 Turn off an app's banners in Windows to see it only here
 Turn on location for desktop apps to see networks
 Turn on the color filter shortcut in Settings once
+Type a network's password right on the island
 Type your town to see it here
 Typing
 Under the record: the apps' icons, without their names
@@ -732,6 +739,7 @@ Who called
 Wi-Fi
 Wi-Fi is off
 Wi-Fi or cable; a click shows how fast it is
+Wi-Fi without Windows' panel
 Wider while music plays, with the title and artist beside the cover
 Widgets
 Windows

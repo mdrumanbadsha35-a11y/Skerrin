@@ -268,7 +268,6 @@ Narrator	Экранный диктор
 Nature	Природа
 Nearby sharing	Обмен с устройствами поблизости
 Needs Office or LibreOffice (free)	Нужен Office или LibreOffice (бесплатно)
-Needs a password: opening Windows' Wi-Fi list	Нужен пароль: открываем список Wi-Fi Windows
 Network and internet	Сеть и Интернет
 New note	Новая заметка
 New notifications drop down from the island	Новые уведомления выпадают из острова
@@ -822,3 +821,12 @@ Show the tour	Показать обзор
 Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Однажды Skerrin неожиданно завершился. В заметке об этом нет ничего личного.
 Show the note	Показать заметку
 Copy it and report	Скопировать и сообщить
+Needs more than a password: opening Windows' Wi-Fi list	Одного пароля мало: открываем список Wi-Fi Windows
+Password	Пароль
+That password isn't right	Неверный пароль
+At least 8 characters	Не менее 8 символов
+Wi-Fi without Windows' panel	Wi-Fi без панели Windows
+Type a network's password right on the island	Введите пароль сети прямо на острове
+Connecting…	Подключение…
+Checking the password…	Проверяем пароль…
+This is taking longer than usual	Это занимает больше времени, чем обычно

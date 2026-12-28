@@ -268,7 +268,6 @@ Narrator	कथावाचक
 Nature	प्रकृति
 Nearby sharing	आस-पास साझाकरण
 Needs Office or LibreOffice (free)	Office या LibreOffice (निःशुल्क) चाहिए
-Needs a password: opening Windows' Wi-Fi list	पासवर्ड चाहिए: Windows की Wi-Fi सूची खोली जा रही है
 Network and internet	नेटवर्क और इंटरनेट
 New note	नया नोट
 New notifications drop down from the island	नई सूचनाएँ आइलैंड से नीचे आती हैं
@@ -822,3 +821,12 @@ Show the tour	सैर दिखाएँ
 Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin एक बार अचानक बंद हुआ था। उसके नोट में कुछ भी निजी नहीं है।
 Show the note	नोट दिखाएँ
 Copy it and report	कॉपी करके बताएँ
+Needs more than a password: opening Windows' Wi-Fi list	पासवर्ड से ज़्यादा चाहिए: Windows की Wi-Fi सूची खोली जा रही है
+Password	पासवर्ड
+That password isn't right	यह पासवर्ड सही नहीं है
+At least 8 characters	कम से कम 8 अक्षर
+Wi-Fi without Windows' panel	Windows के पैनल के बिना Wi-Fi
+Type a network's password right on the island	नेटवर्क का पासवर्ड सीधे आइलैंड पर लिखें
+Connecting…	कनेक्ट हो रहा है…
+Checking the password…	पासवर्ड जाँचा जा रहा है…
+This is taking longer than usual	इसमें सामान्य से ज़्यादा समय लग रहा है

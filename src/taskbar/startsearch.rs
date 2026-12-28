@@ -685,7 +685,7 @@ fn seen(c: Rgba, a: f32) -> Rgba {
 }
 
 /// Dark on a light colour, white on a dark one.
-fn ink_on(c: Rgba) -> Rgba {
+pub(crate) fn ink_on(c: Rgba) -> Rgba {
     let light = 0.299 * f32::from(c.0) + 0.587 * f32::from(c.1) + 0.114 * f32::from(c.2) > 140.0;
     if light { Rgba(0x10, 0x10, 0x12, 0xFF) } else { Rgba(0xFF, 0xFF, 0xFF, 0xFF) }
 }

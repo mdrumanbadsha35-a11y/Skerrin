@@ -4,7 +4,7 @@
 use std::sync::Once;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
-use windows::Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation, NetworkStatusChangedEventHandler};
+use windows::Networking::Connectivity::{NetworkInformation, NetworkStatusChangedEventHandler};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use super::bar::{BarHit, Net};
 use super::hide::Place;
 use super::{Host, NET_MS, TIMER_NET, TIMER_NET_LIVE};
+use crate::controls::network::{Link, connection};
 use crate::events::WM_APP_NET;
 use crate::i18n::tr;
 use crate::log;
@@ -30,14 +31,10 @@ pub struct Speed {
 
 /// The connection Windows uses for the internet, as the button shows it.
 pub fn link() -> Net {
-    let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return Net::Offline };
-    if p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::None) {
-        return Net::Offline;
-    }
-    if p.IsWlanConnectionProfile().unwrap_or(false) {
-        Net::Wifi(p.GetSignalBars().ok().and_then(|b| b.Value().ok()))
-    } else {
-        Net::Wired
+    match connection() {
+        Some((Link::Wifi, p)) => Net::Wifi(p.GetSignalBars().ok().and_then(|b| b.Value().ok())),
+        Some(_) => Net::Wired,
+        None => Net::Offline,
     }
 }
 

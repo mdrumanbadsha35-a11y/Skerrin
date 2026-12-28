@@ -19,6 +19,7 @@ PC.
 | An answer you write to a notification | handed to the app the notification is from, which sends it as it always does | not saved |
 | Which app is in front and which run behind it | screen time: names of apps and minutes | at most 14 days |
 | Wi-Fi networks nearby, when you open their list | to show and join them. Windows counts this as your location and asks you first | not saved |
+| A Wi-Fi password you type | handed to Windows, which keeps it with its other networks | not saved by Skerrin, and never in its log |
 | What plays on your PC | the music tab | not saved |
 | Notes and reminders you write | to show them and remind you | until you delete them; reminders until a week after their time |
 | The link of each calendar you follow | to show its events | until you remove it, always encrypted for your Windows account; the events are not saved |

@@ -577,6 +577,18 @@ impl Panel for CalendarPanel {
         }
     }
 
+    fn on_key(&mut self, key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY, _ctx: &mut Ctx) -> bool {
+        self.field.on_key(key)
+    }
+
+    fn on_press(&mut self, x: f32, y: f32, ctx: &mut Ctx) -> bool {
+        self.field.press(x, y, ctx.hwnd)
+    }
+
+    fn on_press_move(&mut self, x: f32, _y: f32) {
+        self.field.drag(x);
+    }
+
     fn on_char(&mut self, c: char, _ctx: &mut Ctx) -> bool {
         if !self.field.active() {
             return false;

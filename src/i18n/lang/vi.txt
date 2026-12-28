@@ -270,7 +270,6 @@ Narrator	Trình tường thuật
 Nature	Thiên nhiên
 Nearby sharing	Chia sẻ lân cận
 Needs Office or LibreOffice (free)	Cần Office hoặc LibreOffice (miễn phí)
-Needs a password: opening Windows' Wi-Fi list	Cần mật khẩu: đang mở danh sách Wi-Fi của Windows
 Network and internet	Mạng & Internet
 New note	Ghi chú mới
 New notifications drop down from the island	Thông báo mới trượt xuống từ island
@@ -822,3 +821,12 @@ Show the tour	Xem giới thiệu
 Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin từng dừng đột ngột một lần. Ghi chú không chứa gì riêng tư.
 Show the note	Xem ghi chú
 Copy it and report	Sao chép và báo lỗi
+Needs more than a password: opening Windows' Wi-Fi list	Cần nhiều hơn mật khẩu: đang mở danh sách Wi-Fi của Windows
+Password	Mật khẩu
+That password isn't right	Mật khẩu không đúng
+At least 8 characters	Ít nhất 8 ký tự
+Wi-Fi without Windows' panel	Wi-Fi không cần bảng của Windows
+Type a network's password right on the island	Nhập mật khẩu mạng ngay trên đảo
+Connecting…	Đang kết nối…
+Checking the password…	Đang kiểm tra mật khẩu…
+This is taking longer than usual	Việc này lâu hơn bình thường

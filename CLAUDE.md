@@ -80,7 +80,8 @@ Settings lists every tab by itself.
 
 What a tab keeps goes through `kept.rs`: a JSON file written whole or not at
 all, and put aside as `.bad` when it can't be read. Text is typed into a
-`Field` (one line) or a `TextBox` (several, with selection and undo).
+`Field` (one line) or a `TextBox` (several, with undo); both edit through `ui/edit.rs`. A tab
+with a `Field` passes it keys and presses too (`on_key`, `on_press`, `on_press_move`), or its caret can't be moved.
 
 **Changing tabs.** Pointing at a tab opens it (`HOVER_TAB_MS`), and shows its name
 under it for a moment (`name_tab`, `IslandVisual::set_tip`): there is no room for
@@ -140,6 +141,13 @@ the dock. Keep awake is a power request of the
 process; screen time doesn't take it for a video. While the volume or brightness bar is
 being moved, Windows' reports are only remembered (`Held`): they are from a moment ago,
 and threw the bar back under a fast wheel.
+A network is joined within the island (`Wifi::join`, `KeyPage`): on a thread, waiting for
+Windows' word, as only its reason tells a wrong password from a network out of reach. The
+password goes to Windows in a profile and nowhere else (`Secret` hides it from the log); the
+profile of a try that failed goes again, or the one before comes back. Only what asks for more than a
+password opens Windows' own list. The page while it joins (`draw_joining`) is one large sign:
+its arcs light with Windows' own steps (`Step`), never by a timer. Which connection the dock shows is `network::connection`:
+Windows names a VPN such as Tailscale as the connection even with no network under it.
 
 **Config.** `data\config.toml` next to the exe. Every key is optional, unknown
 keys are reported, and edits take effect at once (`config/watch.rs`). The

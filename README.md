@@ -285,7 +285,8 @@ password, and videos Windows can't play, can't be converted.
 ### Quick Controls
 
 A click on a tile switches it. The **›** opens a page inside the island: Wi-Fi
-networks, Bluetooth devices, accessibility, projecting and casting. Scroll over
+networks, Bluetooth devices, accessibility, projecting and casting. To join a new
+network, type its password right there. Scroll over
 the tiles for more, among them Keep awake, Dark mode, Voice typing, Show
 desktop, Lock and Sleep. What your PC doesn't have is grey and comes last.
 

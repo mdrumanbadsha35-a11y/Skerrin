@@ -268,7 +268,6 @@ Narrator	Narrateur
 Nature	Nature
 Nearby sharing	Partage de proximité
 Needs Office or LibreOffice (free)	Nécessite Office ou LibreOffice (gratuit)
-Needs a password: opening Windows' Wi-Fi list	Mot de passe requis : ouverture de la liste Wi-Fi de Windows
 Network and internet	Réseau et Internet
 New note	Nouvelle note
 New notifications drop down from the island	Les nouvelles notifications descendent de l'îlot
@@ -822,3 +821,12 @@ Show the tour	Afficher la visite
 Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin s'est arrêté une fois de façon inattendue. La note ne contient rien de personnel.
 Show the note	Afficher la note
 Copy it and report	Copier et signaler
+Needs more than a password: opening Windows' Wi-Fi list	Un mot de passe ne suffit pas : ouverture de la liste Wi-Fi de Windows
+Password	Mot de passe
+That password isn't right	Ce mot de passe est incorrect
+At least 8 characters	Au moins 8 caractères
+Wi-Fi without Windows' panel	Le Wi-Fi sans le panneau de Windows
+Type a network's password right on the island	Saisissez le mot de passe directement sur l'île
+Connecting…	Connexion…
+Checking the password…	Vérification du mot de passe…
+This is taking longer than usual	Cela prend plus de temps que d'habitude

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DOWN, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
 use super::habits::Habits;
@@ -722,6 +722,14 @@ impl Panel for SearchPanel {
         true
     }
 
+    fn on_press(&mut self, x: f32, y: f32, ctx: &mut Ctx) -> bool {
+        self.menu.is_none() && self.field.press(x, y, ctx.hwnd)
+    }
+
+    fn on_press_move(&mut self, x: f32, _y: f32) {
+        self.field.drag(x);
+    }
+
     fn on_char(&mut self, c: char, ctx: &mut Ctx) -> bool {
         // Escape and Enter close the menu first, and do no more.
         if self.menu.take().is_some() && matches!(c, '\u{1b}' | '\r' | '\n') {
@@ -747,6 +755,15 @@ impl Panel for SearchPanel {
 
     fn on_key(&mut self, key: VIRTUAL_KEY, _ctx: &mut Ctx) -> bool {
         self.menu = None;
+        // Left and right go among what was found, unless the caret is in the words.
+        if matches!(key, VK_HOME | VK_END | VK_DELETE) || (matches!(key, VK_LEFT | VK_RIGHT) && self.field.inside()) {
+            let before = self.field.text.clone();
+            let meant = self.field.on_key(key);
+            if self.field.text != before {
+                self.look();
+            }
+            return meant;
+        }
         let to = if self.shows_recent() { moved_across(self.selected, key, self.rows, self.found.len()) } else { moved_beside(self.selected, key, self.rows, self.found.len(), has_card(&self.found)) };
         let Some(to) = to else { return false };
         self.selected = to;

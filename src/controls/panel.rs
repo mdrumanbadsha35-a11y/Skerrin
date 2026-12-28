@@ -4,12 +4,15 @@
 //! and a settings button. The work runs on a
 //! service thread that exists only while the tab is open.
 
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
 use super::access::AccessItem;
 use super::bluetooth;
 use super::project::{self, ProjectMode};
 use super::service::{ControlAction, ControlsState, DetailKind, Service};
+use super::wifi::{JoinError, Secret, Step, WifiNet};
 use super::system::{BatteryNote, KEYS_CAST, KEYS_DESKTOP, KEYS_VOICE};
 use crate::taskbar::startmenu::PowerAction;
 use crate::i18n::{tr, trf};
@@ -18,6 +21,8 @@ use crate::events::AppEvent;
 use crate::layout::RectF;
 use crate::panels::{Ctx, Panel, PanelId};
 use crate::ui::battery;
+use crate::taskbar::startsearch::ink_on;
+use crate::ui::field::Field;
 use crate::ui::hit::{Action, HitRegion};
 use crate::ui::painter::{Align, Painter, TextStyle};
 
@@ -80,6 +85,10 @@ pub enum CtlAction {
     /// The button under an empty page's text (see `detail_help`).
     Help,
     WifiRow(usize),
+    /// The password page: its field, showing what is typed, joining.
+    KeyField,
+    KeyShow,
+    KeyJoin,
     BtRow(usize),
     AccessRow(AccessItem),
     ProjectRow(ProjectMode),
@@ -118,7 +127,8 @@ fn wifi_rows(st: &ControlsState, pending: Option<&str>) -> Vec<DetailRow> {
         .enumerate()
         .map(|(i, n)| {
             let sub = match (pending == Some(n.ssid.as_str()), n.connected, n.secure) {
-                (true, _, _) => tr("Working on it…"),
+                (true, false, _) => tr("Connecting…"),
+                (true, true, _) => tr("Working on it…"),
                 (_, true, true) => tr("Connected, secured"),
                 (_, true, false) => tr("Connected"),
                 (_, false, true) => tr("Secured"),
@@ -340,6 +350,9 @@ const DETAIL_ROW_H: f32 = 42.0;
 const HEAD_H: f32 = 30.0;
 const WHEEL_STEP: f32 = 42.0;
 const DANGER: Rgba = Rgba(0xFF, 0x45, 0x3A, 0xFF);
+const GLYPH_LOCK: char = '\u{E72E}';
+const GLYPH_SHOW: char = '\u{E7B3}';
+const GLYPH_HIDE: char = '\u{ED1A}';
 const ON_ICON: Rgba = Rgba(0x10, 0x10, 0x12, 0xFF);
 const GLYPH_MUTE: char = '\u{E74F}';
 const GLYPH_VOLUME: [char; 4] = ['\u{E992}', '\u{E993}', '\u{E994}', '\u{E995}'];
@@ -551,7 +564,74 @@ fn pages(n: usize, per_page: usize) -> usize {
     n.div_ceil(per_page.max(1)).max(1)
 }
 
+/// The page that asks for a network's password. What is typed is only here
+/// and goes to Windows, which keeps it.
+struct KeyPage {
+    net: WifiNet,
+    field: Field,
+    /// Shown as typed, not as dots.
+    shown: bool,
+    /// The last try had the wrong one, and when that was said.
+    wrong: Option<u64>,
+}
+
+/// A network being joined, as its page shows it.
+struct Joining {
+    net: WifiNet,
+    since: u64,
+    step: Step,
+    stepped: u64,
+    /// When it let us in. The page stays a moment to say so.
+    done: Option<u64>,
+}
+
+/// So long "Connected" shows, and after so long a try is called slow.
+const JOINED_MS: u64 = 1_300;
+const SLOW_JOIN_MS: u64 = 8_000;
+/// How long the field shakes its head at a wrong password.
+const SHAKE_MS: u64 = 380;
+
+/// How far the field is to the side `t` ms after a wrong password.
+fn shake(t: u64) -> f32 {
+    let k = t as f32 / SHAKE_MS as f32;
+    if k >= 1.0 { 0.0 } else { (k * 3.0 * std::f32::consts::TAU).sin() * 6.0 * (1.0 - k) * (1.0 - k) }
+}
+
+/// How bright the three arcs of the sign are (0..=1). As many are lit as the
+/// steps that are done; the next one breathes. Once in, the rest follow one another.
+fn arcs(step: Step, since_step: u64, done: Option<u64>, moving: bool) -> [f32; 3] {
+    const LIGHT_MS: f32 = 240.0;
+    let reached = step as usize;
+    std::array::from_fn(|i| {
+        if let Some(t) = done {
+            let from = if i < reached { 1.0 } else { 0.0 };
+            let wait = (i.saturating_sub(reached) * 90) as f32;
+            return if moving { ((t as f32 - wait) / LIGHT_MS).clamp(from, 1.0) } else { 1.0 };
+        }
+        match i {
+            i if i < reached => 1.0,
+            i if i == reached && moving => 0.3 + 0.55 * (0.5 - 0.5 * (since_step as f32 / 1_100.0 * std::f32::consts::TAU).cos()),
+            i if i == reached => 0.6,
+            _ => 0.0,
+        }
+    })
+}
+
+impl KeyPage {
+    fn secret(&self) -> Option<Secret> {
+        Secret::new(&self.field.text, self.net.lock)
+    }
+}
+
 pub struct ControlsPanel {
+    key_page: Option<KeyPage>,
+    /// The network being joined, and why the last one wasn't.
+    joining: Option<Joining>,
+    /// Its page is open.
+    join_shown: bool,
+    not_joined: Option<String>,
+    /// The mouse button went down in the field.
+    in_field: bool,
     service: Option<Service>,
     state: Option<ControlsState>,
     dragging: Option<(Slider, f32)>,
@@ -596,6 +676,11 @@ pub struct ControlsPanel {
 impl ControlsPanel {
     pub fn new() -> Self {
         ControlsPanel {
+            key_page: None,
+            joining: None,
+            join_shown: false,
+            not_joined: None,
+            in_field: false,
             vol_vis: None,
          bright_vis: None,
          pending_vol: None,
@@ -955,11 +1040,104 @@ impl ControlsPanel {
         self.detail = Some(kind);
         self.detail_scroll = 0.0;
         self.pending = None;
+        self.not_joined = None;
         self.act(ControlAction::Detail(Some(kind)));
         true
     }
 
+    /// Asks for a network's password. A click has led here, so the keyboard comes too.
+    fn ask_key(&mut self, net: WifiNet, wrong: bool, hwnd: HWND) {
+        self.close_key();
+        let mut field = Field::default();
+        field.focus(hwnd);
+        self.key_page = Some(KeyPage { net, field, shown: false, wrong: wrong.then(tick_ms) });
+    }
+
+    fn close_key(&mut self) -> bool {
+        let Some(mut k) = self.key_page.take() else { return false };
+        k.field.release();
+        true
+    }
+
+    fn join(&mut self, net: WifiNet, key: Option<Secret>) {
+        let now = tick_ms();
+        self.joining = Some(Joining { net: net.clone(), since: now, step: Step::default(), stepped: now, done: None });
+        self.join_shown = true;
+        self.not_joined = None;
+        self.act(ControlAction::WifiConnect(net, key));
+    }
+
+    /// The network that is being joined right now.
+    fn on_its_way(&self) -> Option<&str> {
+        self.joining.as_ref().filter(|j| j.done.is_none()).map(|j| j.net.ssid.as_str())
+    }
+
+    /// With the password typed, if it can be one. One try at a time.
+    fn join_typed(&mut self) -> bool {
+        let free = self.on_its_way().is_none();
+        let Some(k) = self.key_page.as_mut().filter(|_| free) else { return false };
+        let Some(key) = k.secret() else { return false };
+        k.wrong = None;
+        let net = k.net.clone();
+        self.join(net, Some(key));
+        true
+    }
+
+    fn click_network(&mut self, i: usize, hwnd: HWND) -> bool {
+        let Some(n) = self.state.as_ref().and_then(|st| st.networks.get(i)).cloned() else { return false };
+        if n.connected {
+            self.pending = Some(n.ssid);
+            self.act(ControlAction::WifiDisconnect);
+        } else if self.on_its_way().is_some() {
+            return false;
+        } else if n.lock.takes_password() && !n.saved {
+            self.ask_key(n, false, hwnd);
+        } else {
+            self.join(n, None);
+        }
+        true
+    }
+
+    /// A try to join is over.
+    fn joined(&mut self, net: &WifiNet, done: &Result<(), JoinError>, hwnd: HWND) {
+        if self.on_its_way() != Some(&net.ssid) {
+            return;
+        }
+        match (&mut self.joining, done.is_ok()) {
+            (Some(j), true) => j.done = Some(tick_ms()),
+            _ => self.joining = None,
+        }
+        let asking = self.key_page.as_ref().is_some_and(|k| k.net.ssid == net.ssid);
+        match done {
+            Ok(()) if asking => {
+                self.close_key();
+            }
+            Ok(()) => {}
+            Err(JoinError::Password) if asking => {
+                if let Some(k) = &mut self.key_page {
+                    // Marked, so that it can be typed anew, or only put right.
+                    k.wrong = Some(tick_ms());
+                    k.field.select_all();
+                }
+            }
+            // The saved one no longer opens it.
+            Err(JoinError::Password) if self.detail == Some(DetailKind::Wifi) && self.key_page.is_none() => self.ask_key(net.clone(), true, hwnd),
+            Err(JoinError::Password | JoinError::AskWindows) => {}
+            Err(JoinError::Said(e)) => self.not_joined = Some(e.clone()),
+        }
+        if self.detail == Some(DetailKind::Wifi) {
+            self.act(ControlAction::Rescan);
+        }
+    }
+
     fn close_detail(&mut self) -> bool {
+        // One page at a time: from joining or the password back to the list.
+        // A try that is on its way goes on; the list says so.
+        let joining = std::mem::replace(&mut self.join_shown, false) && self.joining.is_some();
+        if self.close_key() || joining {
+            self.not_joined = None;
+            return true;
+        }
         self.detail = None;
         self.pending = None;
         self.act(ControlAction::Detail(None));
@@ -970,10 +1148,6 @@ impl ControlsPanel {
     fn row_action(&mut self, a: &CtlAction) -> bool {
         let Some(st) = &mut self.state else { return false };
         let out = match a {
-            CtlAction::WifiRow(i) => st.networks.get(*i).map(|n| {
-                self.pending = Some(n.ssid.clone());
-                if n.connected { ControlAction::WifiDisconnect } else { ControlAction::WifiConnect(n.clone()) }
-            }),
             CtlAction::BtRow(i) => st.bt_devices.get(*i).filter(|d| d.audio).map(|d| {
                 self.pending = Some(d.address.clone());
                 ControlAction::BtConnect(d.address.clone(), !d.connected)
@@ -1025,8 +1199,16 @@ impl ControlsPanel {
         self.press_targets.push((back, CtlAction::Back));
         hits.push(HitRegion { rect: back, action: Action::Ctl(CtlAction::Back), drag: false });
         let t = TextStyle { size: 13.5, weight: 700, color: theme.text, ..TextStyle::default() };
-        p.text(detail_title(kind), RectF { x: head.x + 40.0, w: 200.0, ..head }, &t);
+        // "Connected" has been said for long enough.
+        if self.joining.as_ref().and_then(|j| j.done).is_some_and(|at| tick_ms().saturating_sub(at) >= JOINED_MS) {
+            self.joining = None;
+            self.join_shown = false;
+        }
+        let joining = self.joining.as_ref().filter(|_| self.join_shown && kind == DetailKind::Wifi);
+        let asking = joining.map(|j| &j.net).or(self.key_page.as_ref().map(|k| &k.net)).map(|n| n.ssid.as_str());
+        p.text(asking.unwrap_or(detail_title(kind)), RectF { x: head.x + 40.0, w: if asking.is_some() { head.w - 48.0 } else { 200.0 }, ..head }, &t);
         let radio = match kind {
+            _ if asking.is_some() => None,
             DetailKind::Wifi => Some((TileId::Wifi, st.wifi)),
             DetailKind::Bluetooth => Some((TileId::Bluetooth, st.bluetooth)),
             _ => None,
@@ -1043,7 +1225,14 @@ impl ControlsPanel {
         let lr = RectF { x: foot.x + 4.0, w: (p.text_width(link, &lt).ceil() + 4.0).min(foot.w * 0.6), ..foot };
         p.text(link, lr, &lt);
         hits.push(HitRegion { rect: lr, action: Action::Ctl(CtlAction::MoreSettings), drag: false });
-        if let Some(e) = &st.error {
+        let page = RectF { y: head.y + head.h, h: foot.y - head.y - head.h, ..area };
+        if let Some(j) = joining {
+            return draw_joining(p, page, j);
+        }
+        if let Some(k) = &self.key_page {
+            return draw_key_page(p, page, k, self.not_joined.as_deref(), hits);
+        }
+        if let Some(e) = self.not_joined.as_ref().or(st.error.as_ref()) {
             let et = TextStyle { size: 11.0, color: DANGER, align: Align::Right, ..TextStyle::default() };
             let x = lr.x + lr.w + 12.0;
             p.text(tr(e), RectF { x, w: foot.x + foot.w - 36.0 - x, ..foot }, &et);
@@ -1055,7 +1244,7 @@ impl ControlsPanel {
         }
 
         let list = RectF { y: head.y + head.h + 8.0, h: foot.y - head.y - head.h - 14.0, ..area };
-        let rows = detail_rows(kind, st, self.pending.as_deref());
+        let rows = detail_rows(kind, st, self.on_its_way().filter(|_| kind == DetailKind::Wifi).or(self.pending.as_deref()));
         if rows.is_empty() {
             let et = TextStyle { size: 12.5, color: theme.subtext, align: Align::Center, ellipsis: false, ..TextStyle::default() };
             let Some((label, _)) = detail_help(kind, st) else { return p.text(detail_empty(kind, st), list, &et) };
@@ -1276,6 +1465,88 @@ impl ControlsPanel {
         }
     }
     }
+
+/// The page while a network is joined: its sign, large, which fills as Windows
+/// gets nearer, and one line that says where it is.
+fn draw_joining(p: &mut Painter, r: RectF, j: &Joining) {
+    const RADII: [f32; 3] = [15.0, 27.0, 39.0];
+    const HALF: f32 = 0.74; // of an arc's width, in radians
+    let theme = p.theme.clone();
+    let now = tick_ms();
+    let moving = crate::ui::hover::animations_on();
+    let done = j.done.map(|at| now.saturating_sub(at));
+    let light = arcs(j.step, now.saturating_sub(j.stepped), done, moving);
+    let (cx, cy) = (r.x + r.w / 2.0, r.y + (r.h - 98.0).max(0.0) / 2.0 + 47.0);
+    p.circle(cx, cy, 4.5, theme.accent);
+    for (radius, k) in RADII.into_iter().zip(light) {
+        let pts: Vec<_> = (0..=24)
+            .map(|i| {
+                let a = -HALF + 2.0 * HALF * i as f32 / 24.0;
+                windows::Foundation::Numerics::Vector2 { x: cx + radius * a.sin(), y: cy - radius * a.cos() }
+            })
+            .collect();
+        p.stroke(&pts, 5.5, fade(theme.text, 0x1E));
+        if k > 0.0 {
+            p.stroke(&pts, 5.5, fade(theme.accent, (k * 255.0) as u8));
+        }
+    }
+    let text = match (done, j.step) {
+        (Some(_), _) => tr("Connected"),
+        (None, Step::Found) if j.net.lock.takes_password() => tr("Checking the password…"),
+        _ => tr("Connecting…"),
+    };
+    let st = TextStyle { size: 14.0, weight: 600, color: theme.text, align: Align::Center, ..TextStyle::default() };
+    p.text(text, RectF { x: r.x, y: cy + 14.0, w: r.w, h: 20.0 }, &st);
+    if done.is_none() && now.saturating_sub(j.since) >= SLOW_JOIN_MS {
+        let st = TextStyle { size: 11.5, color: theme.subtext, align: Align::Center, ..TextStyle::default() };
+        p.text(tr("This is taking longer than usual"), RectF { x: r.x, y: cy + 34.0, w: r.w, h: 17.0 }, &st);
+    }
+}
+
+/// The password page between its head and foot: the field with its eye, the
+/// button beside it, and a line below that says how it stands.
+fn draw_key_page(p: &mut Painter, r: RectF, k: &KeyPage, failed: Option<&str>, hits: &mut Vec<HitRegion>) {
+    const H: f32 = 34.0;
+    let aside = k.wrong.filter(|_| crate::ui::hover::animations_on()).map_or(0.0, |at| shake(tick_ms().saturating_sub(at)));
+    let theme = p.theme.clone();
+    let label = tr("Connect");
+    let w = button_w(p, label, r);
+    let y = r.y + ((r.h - H - 24.0) / 2.0).max(4.0).floor();
+    let bar = RectF { x: r.x + aside, y, h: H, w: r.w - w - 8.0 };
+    p.round_rect(bar, H / 2.0, fade(theme.text, 0x14));
+    let edge = if k.wrong.is_some() { DANGER } else { fade(theme.text, if k.field.active() { 0x40 } else { 0x1C }) };
+    p.round_rect_stroke(bar, H / 2.0, 1.0, edge);
+    p.icon(GLYPH_LOCK, RectF { x: bar.x + 8.0, w: 24.0, ..bar }, 12.5, theme.subtext);
+    let eye = RectF { x: bar.x + bar.w - 38.0, w: 34.0, ..bar };
+    let words = RectF { x: bar.x + 38.0, w: eye.x - bar.x - 44.0, ..bar };
+    if k.shown {
+        k.field.draw(p, words, tr("Password"), 13.0);
+    } else {
+        k.field.draw_hidden(p, words, tr("Password"), 13.0);
+    }
+    p.icon(if k.shown { GLYPH_HIDE } else { GLYPH_SHOW }, eye, 13.0, theme.subtext);
+    let ready = k.secret().is_some();
+    let b = RectF { x: r.x + r.w - w, w, ..bar };
+    p.round_rect(b, H / 2.0, if ready { theme.accent } else { fade(theme.text, 0x14) });
+    p.text(label, b, &button_style(if ready { ink_on(theme.accent) } else { theme.subtext }));
+
+    let (text, color) = if k.wrong.is_some() {
+        (tr("That password isn't right"), DANGER)
+    } else if let Some(e) = failed {
+        (tr(e), DANGER)
+    } else {
+        // Said only until there are enough.
+        (if ready { "" } else { tr("At least 8 characters") }, theme.subtext)
+    };
+    let st = TextStyle { size: 11.5, color, ..TextStyle::default() };
+    p.text(text, RectF { x: r.x + 14.0, y: bar.y + H + 6.0, w: r.w - 28.0, h: 18.0 }, &st);
+    let mut hit = |rect, a| hits.push(HitRegion { rect, action: Action::Ctl(a), drag: false });
+    hit(RectF { w: eye.x - bar.x, ..bar }, CtlAction::KeyField);
+    hit(eye, CtlAction::KeyShow);
+    if ready {
+        hit(b, CtlAction::KeyJoin);
+    }
+}
 
 /// An on/off switch like Windows' (accent pill with a dark knob when on).
 fn draw_switch(p: &mut Painter, r: RectF, on: bool) {
@@ -1752,6 +2023,10 @@ impl Panel for ControlsPanel {
         self.apps_scroll = 0.0;
         self.detail = None;
         self.pending = None;
+        self.close_key();
+        self.joining = None;
+        self.join_shown = false;
+        self.not_joined = None;
         self.vol_vis = None;
         self.bright_vis = None;
         self.pending_vol = None;
@@ -1808,7 +2083,7 @@ impl Panel for ControlsPanel {
         self.state = Some(st);
     }
 
-    fn on_action(&mut self, a: &Action, _ctx: &mut Ctx) -> bool {
+    fn on_action(&mut self, a: &Action, ctx: &mut Ctx) -> bool {
         let Action::Ctl(a) = a else { return false };
         match a {
             CtlAction::Slider(_) => false,
@@ -1846,6 +2121,9 @@ impl Panel for ControlsPanel {
                 let Some(st) = &mut self.state else { return false };
                 let Some(a) = flip(st, *id) else { return false };
                 self.tiles_dirty = true;
+                if *id == TileId::Wifi {
+                    self.close_key();
+                }
                 self.act(a);
                 true
             }
@@ -1876,7 +2154,21 @@ impl Panel for ControlsPanel {
                 }
                 false
             }
-            CtlAction::WifiRow(_) | CtlAction::BtRow(_) | CtlAction::AccessRow(_) | CtlAction::ProjectRow(_) | CtlAction::CastRow => {
+            CtlAction::WifiRow(i) => self.click_network(*i, ctx.hwnd),
+            CtlAction::KeyField => {
+                if let Some(k) = &mut self.key_page {
+                    k.field.focus(ctx.hwnd);
+                }
+                true
+            }
+            CtlAction::KeyShow => {
+                if let Some(k) = &mut self.key_page {
+                    k.shown = !k.shown;
+                }
+                true
+            }
+            CtlAction::KeyJoin => self.join_typed(),
+            CtlAction::BtRow(_) | CtlAction::AccessRow(_) | CtlAction::ProjectRow(_) | CtlAction::CastRow => {
                 self.row_action(a)
             }
             CtlAction::Page(i) => {
@@ -1903,7 +2195,12 @@ impl Panel for ControlsPanel {
         }
     }
 
-    fn on_press(&mut self, x: f32, y: f32, _ctx: &mut Ctx) -> bool {
+    fn on_press(&mut self, x: f32, y: f32, ctx: &mut Ctx) -> bool {
+        let busy = self.on_its_way().is_some();
+        self.in_field = self.key_page.as_mut().is_some_and(|k| !busy && k.field.press(x, y, ctx.hwnd));
+        if self.in_field {
+            return true;
+        }
         if let Some((r, a)) = self.press_targets.iter().rev().find(|(r, _)| r.contains(x, y)) {
             self.pressed = Some((*r, a.clone(), true));
             return true;
@@ -1912,12 +2209,18 @@ impl Panel for ControlsPanel {
     }
 
     fn on_press_move(&mut self, x: f32, y: f32) {
+        if let Some(k) = self.key_page.as_mut().filter(|_| self.in_field) {
+            return k.field.drag(x);
+        }
         if let Some((r, _, inside)) = &mut self.pressed {
             *inside = r.contains(x, y);
         }
     }
 
     fn on_press_end(&mut self, let_go: bool, ctx: &mut Ctx) -> bool {
+        if std::mem::take(&mut self.in_field) {
+            return true;
+        }
         let Some((_, action, inside)) = self.pressed.take() else { return false };
         if let_go && inside {
             let _ = self.on_action(&Action::Ctl(action), ctx);
@@ -1941,7 +2244,14 @@ impl Panel for ControlsPanel {
     fn tick_ms(&self) -> Option<u32> {
         // Left alone, a bar is looked at once more: to take Windows' word.
         let held = self.vol_held.touched.or(self.bright_held.touched).is_some();
-        if self.animating { Some(8) } else { held.then_some(HELD_LOOK_MS) }
+        if self.animating {
+            return Some(8);
+        }
+        let shaking = self.key_page.as_ref().and_then(|k| k.wrong).is_some_and(|at| tick_ms().saturating_sub(at) < SHAKE_MS + 40);
+        if (shaking || (self.joining.is_some() && self.join_shown)) && self.detail == Some(DetailKind::Wifi) {
+            return Some(if crate::ui::hover::animations_on() { 8 } else { HELD_LOOK_MS });
+        }
+        held.then_some(HELD_LOOK_MS)
     }
 
     fn set_scroll(&mut self, offset: f32) {
@@ -1958,6 +2268,9 @@ impl Panel for ControlsPanel {
 
     fn on_wheel(&mut self, delta: i32) -> bool {
         let step = delta as f32 / 120.0 * WHEEL_STEP;
+        if self.key_page.is_some() {
+            return false;
+        }
         if self.detail.is_some() {
             if crate::ui::hover::animations_on() {
                 self.glide_req = Some(crate::ui::glide::Request::Wheel(delta));
@@ -2028,8 +2341,50 @@ impl Panel for ControlsPanel {
         changed
     }
 
-    fn on_event(&mut self, e: &AppEvent, _ctx: &mut Ctx) -> bool {
+    fn on_key(&mut self, key: VIRTUAL_KEY, _ctx: &mut Ctx) -> bool {
+        let busy = self.on_its_way().is_some();
+        self.key_page.as_mut().is_some_and(|k| !busy && k.field.on_key(key))
+    }
+
+    fn on_char(&mut self, c: char, ctx: &mut Ctx) -> bool {
+        let busy = self.on_its_way().is_some();
+        let Some(k) = self.key_page.as_mut().filter(|k| k.field.active()) else { return false };
+        match c {
+            '\r' => return self.join_typed(),
+            '\u{1b}' => return self.close_detail(),
+            // What is on its way isn't changed under it.
+            _ if busy => return false,
+            // Ctrl+V: only what a password can have.
+            '\u{16}' => {
+                let text = crate::clipboard::watch::read_text(ctx.hwnd).unwrap_or_default();
+                text.trim_end_matches(['\r', '\n']).chars().filter(|c| !c.is_control()).for_each(|c| k.field.type_char(c));
+            }
+            c => k.field.type_char(c),
+        }
+        k.wrong = None;
+        self.not_joined = None;
+        true
+    }
+
+    fn holds_open(&self) -> bool {
+        self.key_page.as_ref().is_some_and(|k| k.field.has_keyboard())
+    }
+
+    fn on_event(&mut self, e: &AppEvent, ctx: &mut Ctx) -> bool {
         match e {
+            AppEvent::WifiStep { ssid, step } => {
+                let now = tick_ms();
+                match &mut self.joining {
+                    // Windows may try again from the start: the sign doesn't go back.
+                    Some(j) if j.net.ssid == *ssid && *step > j.step => (j.step, j.stepped) = (*step, now),
+                    _ => return false,
+                }
+                true
+            }
+            AppEvent::WifiJoined { net, done } => {
+                self.joined(net, done, ctx.hwnd);
+                true
+            }
             AppEvent::Controls(s) => {
                 if self.service.as_ref().is_some_and(|v| v.is_old(s)) {
                     return false;
@@ -2100,6 +2455,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::controls::wifi::Lock;
 
     #[test]
     fn a_bluetooth_list_windows_never_gives_offers_its_troubleshooter() {
@@ -2213,8 +2569,8 @@ mod tests {
         use super::super::wifi::WifiNet;
         let st = ControlsState {
             networks: vec![
-                WifiNet { ssid: "Home".into(), bars: 4, secure: true, connected: true },
-                WifiNet { ssid: "Cafe".into(), bars: 2, secure: false, connected: false },
+                WifiNet { ssid: "Home".into(), bars: 4, secure: true, connected: true, saved: true, lock: Lock::Wpa2(false) },
+                WifiNet { ssid: "Cafe".into(), bars: 2, secure: false, connected: false, saved: false, lock: Lock::Open },
             ],
             ..state()
         };
@@ -2223,7 +2579,7 @@ mod tests {
         assert_eq!(rows[0].sub.as_deref(), Some("Connected, secured"));
         assert!(rows[0].selected);
         assert_eq!(rows[1].control, RowControl::Button("Connect"));
-        assert_eq!(rows[1].sub.as_deref(), Some("Working on it…"));
+        assert_eq!(rows[1].sub.as_deref(), Some("Connecting…"));
         assert_eq!(rows[1].action, Some(CtlAction::WifiRow(1)));
     }
 
@@ -2388,6 +2744,111 @@ mod tests {
         assert!(picked(&hits, 6), "output 6 should be clickable after scrolling");
     }
 
+    fn wifi_page() -> ControlsPanel {
+        let net = |ssid: &str, connected, saved, lock: Lock| WifiNet { ssid: ssid.into(), bars: 3, secure: lock != Lock::Open, connected, saved, lock };
+        let two = Lock::Wpa2(false);
+        let networks = vec![net("Home", true, true, two), net("Attic", false, false, two), net("Garden", false, true, two), net("Cafe", false, false, Lock::Open), net("Work", false, false, Lock::Other)];
+        let mut c = ControlsPanel::new();
+        c.state = Some(ControlsState { networks, list_ready: true, ..state() });
+        c.detail = Some(DetailKind::Wifi);
+        c
+    }
+
+    #[test]
+    fn a_password_is_asked_for_only_where_windows_has_none() {
+        let hwnd = HWND::default();
+        for (i, asked) in [(1, true), (2, false), (3, false), (4, false)] {
+            let mut c = wifi_page();
+            assert!(c.click_network(i, hwnd));
+            assert_eq!((c.key_page.is_some(), c.joining.is_some()), (asked, !asked), "network {i}");
+            assert_eq!(c.click_network(3, hwnd), asked, "one try at a time");
+        }
+        let mut c = wifi_page();
+        assert!(c.click_network(0, hwnd));
+        assert!(c.key_page.is_none() && c.joining.is_none(), "it is left, not joined");
+    }
+
+    #[test]
+    fn a_wrong_password_stays_on_its_page_and_the_right_one_closes_it() {
+        let hwnd = HWND::default();
+        let mut c = wifi_page();
+        c.click_network(1, hwnd);
+        let net = c.key_page.as_ref().unwrap().net.clone();
+        c.key_page.as_mut().unwrap().field = Field::typed("short");
+        assert!(!c.join_typed(), "no network could have it");
+        c.key_page.as_mut().unwrap().field = Field::typed("long enough");
+        assert!(c.join_typed() && c.on_its_way() == Some("Attic"));
+        assert!(!c.join_typed(), "it is on its way already");
+        c.joined(&net, &Err(JoinError::Password), hwnd);
+        let k = c.key_page.as_ref().unwrap();
+        assert!(k.wrong.is_some() && k.field.all_selected() && c.joining.is_none(), "it can be put right, or typed over");
+        c.key_page.as_mut().unwrap().field = Field::typed("the right one");
+        assert!(c.join_typed());
+        c.joined(&net, &Ok(()), hwnd);
+        assert!(c.key_page.is_none() && c.not_joined.is_none() && c.detail.is_some());
+        assert!(c.on_its_way().is_none() && c.joining.as_ref().is_some_and(|j| j.done.is_some()), "said for a moment");
+    }
+
+    #[test]
+    fn the_sign_fills_as_windows_gets_nearer_and_never_empties() {
+        let lit = |a: [f32; 3]| a.map(|k| k >= 1.0);
+        assert_eq!(lit(arcs(Step::Calling, 0, None, true)), [false, false, false]);
+        assert_eq!(lit(arcs(Step::Found, 0, None, true)), [true, false, false]);
+        assert_eq!(lit(arcs(Step::LetIn, 0, None, true)), [true, true, false]);
+        assert_eq!(arcs(Step::Calling, 0, Some(5_000), true), [1.0; 3]);
+        assert_eq!(arcs(Step::Calling, 0, Some(0), false), [1.0; 3], "at once without animations");
+        // Only the next arc breathes, the ones after it wait.
+        let (a, b) = (arcs(Step::Found, 0, None, true), arcs(Step::Found, 550, None, true));
+        assert!(b[1] > a[1] + 0.3 && a[2] == 0.0 && b[2] == 0.0);
+        assert!(shake(SHAKE_MS) == 0.0 && (0..SHAKE_MS).all(|t| shake(t).abs() <= 6.0));
+    }
+
+    #[test]
+    fn back_while_joining_leads_to_the_list_and_the_try_goes_on() {
+        let mut c = wifi_page();
+        c.click_network(3, HWND::default());
+        assert!(c.join_shown);
+        assert!(c.close_detail() && c.detail.is_some() && !c.join_shown);
+        assert_eq!(c.on_its_way(), Some("Cafe"));
+    }
+
+    #[test]
+    fn a_saved_password_that_no_longer_fits_is_asked_for_again() {
+        let mut c = wifi_page();
+        c.click_network(2, HWND::default());
+        let net = c.state.as_ref().unwrap().networks[2].clone();
+        c.joined(&net, &Err(JoinError::Password), HWND::default());
+        assert!(c.key_page.as_ref().is_some_and(|k| k.wrong.is_some() && k.net.ssid == "Garden"));
+        // Back leads to the list first, then to the tiles.
+        assert!(c.close_detail() && c.detail.is_some() && c.key_page.is_none());
+        assert!(c.close_detail() && c.detail.is_none());
+    }
+
+    #[test]
+    #[ignore = "pictures to look at"]
+    fn picture_wifi_password() {
+        for (name, text, shown, wrong) in [("empty", "", false, false), ("typed", "correct horse battery", false, false), ("shown", "correct horse battery", true, false), ("wrong", "correct horse battery", false, true)] {
+            let mut c = wifi_page();
+            let net = c.state.as_ref().unwrap().networks[1].clone();
+            let mut field = Field::typed(text);
+            if wrong {
+                field.select_all();
+            }
+            c.key_page = Some(KeyPage { net, field, shown, wrong: wrong.then_some(1) });
+            crate::ui::painter::shot::tab_as(&format!("tab-wifi-{name}"), PanelId::Controls, |p, area, hits| c.draw(p, area, hits));
+        }
+        let now = tick_ms();
+        for (name, step, ago, done) in [("join-1", Step::Calling, 500, None), ("join-2", Step::Found, 400, None), ("join-3", Step::LetIn, 300, None), ("join-4", Step::LetIn, 900, Some(500)), ("join-slow", Step::Calling, 9_000, None)] {
+            let mut c = wifi_page();
+            let net = c.state.as_ref().unwrap().networks[1].clone();
+            c.joining = Some(Joining { net, since: now - ago, step, stepped: now - ago, done: done.map(|d| now - d) });
+            c.join_shown = true;
+            crate::ui::painter::shot::tab_as(&format!("tab-wifi-{name}"), PanelId::Controls, |p, area, hits| c.draw(p, area, hits));
+        }
+        let mut c = wifi_page();
+        crate::ui::painter::shot::tab_as("tab-wifi-list", PanelId::Controls, |p, area, hits| c.draw(p, area, hits));
+    }
+
     #[test]
     fn a_held_bar_takes_windows_word_only_once_it_is_left_alone() {
         let mut h = Held::default();
@@ -2436,7 +2897,7 @@ mod tests {
     fn detail_scrollbar_sits_in_outer_gutter_clear_of_row_buttons_and_footer_wheel_glides() {
         use super::super::wifi::WifiNet;
         let nets: Vec<WifiNet> = (0..6)
-            .map(|i| WifiNet { ssid: format!("Network {i}"), bars: 4, secure: true, connected: i == 0 })
+            .map(|i| WifiNet { ssid: format!("Network {i}"), bars: 4, secure: true, connected: i == 0, saved: i == 0, lock: Lock::Wpa2(false) })
             .collect();
         let mut c = ControlsPanel::new();
         c.state = Some(ControlsState { networks: nets, list_ready: true, ..state() });

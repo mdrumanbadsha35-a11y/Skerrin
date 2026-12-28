@@ -130,6 +130,10 @@ pub enum AppEvent {
     AppIcon { aumid: String, size: (u32, u32), pixels: Vec<u8> },
     /// Quick Controls state (only while that tab is open).
     Controls(crate::controls::service::ControlsState),
+    /// How far joining it has come.
+    WifiStep { ssid: String, step: crate::controls::wifi::Step },
+    /// A network chosen in Quick Controls let us in, or didn't.
+    WifiJoined { net: crate::controls::wifi::WifiNet, done: Result<(), crate::controls::wifi::JoinError> },
     /// A command picked from the dock's own menu (as from the tray icon's).
     Run(crate::window::tray::TrayCommand),
     /// The dock's battery was clicked: open the notch's Quick Controls.

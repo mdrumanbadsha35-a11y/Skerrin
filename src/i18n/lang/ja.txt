@@ -268,7 +268,6 @@ Narrator	ナレーター
 Nature	自然
 Nearby sharing	近距離共有
 Needs Office or LibreOffice (free)	Office または LibreOffice（無料）が必要です
-Needs a password: opening Windows' Wi-Fi list	パスワードが必要です：Windows の Wi-Fi 一覧を開きます
 Network and internet	ネットワークとインターネット
 New note	新しいメモ
 New notifications drop down from the island	新しい通知がアイランドから表示されます
@@ -822,3 +821,12 @@ Show the tour	ツアーを表示
 Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin は以前、予期せず終了しました。記録に個人的な内容は含まれません。
 Show the note	記録を表示
 Copy it and report	コピーして報告
+Needs more than a password: opening Windows' Wi-Fi list	パスワード以外の情報も必要です：Windows の Wi-Fi 一覧を開きます
+Password	パスワード
+That password isn't right	パスワードが正しくありません
+At least 8 characters	8 文字以上
+Wi-Fi without Windows' panel	Windows のパネルなしで Wi-Fi
+Type a network's password right on the island	パスワードをアイランドでそのまま入力できます
+Connecting…	接続しています…
+Checking the password…	パスワードを確認しています…
+This is taking longer than usual	いつもより時間がかかっています

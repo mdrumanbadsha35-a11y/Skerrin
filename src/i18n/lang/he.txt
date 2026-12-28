@@ -301,7 +301,6 @@ Narrator	קריין
 Nature	טבע
 Nearby sharing	שיתוף בקרבת מקום
 Needs Office or LibreOffice (free)	נדרש Office או LibreOffice (חינמי)
-Needs a password: opening Windows' Wi-Fi list	נדרשת סיסמה: פותח את רשימת ה-Wi-Fi של Windows
 Network and internet	רשת ואינטרנט
 Network on the dock	רשת בתחנת העגינה
 Network speed always shown	מהירות הרשת מוצגת תמיד
@@ -823,3 +822,12 @@ Show the tour	הצגת הסיור
 Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin נעצר פעם באופן לא צפוי. אין בהערה שום דבר אישי.
 Show the note	הצגת ההערה
 Copy it and report	העתקה ודיווח
+Needs more than a password: opening Windows' Wi-Fi list	נדרש יותר מסיסמה: פותח את רשימת ה-Wi-Fi של Windows
+Password	סיסמה
+That password isn't right	הסיסמה אינה נכונה
+At least 8 characters	לפחות 8 תווים
+Wi-Fi without Windows' panel	Wi-Fi בלי החלונית של Windows
+Type a network's password right on the island	מקלידים את סיסמת הרשת ישירות באי
+Connecting…	מתחבר…
+Checking the password…	בודק את הסיסמה…
+This is taking longer than usual	זה לוקח יותר זמן מהרגיל

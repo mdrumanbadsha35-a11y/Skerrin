@@ -3177,6 +3177,8 @@ impl App {
             | AppEvent::ClipboardLoaded(_)
             | AppEvent::Notif(_)
             | AppEvent::CalledYou(_)
+            | AppEvent::WifiStep { .. }
+            | AppEvent::WifiJoined { .. }
             | AppEvent::Controls(_) => self.route_to_panels(&e),
             AppEvent::NotificationAccess(ok) => {
                 self.reads_notifications = ok;

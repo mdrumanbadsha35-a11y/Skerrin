@@ -268,7 +268,6 @@ Narrator	讲述人
 Nature	自然
 Nearby sharing	就近共享
 Needs Office or LibreOffice (free)	需要 Office 或 LibreOffice（免费）
-Needs a password: opening Windows' Wi-Fi list	需要密码：正在打开 Windows 的 WLAN 列表
 Network and internet	网络和 Internet
 New note	新建笔记
 New notifications drop down from the island	新通知会从灵动岛下拉显示
@@ -822,3 +821,12 @@ Show the tour	显示导览
 Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin 曾意外停止过一次。记录中不含任何个人信息。
 Show the note	显示记录
 Copy it and report	复制并报告
+Needs more than a password: opening Windows' Wi-Fi list	仅有密码还不够：正在打开 Windows 的 WLAN 列表
+Password	密码
+That password isn't right	密码不正确
+At least 8 characters	至少 8 个字符
+Wi-Fi without Windows' panel	无需 Windows 面板即可连接 WLAN
+Type a network's password right on the island	直接在岛上输入网络密码
+Connecting…	正在连接…
+Checking the password…	正在验证密码…
+This is taking longer than usual	用时比平常更长

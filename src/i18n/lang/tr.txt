@@ -282,7 +282,6 @@ Narrator	Ekran Okuyucusu
 Nature	Doğa
 Nearby sharing	Yakındaki paylaşım
 Needs Office or LibreOffice (free)	Office veya LibreOffice (ücretsiz) gerekir
-Needs a password: opening Windows' Wi-Fi list	Parola gerekiyor: Windows Wi-Fi listesi açılıyor
 Network and internet	Ağ ve internet
 Network on the dock	Dock'ta ağ
 Never	Hiçbir zaman
@@ -822,3 +821,12 @@ Show the tour	Turu göster
 Skerrin once stopped unexpectedly. The note about it has nothing personal in it.	Skerrin bir kez beklenmedik şekilde durdu. Notta kişisel hiçbir şey yok.
 Show the note	Notu göster
 Copy it and report	Kopyala ve bildir
+Needs more than a password: opening Windows' Wi-Fi list	Paroladan fazlası gerekiyor: Windows Wi-Fi listesi açılıyor
+Password	Parola
+That password isn't right	Parola doğru değil
+At least 8 characters	En az 8 karakter
+Wi-Fi without Windows' panel	Windows paneli olmadan Wi-Fi
+Type a network's password right on the island	Ağın parolasını doğrudan adada yazın
+Connecting…	Bağlanıyor…
+Checking the password…	Parola denetleniyor…
+This is taking longer than usual	Bu her zamankinden uzun sürüyor

@@ -1,16 +1,87 @@
 //! The Wi-Fi network list shown inside the island, through Windows' native
-//! Wi-Fi API: scan, join a network Windows has a saved profile for, disconnect.
+//! Wi-Fi API: scan, join (with a password typed in the island for a network
+//! Windows doesn't know yet), disconnect. Windows keeps the password, we don't.
 //! The first list may wait for the user: Windows asks them for permission.
 
 use crate::i18n::trf;
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
 use windows::Win32::NetworkManagement::WiFi::{
-    DOT11_BSS_TYPE, WLAN_AVAILABLE_NETWORK, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST,
+    DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_OWE, DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA_PSK, DOT11_AUTH_ALGO_WPA3_SAE,
+    DOT11_BSS_TYPE, DOT11_CIPHER_ALGO_TKIP, DOT11_SSID, L2_NOTIFICATION_DATA, WLAN_AVAILABLE_NETWORK, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_NOTIFICATION_DATA, WLAN_MSM_NOTIFICATION_DATA, WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE,
+    WLAN_REASON_CODE_MSMSEC_BASE, WLAN_REASON_CODE_MSMSEC_MAX, WlanDeleteProfile, WlanGetProfile, WlanRegisterNotification, WlanSetProfile,
     WLAN_CONNECTION_ATTRIBUTES, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST, WLAN_INTERFACE_STATE, WLAN_INTF_OPCODE, WlanCloseHandle,
     WlanConnect, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanQueryInterface, WlanScan,
     wlan_connection_mode_profile, wlan_interface_state_connected, wlan_intf_opcode_current_connection, wlan_intf_opcode_interface_state,
+    wlan_notification_msm_associated, wlan_notification_msm_connected, wlan_notification_acm_connection_attempt_fail, wlan_notification_acm_connection_complete,
 };
-use windows::core::{GUID, PCWSTR};
+use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
+
+use std::ffi::c_void;
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
+
+/// What a network asks of who joins it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lock {
+    #[default]
+    Open,
+    /// Open, but encrypted (OWE).
+    Enhanced,
+    /// A password, by age: WPA (true: its old cipher), WPA2, WPA3.
+    Wpa(bool),
+    Wpa2(bool),
+    Wpa3,
+    /// A name and password, a certificate, an old WEP key: Windows asks.
+    Other,
+}
+
+impl Lock {
+    pub fn takes_password(self) -> bool {
+        matches!(self, Lock::Wpa(_) | Lock::Wpa2(_) | Lock::Wpa3)
+    }
+}
+
+/// A typed password. It never shows in what is logged.
+#[derive(Clone, PartialEq)]
+pub struct Secret(String);
+
+impl Secret {
+    /// None when no network could have it: 8 to 63 plain characters, or a key
+    /// of 64 hexadecimal digits.
+    pub fn new(text: &str, lock: Lock) -> Option<Secret> {
+        let words = (8..=63).contains(&text.len()) && text.bytes().all(|b| (0x20..0x7F).contains(&b));
+        let key = lock != Lock::Wpa3 && text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit());
+        (words || key).then(|| Secret(text.into()))
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("(hidden)")
+    }
+}
+
+/// How far a try to join has come, by Windows' own word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Step {
+    /// Looking for it.
+    #[default]
+    Calling,
+    /// It has answered; who we are is looked at now.
+    Found,
+    /// It lets us in.
+    LetIn,
+}
+
+/// Why a network wasn't joined.
+#[derive(Clone, Debug, PartialEq)]
+pub enum JoinError {
+    /// It isn't the right password, or the saved one no longer is.
+    Password,
+    /// It asks for more than a password.
+    AskWindows,
+    Said(String),
+}
 
 /// One row. A secured and an open network with the same name are two rows,
 /// so a look-alike open network can't stand in for a secured one.
@@ -21,6 +92,9 @@ pub struct WifiNet {
     pub bars: u8,
     pub secure: bool,
     pub connected: bool,
+    /// Windows has what it takes to join it.
+    pub saved: bool,
+    pub lock: Lock,
 }
 
 /// Hidden networks dropped, one row per name and security (connected, else
@@ -29,8 +103,14 @@ pub fn tidy_networks(nets: Vec<WifiNet>) -> Vec<WifiNet> {
     let mut out: Vec<WifiNet> = Vec::new();
     for n in nets.into_iter().filter(|n| !n.ssid.is_empty()) {
         match out.iter_mut().find(|o| o.ssid == n.ssid && o.secure == n.secure) {
-            Some(o) if (n.connected, n.bars) > (o.connected, o.bars) => *o = n,
-            Some(_) => {}
+            Some(o) => {
+                // Windows names one it knows twice: as saved, and as seen.
+                let saved = o.saved || n.saved;
+                if (n.connected, n.bars) > (o.connected, o.bars) {
+                    *o = n;
+                }
+                o.saved = saved;
+            }
             None => out.push(n),
         }
     }
@@ -55,8 +135,8 @@ pub fn ssid_text(len: u32, raw: &[u8; 32]) -> String {
     String::from_utf8_lossy(&raw[..n]).into_owned()
 }
 
-/// The error `connect` gives when Windows has no saved password for it.
-pub const NEEDS_PASSWORD: &str = k!("Needs a password: opening Windows' Wi-Fi list");
+/// Such a network is joined in Windows' own list.
+pub const ASKS_WINDOWS: &str = k!("Needs more than a password: opening Windows' Wi-Fi list");
 /// Windows hides nearby networks from apps while location is off.
 pub const LOCATION_OFF: &str = k!("Turn on location for desktop apps to see networks");
 
@@ -68,7 +148,132 @@ struct Seen {
     /// The saved profile's name, null-terminated.
     profile: Option<Vec<u16>>,
     bss: DOT11_BSS_TYPE,
+    /// Its name as it is sent, which need not be text.
+    raw: Vec<u8>,
 }
+
+fn lock_of(n: &WLAN_AVAILABLE_NETWORK) -> Lock {
+    let old = n.dot11DefaultCipherAlgorithm == DOT11_CIPHER_ALGO_TKIP;
+    match n.dot11DefaultAuthAlgorithm {
+        DOT11_AUTH_ALGO_OWE => Lock::Enhanced,
+        DOT11_AUTH_ALGO_80211_OPEN if !n.bSecurityEnabled.as_bool() => Lock::Open,
+        DOT11_AUTH_ALGO_WPA_PSK => Lock::Wpa(old),
+        DOT11_AUTH_ALGO_RSNA_PSK => Lock::Wpa2(old),
+        DOT11_AUTH_ALGO_WPA3_SAE => Lock::Wpa3,
+        _ => Lock::Other,
+    }
+}
+
+/// `text` within XML. What XML can't have at all is left out.
+fn xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// What Windows is to remember of a network: joined again by itself, as when
+/// "Connect automatically" is on in its own list. None for one only Windows can ask for.
+fn profile_of(name: &str, raw: &[u8], lock: Lock, key: Option<&Secret>) -> Option<String> {
+    let cipher = |old: bool| if old { "TKIP" } else { "AES" };
+    let (auth, cipher) = match lock {
+        Lock::Open => ("open", "none"),
+        Lock::Enhanced => ("OWE", "AES"),
+        Lock::Wpa(old) => ("WPAPSK", cipher(old)),
+        Lock::Wpa2(old) => ("WPA2PSK", cipher(old)),
+        Lock::Wpa3 => ("WPA3SAE", "AES"),
+        Lock::Other => return None,
+    };
+    let shared = match (lock.takes_password(), key) {
+        (false, _) => String::new(),
+        (true, None) => return None,
+        (true, Some(Secret(k))) => {
+            let kind = if k.len() == 64 { "networkKey" } else { "passPhrase" };
+            format!("<sharedKey><keyType>{kind}</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", xml(k))
+        }
+    };
+    let hex: String = raw.iter().map(|b| format!("{b:02X}")).collect();
+    Some(format!(
+        "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{}</name>\
+         <SSIDConfig><SSID><hex>{hex}</hex></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode>\
+         <MSM><security><authEncryption><authentication>{auth}</authentication><encryption>{cipher}</encryption><useOneX>false</useOneX>\
+         </authEncryption>{shared}</security></MSM></WLANProfile>",
+        xml(name)
+    ))
+}
+
+/// How a try to join went: Windows' reason, 0 for joined.
+struct Told {
+    raw: Vec<u8>,
+    /// Only a step on the way.
+    step: Option<Step>,
+    over: bool,
+    reason: u32,
+}
+
+/// Windows tells of a connection here, on a thread of its own.
+unsafe extern "system" fn on_told(data: *mut L2_NOTIFICATION_DATA, to: *mut c_void) {
+    // SAFETY: Windows' data is valid for the call, and `to` until `Listener` ends.
+    let (Some(d), Some(tx)) = (unsafe { data.as_ref() }, unsafe { to.cast::<Sender<Told>>().as_ref() }) else { return };
+    let name = |s: &DOT11_SSID| s.ucSSID[..(s.uSSIDLength as usize).min(s.ucSSID.len())].to_vec();
+    if d.NotificationSource == WLAN_NOTIFICATION_SOURCE_MSM {
+        let step = match d.NotificationCode {
+            n if n == wlan_notification_msm_associated.0 as u32 => Step::Found,
+            n if n == wlan_notification_msm_connected.0 as u32 => Step::LetIn,
+            _ => return,
+        };
+        if !d.pData.is_null() && d.dwDataSize as usize >= size_of::<WLAN_MSM_NOTIFICATION_DATA>() {
+            let m = unsafe { &*d.pData.cast::<WLAN_MSM_NOTIFICATION_DATA>() };
+            let _ = tx.send(Told { raw: name(&m.dot11Ssid), step: Some(step), over: false, reason: 0 });
+        }
+        return;
+    }
+    let over = d.NotificationCode == wlan_notification_acm_connection_complete.0 as u32;
+    let failed = d.NotificationCode == wlan_notification_acm_connection_attempt_fail.0 as u32;
+    if d.NotificationSource != WLAN_NOTIFICATION_SOURCE_ACM || !(over || failed) || d.pData.is_null() || (d.dwDataSize as usize) < size_of::<WLAN_CONNECTION_NOTIFICATION_DATA>() {
+        return;
+    }
+    let c = unsafe { &*d.pData.cast::<WLAN_CONNECTION_NOTIFICATION_DATA>() };
+    let _ = tx.send(Told { raw: name(&c.dot11Ssid), step: None, over, reason: c.wlanReasonCode });
+}
+
+/// Hears of connections as long as it is there.
+struct Listener<'a> {
+    wifi: &'a Wifi,
+    to: *mut Sender<Told>,
+}
+
+impl Drop for Listener<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            // Comes back only when no call is on its way any more.
+            WlanRegisterNotification(self.wifi.handle, WLAN_NOTIFICATION_SOURCE_NONE, true, None, None, None, None);
+            drop(Box::from_raw(self.to));
+        }
+    }
+}
+
+/// What a reason to fail means. Windows' "security" reasons come from the
+/// exchange of keys, which only goes wrong with another password.
+fn why(reason: u32, lock: Lock, name: &str) -> JoinError {
+    if lock.takes_password() && (WLAN_REASON_CODE_MSMSEC_BASE..=WLAN_REASON_CODE_MSMSEC_MAX).contains(&reason) {
+        JoinError::Password
+    } else {
+        JoinError::Said(trf("Windows couldn't join {}", &[&name]))
+    }
+}
+
+/// So long a network may take to let somebody in.
+const JOIN_MS: u64 = 20_000;
 
 fn seen_from(n: &WLAN_AVAILABLE_NETWORK) -> Seen {
     let name = &n.strProfileName;
@@ -84,9 +289,12 @@ fn seen_from(n: &WLAN_AVAILABLE_NETWORK) -> Seen {
             bars: bars_of(n.wlanSignalQuality),
             secure: n.bSecurityEnabled.as_bool(),
             connected: n.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED != 0,
+            saved: profile.is_some(),
+            lock: lock_of(n),
         },
         profile,
         bss: n.dot11BssType,
+        raw: n.dot11Ssid.ucSSID[..(n.dot11Ssid.uSSIDLength as usize).min(32)].to_vec(),
     }
 }
 
@@ -153,30 +361,111 @@ impl Wifi {
         Ok(tidy_networks(self.seen()?.into_iter().map(|s| s.net).collect()))
     }
 
-    /// Joins the row's network through its saved profile only. The profile
-    /// carries the network's security, so Windows won't join a look-alike
-    /// with the same name. Without one the caller opens Windows' own list.
-    pub fn connect(&self, want: &WifiNet) -> Result<(), String> {
-        let seen = self.seen()?;
-        let mut same = seen.iter().filter(|s| s.net.ssid == want.ssid && s.net.secure == want.secure).peekable();
-        if same.peek().is_none() {
-            return Err(trf("{} is out of range", &[&want.ssid]));
-        }
-        let Some((s, profile)) = same.find_map(|s| s.profile.as_ref().map(|p| (s, p))) else {
-            return Err(NEEDS_PASSWORD.into());
+    /// Joins the row's network and waits until it is in (seconds: on a thread of
+    /// its own). With what Windows has saved, else with `key`. A saved profile
+    /// carries the network's security, so Windows won't join a look-alike with
+    /// the same name. What was saved for a try that failed goes again.
+    pub fn join(&self, want: &WifiNet, key: Option<&Secret>, on_step: &dyn Fn(Step)) -> Result<(), JoinError> {
+        let seen = self.seen().map_err(JoinError::Said)?;
+        let same: Vec<&Seen> = seen.iter().filter(|s| s.net.ssid == want.ssid && s.net.secure == want.secure).collect();
+        let Some(first) = same.first() else {
+            return Err(JoinError::Said(trf("{} is out of range", &[&want.ssid])));
         };
+        let known = same.iter().find_map(|s| s.profile.as_ref().map(|p| (*s, p)));
+        if let (Some((s, profile)), None) = (known, key) {
+            return self.connect(s, PCWSTR(profile.as_ptr()), on_step);
+        }
+        let (s, name) = match known {
+            Some((s, p)) => (s, String::from_utf16_lossy(&p[..p.len() - 1])),
+            None => (*first, first.net.ssid.clone()),
+        };
+        if s.net.lock.takes_password() && key.is_none() {
+            return Err(JoinError::Password);
+        }
+        let new = profile_of(&name, &s.raw, s.net.lock, key).ok_or(JoinError::AskWindows)?;
+        let name = HSTRING::from(name);
+        let before = self.saved(&name);
+        self.save(&new).map_err(|()| why(0, s.net.lock, &want.ssid))?;
+        let done = self.connect(s, PCWSTR(name.as_ptr()), on_step);
+        if done.is_err() {
+            match before {
+                Some(old) => {
+                    let _ = self.save(&old);
+                }
+                None => unsafe {
+                    WlanDeleteProfile(self.handle, &self.iface, &name, None);
+                },
+            }
+        }
+        done
+    }
+
+    /// A saved profile as Windows gives it, its password sealed.
+    fn saved(&self, name: &HSTRING) -> Option<String> {
+        let mut text = PWSTR::null();
+        let r = unsafe { WlanGetProfile(self.handle, &self.iface, name, None, &mut text, None, None) };
+        if r != 0 || text.is_null() {
+            return None;
+        }
+        let out = unsafe { text.to_string() }.ok();
+        unsafe { WlanFreeMemory(text.0.cast()) };
+        out
+    }
+
+    fn save(&self, profile: &str) -> Result<(), ()> {
+        let mut reason = 0;
+        match unsafe { WlanSetProfile(self.handle, &self.iface, 0, &HSTRING::from(profile), PCWSTR::null(), true, None, &mut reason) } {
+            0 => Ok(()),
+            // The numbers only: the profile has the password.
+            r => {
+                crate::log::debug(&format!("wifi: a profile wasn't taken: {r}, {reason:#x}"));
+                Err(())
+            }
+        }
+    }
+
+    /// Connects through a saved profile, and waits for Windows' word on it.
+    fn connect(&self, s: &Seen, profile: PCWSTR, on_step: &dyn Fn(Step)) -> Result<(), JoinError> {
+        let (tx, told) = channel();
+        let ears = Listener { wifi: self, to: Box::into_raw(Box::new(tx)) };
+        let couldnt = || why(0, s.net.lock, &s.net.ssid);
+        if unsafe { WlanRegisterNotification(self.handle, WLAN_NOTIFICATION_SOURCE_ACM | WLAN_NOTIFICATION_SOURCE_MSM, true, Some(on_told), Some(ears.to.cast_const().cast()), None, None) } != 0 {
+            return Err(couldnt());
+        }
         let params = WLAN_CONNECTION_PARAMETERS {
             wlanConnectionMode: wlan_connection_mode_profile,
-            strProfile: PCWSTR(profile.as_ptr()),
+            strProfile: profile,
             pDot11Ssid: std::ptr::null_mut(),
             pDesiredBssidList: std::ptr::null_mut(),
             dot11BssType: s.bss,
             dwFlags: 0,
         };
-        match unsafe { WlanConnect(self.handle, &self.iface, &params, None) } {
-            0 => Ok(()),
-            _ => Err(trf("Windows couldn't join {}", &[&want.ssid])),
+        if unsafe { WlanConnect(self.handle, &self.iface, &params, None) } != 0 {
+            return Err(couldnt());
         }
+        let until = Instant::now() + Duration::from_millis(JOIN_MS);
+        let mut reason = 0;
+        // Windows tries more than once and tells of each; "complete" is the end.
+        while let Ok(t) = told.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            if t.raw != s.raw {
+                continue;
+            }
+            if let Some(step) = t.step {
+                on_step(step);
+                continue;
+            }
+            if t.over && t.reason == 0 {
+                return Ok(());
+            }
+            if t.reason != 0 {
+                reason = t.reason;
+            }
+            if t.over {
+                break;
+            }
+        }
+        crate::log::debug(&format!("wifi: not joined: {reason:#x}"));
+        Err(why(reason, s.net.lock, &s.net.ssid))
     }
 
     pub fn disconnect(&self) {
@@ -218,7 +507,7 @@ mod tests {
     use super::*;
 
     fn net(ssid: &str, bars: u8, connected: bool) -> WifiNet {
-        WifiNet { ssid: ssid.into(), bars, secure: true, connected }
+        WifiNet { ssid: ssid.into(), bars, secure: true, connected, saved: false, lock: Lock::Wpa2(false) }
     }
 
     #[test]
@@ -249,6 +538,65 @@ mod tests {
             net("Attic", 4, false),
         ]);
         assert_eq!(got, [net("Home", 1, true), net("Attic", 4, false), net("Cafe", 4, false)]);
+    }
+
+    #[test]
+    fn a_network_listed_twice_is_saved_if_one_of_them_is() {
+        let got = tidy_networks(vec![WifiNet { saved: true, ..net("Home", 1, false) }, net("Home", 3, false)]);
+        assert_eq!(got, [WifiNet { saved: true, ..net("Home", 3, false) }]);
+    }
+
+    #[test]
+    fn only_what_can_be_a_password_is_one_and_it_never_shows() {
+        let two = Lock::Wpa2(false);
+        assert!(Secret::new("1234567", two).is_none());
+        assert!(Secret::new(&"x".repeat(64), two).is_none());
+        assert!(Secret::new("gr\u{fc}ne wiese", two).is_none());
+        assert!(Secret::new(&"0aF9".repeat(16), two).is_some());
+        assert!(Secret::new(&"0aF9".repeat(16), Lock::Wpa3).is_none());
+        let s = Secret::new("correct horse", two).unwrap();
+        assert_eq!(format!("{s:?}"), "(hidden)");
+    }
+
+    #[test]
+    fn a_name_or_password_cant_break_out_of_the_profile() {
+        let key = Secret::new("a<b>&\"'cd</keyMaterial>", Lock::Wpa2(false)).unwrap();
+        let p = profile_of("Tom & <Jerry>", b"Tom", Lock::Wpa2(false), Some(&key)).unwrap();
+        assert!(p.contains("<name>Tom &amp; &lt;Jerry&gt;</name>") && p.contains("<hex>546F6D</hex>"), "{p}");
+        assert!(p.contains("<keyMaterial>a&lt;b&gt;&amp;&quot;&apos;cd&lt;/keyMaterial&gt;</keyMaterial>"), "{p}");
+        assert!(p.contains("WPA2PSK") && p.contains("AES"));
+        let open = profile_of("Cafe", b"Cafe", Lock::Open, None).unwrap();
+        assert!(open.contains("<authentication>open</authentication><encryption>none") && !open.contains("sharedKey"));
+        assert!(profile_of("Home", b"Home", Lock::Wpa3, None).is_none(), "never without its password");
+        assert!(profile_of("Work", b"Work", Lock::Other, Some(&key)).is_none());
+    }
+
+    #[test]
+    fn a_failed_exchange_of_keys_means_the_password() {
+        assert_eq!(why(0x48014, Lock::Wpa2(false), "Home"), JoinError::Password);
+        assert_eq!(why(0x48014, Lock::Wpa3, "Home"), JoinError::Password);
+        assert!(matches!(why(0x38002, Lock::Wpa2(false), "Home"), JoinError::Said(_)));
+        assert!(matches!(why(0x48014, Lock::Open, "Cafe"), JoinError::Said(_)));
+    }
+
+    /// Windows takes our profiles and gives them back, for a network that isn't
+    /// there. Nothing is joined, and they are gone afterwards.
+    #[test]
+    #[ignore = "saves a made-up network in Windows for a moment"]
+    fn live_windows_takes_our_profiles() {
+        let w = Wifi::open().expect("no Wi-Fi adapter");
+        for (n, lock) in [Lock::Open, Lock::Enhanced, Lock::Wpa(true), Lock::Wpa2(false), Lock::Wpa3].into_iter().enumerate() {
+            let name = format!("Skerrin test {n} & <no network>");
+            let key = Secret::new("not a real one", lock);
+            let id = HSTRING::from(&name);
+            assert!(w.saved(&id).is_none());
+            let took = w.save(&profile_of(&name, name.as_bytes(), lock, key.as_ref()).unwrap());
+            let back = w.saved(&id);
+            let again = back.as_ref().map(|b| w.save(b));
+            let gone = unsafe { WlanDeleteProfile(w.handle, &w.iface, &id, None) };
+            println!("{lock:?}: taken {took:?}, in plain words {}, put back {again:?}, removed {gone}", back.is_some_and(|b| b.contains("not a real one")));
+            assert!(w.saved(&id).is_none());
+        }
     }
 
     #[test]

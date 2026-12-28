@@ -16,7 +16,7 @@ use super::radios::{Kind, Radios};
 use super::access::{self, AccessItem, AccessState};
 use super::bluetooth::{self, BtDevice};
 use super::project::{self, ProjectMode};
-use super::wifi::{LOCATION_OFF, NEEDS_PASSWORD, Wifi, WifiNet};
+use super::wifi::{ASKS_WINDOWS, JoinError, LOCATION_OFF, Secret, Wifi, WifiNet};
 use super::system::BatteryNote;
 use super::{network, nightlight, radios, system};
 use crate::taskbar::startmenu::PowerAction;
@@ -55,7 +55,8 @@ pub enum ControlAction {
     /// The Wi-Fi or Bluetooth list opened (it's kept fresh) or closed.
     Detail(Option<DetailKind>),
     Rescan,
-    WifiConnect(WifiNet),
+    /// With the password typed for it, if there is one.
+    WifiConnect(WifiNet, Option<Secret>),
     WifiDisconnect,
     /// Connect (true) or disconnect a paired headphone/speaker by address.
     BtConnect(String, bool),
@@ -196,6 +197,7 @@ impl Service {
 }
 
 struct Devices {
+    tx: EventSender,
     audio: Option<Audio>,
     display: Display,
     radios: Radios,
@@ -383,6 +385,7 @@ impl List {
 /// Runs until the panel drops its `Service` (the channel disconnects).
 fn run(tx: &EventSender, rx: &Receiver<ControlAction>) {
     let mut d = Devices {
+        tx: tx.clone(),
         audio: Audio::new().ok(),
         display: Display::new(),
         radios: Radios::new(),
@@ -511,13 +514,25 @@ fn apply(d: &mut Devices, a: &ControlAction) -> Result<(), String> {
             d.refresh_list(true);
             Ok(())
         }
-        ControlAction::WifiConnect(net) => {
-            let r = d.wifi().ok_or_else(|| k!("No Wi-Fi adapter").to_string())?.connect(net);
-            if matches!(&r, Err(e) if e == NEEDS_PASSWORD) {
-                system::open("ms-availablenetworks:");
-            }
-            d.refresh_list(false);
-            r
+        ControlAction::WifiConnect(net, key) => {
+            let (net, key, tx) = (net.clone(), key.clone(), d.tx.clone());
+            // Seconds go by until a network lets one in: the switches don't wait.
+            crate::net::spawn("controls-join", move || {
+                // A connection to Windows of its own: what is heard on it is only ours.
+                let done = match Wifi::open() {
+                    Some(w) => w.join(&net, key.as_ref(), &|step| tx.send(AppEvent::WifiStep { ssid: net.ssid.clone(), step })),
+                    None => Err(JoinError::Said(k!("No Wi-Fi adapter").into())),
+                };
+                let done = done.map_err(|e| match e {
+                    JoinError::AskWindows => {
+                        system::open("ms-availablenetworks:");
+                        JoinError::Said(ASKS_WINDOWS.into())
+                    }
+                    e => e,
+                });
+                tx.send(AppEvent::WifiJoined { net, done });
+            });
+            Ok(())
         }
         ControlAction::WifiDisconnect => {
             if let Some(w) = d.wifi() {
