@@ -1,6 +1,6 @@
 # Privacy
 
-Last changed: 9 December 2026. This is for Skerrin from the Microsoft Store
+Last changed: 31 December 2026. This is for Skerrin from the Microsoft Store
 and from GitHub.
 
 **In short:** Skerrin has no account, no advertising and no tracking. Its

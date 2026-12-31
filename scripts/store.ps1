@@ -5,7 +5,7 @@
 #
 # To try it on this PC (Windows' developer mode must be on; quit Skerrin first):
 #   Add-AppxPackage -Register dist\store\AppxManifest.xml
-#   Get-AppxPackage Skerrin | Remove-AppxPackage
+#   Get-AppxPackage MdRumanBadsha.Skerrin | Remove-AppxPackage
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 # The owner's Rust; elsewhere the usual one is used.
@@ -29,7 +29,14 @@ Push-Location $root
 try {
     # A folder of its own, so that this copy never ends up in a release.
     Step 'Tests' { cargo test --quiet --features store --target-dir target\store }
-    Step 'Build' { cargo build --release --features store --target-dir target\store }
+    # As in release.ps1: without the builder's folders, and with them the user name, in the program.
+    $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+    $rustup = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+    $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static', "--remap-path-prefix=$cargo=cargo", "--remap-path-prefix=$rustup=rustup",
+        "--remap-path-prefix=$root=skerrin") -join [char]0x1f
+    try { Step 'Build' { cargo build --release --features store --target-dir target\store } } finally { Remove-Item Env:CARGO_ENCODED_RUSTFLAGS }
+    $inside = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$root\target\store\release\skerrin.exe"))
+    if ($inside.IndexOf("\Users\$env:USERNAME\", [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw 'The program names your user folder' }
 
     $layout = Join-Path $root 'dist\store'
     New-Item -ItemType Directory -Force "$layout\Assets" | Out-Null

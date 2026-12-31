@@ -21,7 +21,7 @@ OUT = os.path.join(ROOT, "docs", "pictures")
 TINT = (0x1C, 0x1C, 0x1E, 0x80)  # the glass theme
 S = 2  # pixels to a DIP
 TABS = ["ai", "calendar", "clipboard", "controls", "music", "notes", "notifications", "screentime", "search", "shelf", "taskmgr", "todo", "tools", "wallpapers", "widgets"]
-STORE = ["music", "search", "controls", "calendar", "clipboard", "widgets", "tools", "screentime"]
+STORE = ["music", "search", "start", "controls", "calendar", "clipboard", "notifications", "widgets", "tools", "screentime"]
 
 
 def wallpaper(w, h):
@@ -115,19 +115,29 @@ def bottom(img, d):
 
 def store():
     """Whole screens: the Store wants at least 1366 x 768. The dock is off at
-    first, so it is only in the first one."""
+    first, so it is only in the first one and with its Start menu."""
     out = os.path.join(ROOT, "dist", "store-pictures")
     os.makedirs(out, exist_ok=True)
     back = wallpaper(960 * S, 540 * S)
+    for old in glob.glob(os.path.join(out, "*.png")):
+        os.remove(old)
     with tempfile.TemporaryDirectory() as d:
-        draw(d, "picture_")
+        draw(d, "picture_", "film_search", "film_start")
         made = Drawn(d)
         for i, name in enumerate(STORE, 1):
-            img = back.copy()
-            island(img, made["tab-" + name])
-            if i == 1:
+            if name == "start":  # higher than the others: it needs the room
+                img = wallpaper(1120 * S, 630 * S)
                 bottom(img, made["dock"])
-            img.save(os.path.join(out, f"{i}-{name}.png"), optimize=True)
+                for of, x in [("film-start-000", 60), ("film-start-find-003", 580)]:
+                    d = made[of]
+                    put(img, d, floating(d.width, d.height, 16 * S), (x * S, img.height - d.height - 66 * S))
+                img = img.resize(back.size, Image.LANCZOS)
+            else:
+                img = back.copy()
+                island(img, made["film-search-003" if name == "search" else "tab-" + name])
+                if i == 1:
+                    bottom(img, made["dock"])
+            img.save(os.path.join(out, f"{i:02}-{name}.png"), optimize=True)
 
 
 def main():

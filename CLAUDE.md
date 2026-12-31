@@ -405,9 +405,11 @@ signed Microsoft's agreement. A version left out is no harm: the app updates its
 
 ## The Microsoft Store's copy
 
-Skerrin isn't in the Store yet: it needs an entry of its own in Partner Center,
-whose identity goes into `package\store\AppxManifest.xml`. After that a new
+Skerrin's name is reserved in Partner Center since 2026-12-31, and its identity is in
+`package\store\AppxManifest.xml`; it hasn't been sent in for review yet. A new
 version is a GitHub release and one upload there, which only the owner can do.
+The owner wants every feature in this copy too: what a rule may be against is told
+openly in the notes for the reviewers (`listing.md`), and only the owner takes something out.
 
 `cargo --features store`, built and packed by `scripts\store.ps1` into
 `dist\Skerrin-Store-<version>.msix`. It is unsigned: the Store signs it. What

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The Microsoft Store's package. Its identity is made up until Partner Center
-     gives Skerrin its own (Name, Publisher and PublisherDisplayName); scripts\store.ps1 puts the version in. -->
+<!-- The Microsoft Store's package. Name, Publisher and PublisherDisplayName are the ones
+     Partner Center gave Skerrin (Product identity): the Store takes no others. scripts\store.ps1 puts the version in. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
@@ -8,10 +8,10 @@
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap uap3 desktop rescap">
-  <Identity Name="Skerrin" Publisher="CN=Skerrin Dev" Version="0.0.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="MdRumanBadsha.Skerrin" Publisher="CN=F011F408-F4F4-4FC0-B6EC-CF9968E1415F" Version="0.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Skerrin</DisplayName>
-    <PublisherDisplayName>mdrumanbadsha35-a11y</PublisherDisplayName>
+    <PublisherDisplayName>Md Ruman Badsha</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
