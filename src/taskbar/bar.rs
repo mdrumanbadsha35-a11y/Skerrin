@@ -81,6 +81,7 @@ const TEXT_SIZE: f32 = 12.0;
 /// The network's speed, always showing: two short lines.
 const SPEED_TEXT: f32 = 11.0;
 /// The widest the speed gets, "↓ 99.9M", at SPEED_TEXT.
+#[cfg(test)]
 const SPEED_TEXT_MAX: f32 = 40.0;
 /// Between the network icon and its speed.
 const SPEED_GAP: f32 = 5.0;
@@ -108,8 +109,6 @@ const BADGE_H: f32 = 13.0;
 const BADGE_TEXT: f32 = 9.0;
 const BADGE_OVER: f32 = 5.0;
 const BADGE_COLOR: Rgba = Rgba(0xE5, 0x39, 0x4B, 0xFF);
-/// An icon grown less than this is drawn as it is.
-const ZOOM_MIN: f32 = 1.001;
 /// Largest `dt` accepted by a single dock animation tick (seconds).
 pub(super) const MAX_ANIM_DT: f32 = 0.05;
 /// Exponential approach rate (1/s) for per-icon hover zoom at `Normal` pace.
@@ -892,14 +891,6 @@ fn rest_swell() -> f32 {
     4.0
 }
 
-/// How much more the dock grows under the pointer (DIP), fully in.
-const BUMP: f32 = 0.0;
-
-/// The dock's bump for `lens`, in step with its effect.
-fn bump(lens: &Lens) -> f32 {
-    BUMP * lens.swell() / Lens::full(0.0).swell()
-}
-
 /// Whether the dock, gone down to `dock`, stays in its `window`: moving a
 /// window and the glass's new place inside it reach the screen a frame
 /// apart, and the dock jumped.
@@ -1434,7 +1425,7 @@ let first = geometry::dock_rect(area, mon.scale, thick, edge, thick, side);
         if self.lens.at_rest() {
             return self.settle(dock);
         }
-        let window = self.dock_for(len, rest_swell() + BUMP);
+        let window = self.dock_for(len, rest_swell());
         self.dock = Some(dock);
         self.shrinking = false;
         if !contains(self.rect, window) {
@@ -1466,7 +1457,6 @@ let first = geometry::dock_rect(area, mon.scale, thick, edge, thick, side);
             exiting: &self.exiting,
             theme,
             side: self.side,
-            lens: self.lens,
             hair: 1.0 / s,
             icons: self.icons,
             radius: self.radius_dip(),
@@ -1659,7 +1649,6 @@ struct Look<'a> {
     exiting: &'a [ExitingTask],
     theme: &'a Theme,
     side: Side,
-    lens: Lens,
     hair: f32,
     /// The icon size chosen (see `icon_scale`).
     icons: f32,
@@ -3196,7 +3185,6 @@ mod tests {
             let look = Look {
                 theme: &theme,
                 side: Side::Bottom,
-                lens,
                 hair: 0.5,
                 icons: 1.0,
                 radius: DOCK_RADIUS,

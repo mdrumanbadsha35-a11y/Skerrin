@@ -79,10 +79,6 @@ impl Recent {
         Recent { list: read.into_iter().filter_map(Entry::found).take(MOST).collect(), file: Some(file) }
     }
 
-    pub fn is_loaded(&self) -> bool {
-        self.file.is_some()
-    }
-
     pub fn list(&self) -> &[Found] {
         &self.list
     }

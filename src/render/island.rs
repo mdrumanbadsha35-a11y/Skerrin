@@ -824,14 +824,7 @@ impl IslandVisual {
         self.highlight(r, radius, col, false)
     }
 
-    /// The highlight under the pointer in the open island: it appears where
-    /// the pointer is and never travels. Without `animate` (Windows' own
-    /// animation switch is off) it also appears and goes at once.
-    pub fn set_hover(&mut self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba, animate: bool) -> Result<()> {
-        self.set_hover_ms(r, radius, col, if animate { HIGHLIGHT_FADE_MS } else { 1 })
-    }
-
-    /// Like `set_hover`, with explicit glide control and fade duration (ms):
+    /// The highlight under the pointer in the open island, fading in `fade_ms`:
     /// tracks a scrolling control 1:1 when `glide == false`, and smoothly glides
     /// between adjacent controls (including across brief inter-row scroll gaps)
     /// when `glide == true`.
@@ -890,10 +883,6 @@ impl IslandVisual {
         self.hl_on = true;
         self.hl_off_at = None;
         Ok(())
-    }
-
-    pub fn set_hover_ms(&mut self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba, fade_ms: i64) -> Result<()> {
-        self.highlight_fading(r, radius, col, false, fade_ms)
     }
 
     /// Shows a name drawn by `draw` in `r` (px) for a while, or takes it away.
@@ -1306,13 +1295,8 @@ impl IslandVisual {
     }
 
     /// Shows animated equaliser bars at `(x, y)` (physical px, island-relative),
-    /// `h` tall, in `color`; `None` hides and stops them.
-    pub fn set_bars(&mut self, place: Option<(f32, f32, f32, f32, Rgba)>) -> Result<()> {
-        self.set_bars_fading(place, false)
-    }
-
-    /// Like `set_bars`, fading smoothly in/out when `animate` is true and
-    /// snapping cleanly when Windows animations are disabled or hiding abruptly.
+    /// `h` tall, in `color`; `None` hides and stops them. They fade in
+    /// and out when `animate`, else they come and go at once.
     pub fn set_bars_fading(&mut self, place: Option<(f32, f32, f32, f32, Rgba)>, animate: bool) -> Result<()> {
         const DURATIONS_MS: [i64; 4] = [820, 640, 960, 720];
         let c = &self.dev_compositor;

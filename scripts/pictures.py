@@ -2,11 +2,14 @@
 
     python scripts/pictures.py        (needs Pillow)
     python scripts/pictures.py store  (the Store's, into dist/store-pictures)
+    python scripts/pictures.py art    (the Store's logos, into dist/store-art)
 
 Tests called `picture_...` draw the tabs and the dock without a background
 (and one of the setup draws its window); this puts them on glass over a made-up wallpaper, into docs/pictures.
 """
 import glob
+import importlib
+import io
 import math
 import os
 import re
@@ -14,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "docs", "pictures")
@@ -140,6 +143,43 @@ def store():
             img.save(os.path.join(out, f"{i:02}-{name}.png"), optimize=True)
 
 
+def art():
+    """The Store's logos: a poster, a square, tiles, and a wide one that must
+    not have the name in it."""
+    out = os.path.join(ROOT, "dist", "store-art")
+    os.makedirs(out, exist_ok=True)
+    save = lambda img, name: img.save(os.path.join(out, name + ".png"), optimize=True)
+    make = importlib.import_module("make-icon")
+    logo = lambda size: Image.open(io.BytesIO(make.png(make.draw(size)))).convert("RGBA")
+    large = logo(880)
+
+    def words(img, text, name, size, y):
+        f = ImageFont.truetype(name, size)
+        soft = Image.new("RGBA", img.size)
+        at = (img.width // 2, y)
+        ImageDraw.Draw(soft).text(at, text, font=f, fill=(0, 0, 0, 150), anchor="mm")
+        soft = soft.filter(ImageFilter.GaussianBlur(16))
+        ImageDraw.Draw(soft).text(at, text, font=f, fill="white", anchor="mm")
+        img.paste(soft, (0, 0), soft)
+
+    # The Store may write over the lowest quarter: nothing is there.
+    for name, (w, h), y in [("poster-1440x2160", (1440, 2160), 360), ("box-2160x2160", (2160, 2160), 300)]:
+        img = wallpaper(w, h)
+        img.paste(large, ((w - large.width) // 2, y), large)
+        words(img, "Skerrin", "seguisb.ttf", 220, y + 1040)
+        words(img, "An island and a glass dock", "segoeui.ttf", 84, y + 1215)
+        save(img, name)
+    for size in (300, 150, 71):
+        save(logo(size), f"tile-{size}x{size}")
+    with tempfile.TemporaryDirectory() as d:
+        draw(d, "picture_music", "picture_dock")
+        made = Drawn(d)
+        img = wallpaper(960 * S, 540 * S)
+        island(img, made["tab-music"])
+        bottom(img, made["dock"])
+        save(img, "hero-1920x1080")
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     with tempfile.TemporaryDirectory() as d:
@@ -192,4 +232,4 @@ def pictures(made):
 
 
 if __name__ == "__main__":
-    store() if sys.argv[1:] == ["store"] else main()
+    {"store": store, "art": art}.get("".join(sys.argv[1:]), main)()

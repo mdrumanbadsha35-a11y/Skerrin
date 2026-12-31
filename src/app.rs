@@ -13,14 +13,13 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_BACK, VK_LWIN};
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, HWND_TOPMOST, KillTimer, PostMessageW, RegisterWindowMessageW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SPI_SETDESKWALLPAPER, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE, WM_LBUTTONDOWN,
+    SPI_SETDESKWALLPAPER, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE, WM_LBUTTONDOWN,
     WM_LBUTTONUP,
     DefWindowProcW, WM_CHAR, WM_CLIPBOARDUPDATE, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_CLOSE, WM_HOTKEY, WM_KEYDOWN, WM_MOUSEMOVE, WM_SYSCHAR, WM_SYSKEYUP, WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_RBUTTONUP, WM_TIMER,
 };
-use windows::core::{HSTRING, Result, w};
+use windows::core::{Result, w};
 
 use crate::i18n::{tr, trf};
 use crate::config::{self, Config, ConfigHolder, Dodge, FollowMode};
@@ -1434,7 +1433,7 @@ impl App {
     /// What goes on, for the closed island: a call before music.
     fn live(&self) -> Option<crate::panels::Live> {
         match &self.talk {
-            Some(t) => Some(crate::panels::Live { art: t.face.clone(), color: TALK, playing: true, title: t.who.clone(), artist: String::new(), sung: None }),
+            Some(t) => Some(crate::panels::Live { art: t.face.clone(), color: TALK, title: t.who.clone(), artist: String::new(), sung: None }),
             None => self.panels.iter().find_map(|p| p.live()),
         }
     }
@@ -3050,7 +3049,6 @@ impl App {
                 self.on_identity(how);
                 self.route_to_panels(&e);
             }
-            AppEvent::ShowRequested => self.set_paused(false),
             AppEvent::ConfigError(e) => {
                 log::debug(&format!("config.toml: {e}"));
                 self.push_popup(PopupKind::Error(e.to_string()));
@@ -4590,17 +4588,6 @@ fn choose_monitor_from(cfg: &Config, list: &[MonitorInfo]) -> Option<MonitorInfo
     monitors::pick_monitor(cfg.general.follow, cfg.general.fixed_monitor.as_deref(), cursor.as_deref(), list).cloned()
 }
 
-/// Opens config.toml in the default editor, creating an empty one if missing.
-fn open_settings_file() {
-    let path = config::config_path();
-    if !path.exists() {
-        let _ = std::fs::write(&path, "# Skerrin settings. Empty = all defaults. See README for every option.\n");
-    }
-    unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_os_str()), None, None, SW_SHOWNORMAL);
-    }
-}
-
 /// `WM_SETTINGCHANGE` says "ImmersiveColorSet" when Windows' colours change.
 fn colours_changed(lparam: LPARAM) -> bool {
     if lparam.0 == 0 {
@@ -5250,7 +5237,6 @@ mod tests {
         let live = |line: &str| crate::panels::Live {
             art: None,
             color: theme.accent,
-            playing: true,
             title: "Evening over the hills, the long version from the summer tour".into(),
             artist: "The Paper Lanterns".into(),
             sung: Some(crate::panels::Sung { line: line.into(), age_ms: 1_000, next_ms: None }),

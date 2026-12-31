@@ -38,6 +38,7 @@ fn hoverable(r: &HitRegion, area: RectF) -> bool {
 
 /// The rectangle to light up, and its corners, for a pointer at (`x`, `y`):
 /// the topmost region under it that may light up.
+#[cfg(test)]
 pub fn target(hits: &[HitRegion], shapes: &[Shape], area: RectF, x: f32, y: f32) -> Option<(RectF, f32)> {
     target_with_owner(hits, shapes, area, x, y).map(|(r, rad, _)| (r, rad))
 }
@@ -156,6 +157,7 @@ impl Hover {
 
     /// Looks again at what is under the pointer; true when the lit place
     /// changed.
+    #[cfg(test)]
     pub fn sync(&mut self, hits: &[HitRegion]) -> bool {
         self.sync_change(hits) != HoverChange::Unchanged
     }

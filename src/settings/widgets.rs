@@ -87,14 +87,6 @@ pub fn hairline(p: &mut Painter, x: f32, y: f32, w: f32) {
     p.round_rect(RectF { x, y, w, h: 1.0 }, 0.0, faint(0x10));
 }
 
-/// A page's icon: its glyph in white on its own colour.
-pub fn tile(p: &mut Painter, r: RectF, colour: Rgba, glyph: char) {
-    let radius = r.h * 0.3;
-    p.round_rect(r, radius, colour);
-    p.sheen(r, radius, WHITE, 0x40);
-    p.icon(glyph, r, r.h * 0.54, WHITE);
-}
-
 pub const SWITCH_W: f32 = 40.0;
 const SWITCH_H: f32 = 20.0;
 

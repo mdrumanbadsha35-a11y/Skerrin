@@ -34,6 +34,7 @@ pub struct Shot {
 
 /// A screenshot on disk, and what goes on the clipboard.
 pub struct Saved {
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests look where it went"))]
     pub file: PathBuf,
     pub png: Vec<u8>,
     pub dib: Vec<u8>,

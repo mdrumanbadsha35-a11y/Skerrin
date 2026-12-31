@@ -903,14 +903,6 @@ pub fn text_smooth(&mut self, s: &str, r: RectF, st: &TextStyle) {
     }
 }
 
-/// Whether `s` reads right to left: its first letter is Hebrew or Arabic, as
-/// HTML's `dir="auto"` decides, so a song title in English stays left to
-/// right. In Hebrew any Hebrew word does it, as in "182 GB פנויים".
-/// Whether `s` reads right to left (Hebrew/Arabic), for aligning scrolling text.
-pub fn is_rtl(s: &str) -> bool {
-    right_to_left(s)
-}
-
 fn right_to_left(s: &str) -> bool {
     reads_rtl(s, crate::i18n::current() == Lang::He)
 }

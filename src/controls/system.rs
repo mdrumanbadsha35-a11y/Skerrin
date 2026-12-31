@@ -30,7 +30,6 @@ use crate::taskmgr::sys::ProcReader;
 
 pub const VK_LWIN: u16 = 0x5B;
 pub const KEYS_CAST: &[u16] = &[VK_LWIN, b'K' as u16];
-pub const KEYS_PROJECT: &[u16] = &[VK_LWIN, b'P' as u16];
 pub const KEYS_VOICE: &[u16] = &[VK_LWIN, b'H' as u16];
 pub const KEYS_DESKTOP: &[u16] = &[VK_LWIN, b'D' as u16];
 const THEME_KEY: windows::core::PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");

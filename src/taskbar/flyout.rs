@@ -129,16 +129,6 @@ impl MenuRowKind {
     }
 }
 
-/// The rows of a menu of `n` items.
-pub fn menu_rows(n: usize) -> Vec<RectF> {
-    (0..n).map(|i| RectF { x: PAD, y: PAD + i as f32 * MENU_ROW_H, w: MENU_W - 2.0 * PAD, h: MENU_ROW_H }).collect()
-}
-
-/// A menu's size (DIP).
-pub fn menu_size(n: usize) -> (f32, f32) {
-    (MENU_W, 2.0 * PAD + n as f32 * MENU_ROW_H)
-}
-
 /// Computes row rectangles and total `(width, height)` in DIP for mixed menu rows.
 pub fn menu_layout(kinds: &[MenuRowKind], width: f32) -> (Vec<RectF>, (f32, f32)) {
     let mut rects = Vec::with_capacity(kinds.len());
@@ -314,8 +304,6 @@ pub struct Flyout {
     pub kind: FlyoutKind,
     visual: IslandVisual,
     scale: f32,
-    /// Its size (DIP).
-    pub size: (f32, f32),
     /// Where it grows from and shrinks back to (px, from its corner).
     origin: Vector2,
 }
@@ -438,7 +426,7 @@ impl Flyout {
         })();
         match built {
             Ok(visual) => {
-                Ok(Flyout { hwnd, kind, visual, scale: s, size: size_dip, origin: Vector2 { x: ox, y: oy } })
+                Ok(Flyout { hwnd, kind, visual, scale: s, origin: Vector2 { x: ox, y: oy } })
             }
             Err(e) => {
                 unsafe {
@@ -581,10 +569,8 @@ mod tests {
     }
 
     #[test]
-    fn menu_rows_stack_inside_the_padding() {
-        let rows = menu_rows(2);
-        assert_eq!(rows[1], RectF { x: 6.0, y: 38.0, w: 208.0, h: 32.0 });
-        assert_eq!(menu_size(2), (220.0, 76.0));
+    fn a_menus_row_is_hit_only_within_it() {
+        let rows = [6.0, 38.0].map(|y| RectF { x: 6.0, y, w: 208.0, h: 32.0 });
         assert_eq!(menu_hit(&rows, 20.0, 40.0), Some(1));
         assert_eq!(menu_hit(&rows, 2.0, 40.0), None);
         assert_eq!(menu_hit(&rows, 20.0, 71.0), None);

@@ -59,14 +59,6 @@ impl Tray {
         Tray { hwnd, shown: false }
     }
 
-    /// Adds the icon when `show`. Call again after Explorer restarts
-    /// (`TaskbarCreated`) to re-add it.
-    pub fn add(hwnd: HWND, show: bool) -> Tray {
-        let mut tray = Tray::deferred(hwnd);
-        tray.set_visible(show);
-        tray
-    }
-
     /// Shows or hides the icon (the `general.show_tray_icon` setting).
     pub fn set_visible(&mut self, show: bool) {
         if show == self.shown {

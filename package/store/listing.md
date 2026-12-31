@@ -117,7 +117,11 @@ All ten from `dist\store-pictures`, in order. Captions:
 9. `Screenshots and converting files`
 10. `Screen time`
 
-Logos and trailers: leave them empty. The Store takes the logo from the package.
+### Logos
+
+From `dist\store-art` (`python scripts\pictures.py art`): `poster-1440x2160` as 9:16 poster art,
+`box-2160x2160` as 1:1 box art, the three `tile-` ones as display images, `hero-1920x1080` as 16:9
+super hero art. Trailers, the Xbox images and the short, voice and sort titles stay empty.
 
 ### Search terms (one per box)
 

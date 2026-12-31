@@ -24,6 +24,7 @@ pub struct WatchdogArgs {
 }
 
 /// The pid after `--watchdog`, when this run is a watchdog.
+#[cfg(test)]
 pub fn watchdog_pid(args: &[String]) -> Option<u32> {
     parse_args(args).map(|a| a.pid)
 }

@@ -7,15 +7,6 @@ pub enum Support<T> {
     Unsupported(String),
 }
 
-impl<T> Support<T> {
-    pub fn ok(self) -> Option<T> {
-        match self {
-            Support::Available(v) => Some(v),
-            Support::Unsupported(_) => None,
-        }
-    }
-}
-
 /// Runs an OS call; a failure becomes `Unsupported` (and is logged).
 pub fn guard<T>(f: impl FnOnce() -> windows::core::Result<T>) -> Support<T> {
     match f() {

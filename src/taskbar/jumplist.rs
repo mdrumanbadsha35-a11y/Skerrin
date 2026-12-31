@@ -662,6 +662,7 @@ fn serialize_shell_link(link: &IShellLinkW) -> Option<Vec<u8>> {
 }
 
 /// Parses a `.customDestinations-ms` binary buffer.
+#[cfg(test)]
 pub fn parse_custom_destinations(bytes: &[u8]) -> Option<Vec<CustomCategory>> {
     parse_custom_destinations_until(bytes, Instant::now() + LOAD_BUDGET)
 }

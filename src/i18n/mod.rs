@@ -302,6 +302,7 @@ pub fn fill(template: &str, args: &[String]) -> String {
 }
 
 /// How many values `text` takes: its `{}`, `{0}`, `{1}`…
+#[cfg(test)]
 pub fn placeholders(text: &str) -> usize {
     let mut n = 0;
     let mut rest = text;

@@ -75,6 +75,7 @@ impl Default for Reminders {
 
 impl Reminders {
     /// Those kept in `file` synchronously; `ReminderDue` comes when one's time has come.
+    #[cfg(test)]
     pub fn load(file: PathBuf, tx: Option<EventSender>) -> Reminders {
         let r = Reminders {
             list: without_old(&kept::load::<Vec<Reminder>>(&file), now()),

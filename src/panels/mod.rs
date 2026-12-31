@@ -263,7 +263,6 @@ pub trait Panel {
 pub struct Live {
     pub art: Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>,
     pub color: crate::config::Rgba,
-    pub playing: bool,
     /// The song and who sings it, for the wider closed island.
     pub title: String,
     pub artist: String,

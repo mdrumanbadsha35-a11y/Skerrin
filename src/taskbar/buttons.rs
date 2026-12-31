@@ -354,7 +354,6 @@ pub(super) struct OpenFlyout {
     /// The "^" flyout's icons, one per cell.
     pub tray: Vec<Icon>,
     pub start: Option<StartState>,
-    pub start_hover: Option<StartHit>,
 }
 
 impl OpenFlyout {
@@ -371,7 +370,6 @@ impl OpenFlyout {
             tracking: false,
             tray,
             start: None,
-            start_hover: None,
         }
     }
 
@@ -387,7 +385,6 @@ impl OpenFlyout {
             tracking: false,
             tray: Vec::new(),
             start: Some(state),
-            start_hover: None,
         }
     }
 
@@ -792,7 +789,6 @@ impl Host {
                     tracking: false,
                     tray: Vec::new(),
                     start: None,
-                    start_hover: None,
                 };
                 self.draw_menu(&open);
                 open.flyout.show();
@@ -980,7 +976,7 @@ impl Host {
         let kind = FlyoutKind::Windows(key.to_string());
         match Flyout::open(&self.dev, &self.theme, kind, anchor, &self.bars[i].monitor, self.side, size) {
             Ok(f) => {
-                let open = OpenFlyout { flyout: f, bar: i, anchor, rows, items: Vec::new(), menu_width: flyout::MENU_W, hover: None, tracking: false, tray: Vec::new(), start: None, start_hover: None };
+                let open = OpenFlyout { flyout: f, bar: i, anchor, rows, items: Vec::new(), menu_width: flyout::MENU_W, hover: None, tracking: false, tray: Vec::new(), start: None };
                 self.draw_windows_flyout(&open);
                 open.flyout.show();
                 self.replace_flyout(open);

@@ -175,7 +175,7 @@ Every file starts with a `//!` comment saying what it is for. Read that first.
 
 - **Speed** (`[taskbar] speed`): `IslandVisual::set_pace` scales its springs
   and fades; the bars get it from the config, popups from the thread-local
-  `taskbar::pace()`, the zoom from `Lens::step(pace)`.
+  `taskbar::pace()`, the zoom from `Lens::step_dt`.
 - **Going to full width** (`Widening` in `bar.rs`): glass and buttons are put
   in place together, frame by frame. The window gets room for all of it at the
   first step and keeps it afterwards, clipped to the dock: moving a window and

@@ -114,6 +114,7 @@ pub fn strip_content_width(count: usize, card: f32, gap: f32, view: f32, trailin
 }
 
 /// Keeps the strip's scroll offset between the first and last card.
+#[cfg(test)]
 pub fn clamp_scroll(offset: f32, count: usize, card: f32, gap: f32, view: f32) -> f32 {
     let content = strip_content_width(count, card, gap, view, 0.0);
     offset.clamp(0.0, (content - view).max(0.0))

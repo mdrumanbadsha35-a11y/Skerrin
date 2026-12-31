@@ -90,6 +90,7 @@ impl Marker {
         Self { slot: index as f32, from: index, to: index, ease: 1.0, from_focus: 1.0 }
     }
 
+    #[cfg(test)]
     pub fn slot(&self) -> f32 {
         self.slot
     }
@@ -160,6 +161,7 @@ impl TabSlide {
 
 /// Draws tab icons centred in the top row (the active one inside a sliding
 /// frosted glass capsule with a subtle indicator) and returns the remaining area.
+#[cfg(test)]
 pub fn draw_tabs(p: &mut Painter, full: RectF, order: &[PanelId], active: PanelId, marker: Option<Marker>, hits: &mut Vec<HitRegion>) -> RectF {
     draw_tabs_with_press(p, full, order, active, marker, None, &[], hits)
 }

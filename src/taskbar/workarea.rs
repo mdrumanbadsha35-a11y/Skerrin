@@ -68,6 +68,7 @@ pub fn taken(work: RectI, screen: RectI, strip: RectI) -> Option<RectI> {
 
 /// `work` once the bars at `gone` hold nothing any more and those at `here`
 /// hold their strips. Space other apps' bars hold stays theirs.
+#[cfg(test)]
 pub fn settled(work: RectI, screen: RectI, gone: &[RectI], here: &[RectI]) -> RectI {
     settled_keeping(work, screen, gone, here, &[])
 }

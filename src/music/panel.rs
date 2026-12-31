@@ -30,10 +30,6 @@ const ART: f32 = 88.0;
 const ART_RADIUS: f32 = 16.0;
 /// Decoded art size (px); big enough for the panel at 200 % scaling.
 const ART_DECODE_PX: u32 = 192;
-const GLYPH_PLAY: char = '\u{E768}';
-const GLYPH_PAUSE: char = '\u{E769}';
-const GLYPH_PREV: char = '\u{E892}';
-const GLYPH_NEXT: char = '\u{E893}';
 const GLYPH_MUSIC: char = '\u{E8D6}';
 const GLYPH_SHUFFLE: char = '\u{E8B1}';
 const GLYPH_REPEAT: char = '\u{E8EE}';
@@ -1054,7 +1050,6 @@ impl Panel for MusicPanel {
         Some(Live {
             art: self.art.clone(),
             color: self.art_accent.unwrap_or(Rgba(0xFF, 0xFF, 0xFF, 0xFF)),
-            playing: true,
             title: s.title.clone(),
             artist: s.artist.clone(),
             sung: self.caption().or_else(|| self.sung(s, self.position(s, now_ms()))),

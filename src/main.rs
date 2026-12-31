@@ -1,6 +1,4 @@
 #![windows_subsystem = "windows"]
-// Modules are wired up task by task; remove this allow in Task 17.
-#![allow(dead_code)]
 
 #[macro_use]
 mod i18n;

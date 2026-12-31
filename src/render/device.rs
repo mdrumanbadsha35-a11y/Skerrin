@@ -15,7 +15,6 @@ use windows::core::{Interface, Result};
 
 #[derive(Clone)]
 pub struct RenderDevice {
-    pub d3d: ID3D11Device,
     pub d2d_factory: ID2D1Factory1,
     pub d2d: ID2D1Device,
     pub dwrite: IDWriteFactory,
@@ -68,7 +67,7 @@ impl RenderDevice {
             let interop: ICompositorInterop = compositor.cast()?;
             let graphics = interop.CreateGraphicsDevice(&d2d)?;
 
-            Ok(Self { d3d, d2d_factory, d2d, dwrite, compositor, graphics })
+            Ok(Self { d2d_factory, d2d, dwrite, compositor, graphics })
         }
     }
 
