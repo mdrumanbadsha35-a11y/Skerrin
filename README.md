@@ -14,6 +14,8 @@ a glass dock and a Start menu of its own.**
 
 ### [⬇ Download Skerrin-Setup.exe](https://github.com/mdrumanbadsha35-a11y/Skerrin/releases/latest/download/Skerrin-Setup.exe)
 
+or `winget install Skerrin.Skerrin`
+
 About 3 MB · free and open source · no account
 
 ![The island opens with music, a search finds an app, a reminder is typed, tabs glide by, a file is dropped on the shelf, a reminder pops up and is put off, icons grow along the dock, and the Start menu opens and finds an app](docs/pictures/film.webp)
@@ -113,6 +115,21 @@ carries a tiny package with a certificate of its own, and adding that to this
 PC's "Trusted People" needs an administrator's Yes. The key behind the
 certificate signed this one package and was then destroyed, so nothing else can
 be signed with it. Uninstalling takes both away again.
+
+</details>
+
+<details>
+<summary><b>With one command (winget)</b></summary>
+
+winget comes with Windows 11. Open Terminal and type:
+
+```powershell
+winget install Skerrin.Skerrin
+```
+
+No window opens, and Skerrin starts by itself. You can allow notifications later in
+the Notifications tab. winget can be a version behind for some days; Skerrin then
+offers you the newest one itself.
 
 </details>
 

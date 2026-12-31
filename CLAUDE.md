@@ -399,9 +399,9 @@ is installed only on a click.
 `scripts\winget.ps1`, run by `release.ps1`, writes the three files for Microsoft's list of
 packages (`Skerrin.Skerrin`) into `dist\winget`. They work from 1.4.9 on: the setup before
 that has no `--silent`. They go in as a pull request to `microsoft/winget-pkgs`, one for each
-version, from the owner's account, and only the owner can sign Microsoft's agreement there. **Never
-send one without their word.** The first time, look whether the name is still free. The README says
-`winget install` only once it is in.
+version, from the owner's account. **Never send one without their word.** The first, 1.4.9, was
+approved on 2026-12-31 (microsoft/winget-pkgs#517010), six days after it was sent; the owner has
+signed Microsoft's agreement. A version left out is no harm: the app updates itself.
 
 ## The Microsoft Store's copy
 
